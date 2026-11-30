@@ -15,6 +15,8 @@ from software_factory.linear.events import (
     parse_reply,
     should_implement,
     should_process,
+    should_release,
+    should_release_on_label_or_remove,
     should_review,
     should_unblock,
 )
@@ -23,6 +25,7 @@ from software_factory.orchestration.dispatch import (
     KIND_IMPLEMENT,
     KIND_PLAN,
     KIND_REVIEW,
+    start_advance_workflow,
     start_issue_workflow,
     start_unblock_workflow,
 )
@@ -119,17 +122,34 @@ async def linear_webhook(request: Request) -> dict[str, str]:
         kind = KIND_IMPLEMENT
     elif should_review(payload, settings.trigger_labels):
         kind = KIND_REVIEW
-    elif should_unblock(payload):
+    elif (
+        should_unblock(payload)
+        or should_release(payload, settings.trigger_labels)
+        or should_release_on_label_or_remove(payload, settings.trigger_labels)
+    ):
+        issue_id = payload["data"]["id"]
         try:
-            started = await start_unblock_workflow(
-                request.app.state.temporal,
-                settings.task_queue,
-                payload["data"]["id"],
-                tuple(sorted(settings.trigger_labels)),
-                f"delivery={delivery_id}",
-            )
+            started = False
+            if should_unblock(payload):
+                started = await start_unblock_workflow(
+                    request.app.state.temporal,
+                    settings.task_queue,
+                    issue_id,
+                    tuple(sorted(settings.trigger_labels)),
+                    f"delivery={delivery_id}",
+                )
+            if should_release(payload, settings.trigger_labels) or should_release_on_label_or_remove(
+                payload, settings.trigger_labels
+            ):
+                advanced = await start_advance_workflow(
+                    request.app.state.temporal,
+                    settings.task_queue,
+                    issue_id,
+                    f"delivery={delivery_id}",
+                )
+                started = started or advanced
         except Exception:
-            logger.exception("falha ao iniciar desbloqueio; delivery=%s", delivery_id)
+            logger.exception("falha ao iniciar desbloqueio/avanço; delivery=%s", delivery_id)
             raise HTTPException(status_code=503, detail="orquestrador indisponível")
         return {"status": "accepted" if started else "duplicate"}
     else:

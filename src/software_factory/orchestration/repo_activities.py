@@ -7,9 +7,8 @@ from software_factory.orchestration.models import PlanIssueInput, RepoResolution
 from software_factory.orchestration.repos import (
     FACTORY_CONFIG_PATH,
     FactoryConfigError,
-    linked_repos,
     parse_factory_config,
-    pinned_repos,
+    pick_repo,
 )
 
 # Links do projeto: `externalLinks` (Resources do projeto no Linear).
@@ -63,38 +62,6 @@ class RepoActivities:
 
     @staticmethod
     def _pick_repo(found: dict) -> "str | RepoResolution":
-        pins = pinned_repos(n["url"] for n in found["attachments"]["nodes"])
-        if len(pins) > 1:
-            return RepoResolution(
-                problem=(
-                    f"a issue tem anexos de branch factory/ em mais de um repo "
-                    f"({', '.join(pins)}); remova os que não valem"
-                )
-            )
-        if pins:
-            return pins[0]
-        project = found.get("project")
-        if project is None:
-            return RepoResolution(
-                problem=(
-                    "a issue não está em nenhum projeto do Linear; coloque-a num projeto "
-                    "com o link do repo nos Resources"
-                )
-            )
-        name = project["name"]
-        repos = linked_repos(n["url"] for n in project["externalLinks"]["nodes"])
-        if not repos:
-            return RepoResolution(
-                problem=(
-                    f"o projeto {name} não tem link para um repo do GitHub nos Resources "
-                    "(https://github.com/<owner>/<repo>)"
-                )
-            )
-        if len(repos) > 1:
-            return RepoResolution(
-                problem=(
-                    f"o projeto {name} tem links para mais de um repo do GitHub "
-                    f"({', '.join(repos)}); deixe só um"
-                )
-            )
-        return repos[0]
+        urls = [n["url"] for n in found["attachments"]["nodes"]]
+        repo, problem = pick_repo(urls, found.get("project"))
+        return repo if repo is not None else RepoResolution(problem=problem)

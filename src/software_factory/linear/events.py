@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from software_factory.orchestration.dependencies import COMPLETED_STATE_TYPE
+from software_factory.orchestration.repo_queue import HOLDING_STATES
 from software_factory.orchestration.models import (
     STATE_IN_PROGRESS,
     STATE_IN_REVIEW,
@@ -99,6 +100,54 @@ def should_unblock(payload: dict[str, Any]) -> bool:
         return False
     state = (payload.get("data") or {}).get("state") or {}
     return str(state.get("type", "")).lower() == COMPLETED_STATE_TYPE
+
+
+def should_release(payload: dict[str, Any], trigger_labels: Iterable[str]) -> bool:
+    """Issue com label de gatilho cujo status acabou de mudar para um que não ocupa o repo
+    (Done, Canceled, Backlog...): a vez do repo pode passar para a próxima da fila."""
+    if payload.get("type") != "Issue" or payload.get("action") != "update":
+        return False
+    if "stateId" not in (payload.get("updatedFrom") or {}):
+        return False
+    data = payload.get("data") or {}
+    name = str((data.get("state") or {}).get("name", "")).lower()
+    if name in {state.lower() for state in HOLDING_STATES}:
+        return False
+    return bool(_trigger_label_ids(data, trigger_labels))
+
+
+def should_release_on_label_or_remove(
+    payload: dict[str, Any], trigger_labels: Iterable[str]
+) -> bool:
+    """Issue que deixou de ocupar o repo sem mudar de status: perdeu a label de gatilho num status
+    que ocupa o repo (In Planning/In Progress/In Review) ou foi removida.
+
+    O payload só traz os ids das labels antigas (`updatedFrom.labelIds`), não os nomes: vale
+    "perdeu alguma label e não tem mais label de gatilho". Remoção sem dados de label também vale
+    (o avanço é inofensivo se o repo seguir ocupado)."""
+    if payload.get("type") != "Issue":
+        return False
+    data = payload.get("data") or {}
+    if not data.get("id"):
+        return False
+    action = payload.get("action")
+    if action == "remove":
+        if data.get("labels") is None:
+            return True
+        return bool(_trigger_label_ids(data, trigger_labels))
+    if action != "update":
+        return False
+    updated_from = payload.get("updatedFrom") or {}
+    if "labelIds" not in updated_from:
+        return False
+    if _trigger_label_ids(data, trigger_labels):
+        return False
+    previous = set(updated_from["labelIds"] or [])
+    current = set(data.get("labelIds") or [label["id"] for label in data.get("labels") or []])
+    if not previous - current:
+        return False
+    name = str((data.get("state") or {}).get("name", "")).lower()
+    return name in {state.lower() for state in HOLDING_STATES}
 
 
 def parse_issue(payload: dict[str, Any]) -> LinearIssue:

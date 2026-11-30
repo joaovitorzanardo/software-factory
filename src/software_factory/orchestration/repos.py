@@ -90,6 +90,36 @@ def pinned_repos(urls: Iterable[str]) -> list[str]:
     return _distinct(pinned)
 
 
+def pick_repo(attachment_urls: Iterable[str], project: dict | None) -> tuple[str | None, str]:
+    """Repo da issue: pin da branch > único repo do projeto. `(repo, "")` ou `(None, problema)`."""
+    pins = pinned_repos(attachment_urls)
+    if len(pins) > 1:
+        return None, (
+            f"a issue tem anexos de branch factory/ em mais de um repo "
+            f"({', '.join(pins)}); remova os que não valem"
+        )
+    if pins:
+        return pins[0], ""
+    if project is None:
+        return None, (
+            "a issue não está em nenhum projeto do Linear; coloque-a num projeto "
+            "com o link do repo nos Resources"
+        )
+    name = project["name"]
+    repos = linked_repos(n["url"] for n in project["externalLinks"]["nodes"])
+    if not repos:
+        return None, (
+            f"o projeto {name} não tem link para um repo do GitHub nos Resources "
+            "(https://github.com/<owner>/<repo>)"
+        )
+    if len(repos) > 1:
+        return None, (
+            f"o projeto {name} tem links para mais de um repo do GitHub "
+            f"({', '.join(repos)}); deixe só um"
+        )
+    return repos[0], ""
+
+
 def pin_url(repo: str, identifier: str) -> str:
     """URL do pin da branch `factory/<identifier>` no repo."""
     return f"https://github.com/{repo}/tree/factory/{identifier}"

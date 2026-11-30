@@ -5,10 +5,12 @@ from temporalio.common import RetryPolicy
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.dispatch import issue_workflow_id
+    from software_factory.orchestration.queue_workflow import advance_queue
     from software_factory.orchestration.models import (
         PendingIssue,
         ReconcileInput,
         ReconcileResult,
+        RepoQueueRequest,
     )
 
 RECONCILE_WORKFLOW_ID = "reconcile-issues"
@@ -49,6 +51,10 @@ class ReconcileIssuesWorkflow:
             result_type=list[PendingIssue],
         )
         result = await start_missed(pendings)
+        advanced = await advance_queue(RepoQueueRequest())
+        result = ReconcileResult(
+            started=result.started + advanced.started, skipped=result.skipped + advanced.skipped
+        )
         workflow.logger.info(
             "reconciliação: %d iniciados, %d pulados", len(result.started), result.skipped
         )

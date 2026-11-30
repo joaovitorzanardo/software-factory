@@ -4,10 +4,55 @@ from software_factory.orchestration.repos import (
     FactoryConfigError,
     linked_repos,
     parse_factory_config,
+    pick_repo,
     pin_url,
     pinned_repos,
     repo_from_url,
 )
+
+
+def _project(*urls: str) -> dict:
+    return {"name": "Proj", "externalLinks": {"nodes": [{"url": u} for u in urls]}}
+
+
+class TestPickRepo(unittest.TestCase):
+    def test_pick_repo_pin_wins_over_project(self) -> None:
+        pin = "https://github.com/acme/other/tree/factory/PER-1"
+        repo, problem = pick_repo([pin], _project("https://github.com/acme/app"))
+        self.assertEqual((repo, problem), ("acme/other", ""))
+
+    def test_pick_repo_two_pins_is_problem(self) -> None:
+        repo, problem = pick_repo(
+            [
+                "https://github.com/acme/a/tree/factory/PER-1",
+                "https://github.com/acme/b/tree/factory/PER-1",
+            ],
+            None,
+        )
+        self.assertIsNone(repo)
+        self.assertIn("mais de um repo", problem)
+
+    def test_pick_repo_without_project_is_problem(self) -> None:
+        repo, problem = pick_repo([], None)
+        self.assertIsNone(repo)
+        self.assertIn("não está em nenhum projeto", problem)
+
+    def test_pick_repo_project_without_repo_link_is_problem(self) -> None:
+        repo, problem = pick_repo([], _project("https://example.com"))
+        self.assertIsNone(repo)
+        self.assertIn("não tem link para um repo do GitHub", problem)
+
+    def test_pick_repo_project_with_two_repos_is_problem(self) -> None:
+        repo, problem = pick_repo(
+            [], _project("https://github.com/acme/a", "https://github.com/acme/b")
+        )
+        self.assertIsNone(repo)
+        self.assertIn("mais de um repo do GitHub", problem)
+
+    def test_pick_repo_single_project_repo(self) -> None:
+        self.assertEqual(
+            pick_repo([], _project("https://github.com/acme/app")), ("acme/app", "")
+        )
 
 
 class TestRepoFromUrl(unittest.TestCase):

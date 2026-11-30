@@ -63,6 +63,8 @@ class FactorySettings:
     alert_email: EmailSettings | None = None
     # SQLite com o uso de tokens por sessão do Claude.
     token_usage_db: str = "token_usage.db"
+    # Labels que disparam a fábrica (a fila por repo só conta issues com elas).
+    trigger_labels: frozenset[str] = field(default=DEFAULT_TRIGGER_LABELS)
 
     def __post_init__(self) -> None:
         if bool(self.anthropic_api_key) == bool(self.claude_code_oauth_token):
