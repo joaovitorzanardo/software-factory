@@ -188,7 +188,10 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   independentes (ambos podem iniciar). A reconciliação avança a fila de todos os repos no fim.
   Limitações: ocupante travado (workflow falhou) segura o repo até alguém movê-lo; issue que ocupa o
   repo e volta para `To Do` é replanejada na hora (o elif do planejamento vence) e retoma o repo,
-  passando na frente da fila; o comentário de fila não é removido quando a issue ganha o repo; issue
+  passando na frente da fila; label adicionada em status fora de `To Do` e dos que ocupam o repo
+  (ex.: `Done`, `Canceled`, status custom) com o repo ocupado recebe o comentário de fila mas não entra
+  nela (mova para `To Do`); se o invariante já estiver quebrado (dois ocupantes, ex. issue movida à
+  mão), replanejar um ocupante legítimo pode devolvê-lo para `To Do`; o comentário de fila não é removido quando a issue ganha o repo; issue
   sem repo resolvível é ignorada pela fila; a query da lista lê no máximo 20 anexos / 10 links do
   projeto (o `resolve_repo` lê 100 / todos), então um ocupante com pin/link além disso pode resolver
   para outro repo. Mudar a
