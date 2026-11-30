@@ -6,6 +6,7 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from software_factory.linear.client import LinearClient
 from software_factory.orchestration.models import PlanIssueInput, RepoQueueRequest
+from software_factory.orchestration.repo_activities import ISSUE_REPO_QUERY
 from software_factory.orchestration.queue_activities import QueueActivities
 from tests.test_reconcile_activities import FakeTemporal
 from tests.test_repo_queue import node
@@ -83,6 +84,19 @@ class TestQueueActivities(unittest.IsolatedAsyncioTestCase):
         found = {"attachments": {"nodes": []}, "project": node("a", "To Do")["project"]}
         linear = linear_for([{"issue": found}], [])
         self.assertEqual(await queue(linear).issue_repo_of("a"), "acme/app")
+
+    async def test_issue_repo_of_uses_resolve_repo_limits(self) -> None:
+        requests: list[dict] = []
+        await queue(linear_for([{"issue": None}], requests)).issue_repo_of("a")
+        self.assertEqual(requests[0]["query"], ISSUE_REPO_QUERY)
+        self.assertNotIn("attachments(first: 20)", requests[0]["query"])
+
+    async def test_issue_repo_of_pin_beats_project(self) -> None:
+        found = {
+            "attachments": {"nodes": [{"url": "https://github.com/acme/pinned/tree/factory/A"}]},
+            "project": node("a", "To Do")["project"],
+        }
+        self.assertEqual(await queue(linear_for([{"issue": found}], [])).issue_repo_of("a"), "acme/pinned")
 
     async def test_issue_repo_of_returns_none_when_unresolvable(self) -> None:
         linear = linear_for([{"issue": {"attachments": {"nodes": []}, "project": None}}], [])

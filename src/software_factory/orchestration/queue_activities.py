@@ -14,6 +14,7 @@ from software_factory.orchestration.models import (
     PlanIssueInput,
     RepoQueueRequest,
 )
+from software_factory.orchestration.repo_activities import ISSUE_REPO_QUERY
 from software_factory.orchestration.reconcile_activities import ISSUE_NODE_FIELDS
 from software_factory.orchestration.repo_queue import (
     HOLDING_STATES,
@@ -34,7 +35,8 @@ _STATE_FILTERS = "\n      ".join(
     for name in (STATE_TODO, *HOLDING_STATES)
 )
 
-# Campos de repo da issue (como `ISSUE_REPO_QUERY`), com conexões limitadas.
+# Campos de repo da issue na lista (conexões limitadas pela complexidade). A query de uma issue só
+# (`issue_repo_of`) usa `ISSUE_REPO_QUERY`, os mesmos limites do `resolve_repo`.
 REPO_FIELDS = f"""attachments(first: {ATTACHMENTS_PAGE_SIZE}) {{ nodes {{ url }} }}
       project {{ name externalLinks(first: {EXTERNAL_LINKS_PAGE_SIZE}) {{ nodes {{ url }} }} }}"""
 
@@ -52,14 +54,6 @@ query($after: String) {{
       {REPO_FIELDS}
     }}
     pageInfo {{ hasNextPage endCursor }}
-  }}
-}}
-"""
-
-ISSUE_REPO_OF_QUERY = f"""
-query($id: String!) {{
-  issue(id: $id) {{
-    {REPO_FIELDS}
   }}
 }}
 """
@@ -106,7 +100,7 @@ class QueueActivities:
     @activity.defn
     async def issue_repo_of(self, issue_id: str) -> str | None:
         """Repo da issue (pin > projeto), ou None se a issue não existe ou não resolve."""
-        data = await self.linear.execute(ISSUE_REPO_OF_QUERY, {"id": issue_id})
+        data = await self.linear.execute(ISSUE_REPO_QUERY, {"id": issue_id})
         found = data.get("issue")
         if found is None:
             return None
