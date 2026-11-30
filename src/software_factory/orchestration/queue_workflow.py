@@ -27,6 +27,9 @@ MOVE_ISSUE_RETRY = RetryPolicy(maximum_attempts=5)
 LIST_TIMEOUT = timedelta(minutes=2)
 START_TIMEOUT = timedelta(minutes=1)
 QUEUE_RETRY = RetryPolicy(maximum_attempts=5)
+# Claim ocupado por outro run (outra issue do mesmo repo reivindicando agora): tenta de novo.
+CLAIM_ATTEMPTS = 24
+CLAIM_RETRY_DELAY = timedelta(seconds=5)
 
 
 def claim_workflow_id(repo: str) -> str:
