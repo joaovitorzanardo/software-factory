@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
+from software_factory.orchestration.dependencies import blocker_completion_times
 from software_factory.orchestration.dispatch import KIND_IMPLEMENT, KIND_PLAN, KIND_REVIEW
 from software_factory.orchestration.models import (
     STATE_IN_PROGRESS,
@@ -36,12 +37,18 @@ def trigger_time(node: dict[str, Any], kind: str, trigger_label_ids: set[str]) -
         if str((entry.get("toState") or {}).get("name", "")).lower() == state
     ]
     if kind == KIND_PLAN:
-        # Planejamento: criação, adição de label de gatilho ou entrada em To Do.
-        entries += [node["createdAt"]] + [
-            entry["createdAt"]
-            for entry in history
-            if trigger_label_ids & set(entry.get("addedLabelIds") or [])
-        ]
+        # Planejamento: criação, adição de label de gatilho, entrada em To Do ou conclusão de
+        # um bloqueador (é o que libera a issue).
+        relations = (node.get("inverseRelations") or {}).get("nodes") or []
+        entries += (
+            [node["createdAt"]]
+            + [
+                entry["createdAt"]
+                for entry in history
+                if trigger_label_ids & set(entry.get("addedLabelIds") or [])
+            ]
+            + blocker_completion_times(relations)
+        )
     return _latest(entries) or node["createdAt"]
 
 

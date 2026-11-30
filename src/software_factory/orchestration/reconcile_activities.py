@@ -6,6 +6,7 @@ from temporalio import activity
 from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 
 from software_factory.linear.client import LinearClient
+from software_factory.orchestration.dependencies import RELATIONS_PAGE_SIZE
 from software_factory.orchestration.dispatch import issue_workflow_id, start_issue_workflow
 from software_factory.orchestration.models import (
     STATE_IN_PROGRESS,
@@ -27,6 +28,13 @@ ISSUES_PAGE_SIZE = 50
 # nunca reexecutar.
 HISTORY_PAGE_SIZE = 50
 
+# Campos do node de issue que `pending_issue` lê (fragmento, sem chaves ao redor).
+ISSUE_NODE_FIELDS = f"""id identifier title description url createdAt
+      state {{ name }}
+      labels {{ nodes {{ id name }} }}
+      history(first: {HISTORY_PAGE_SIZE}) {{ nodes {{ createdAt addedLabelIds toState {{ name }} }} }}
+      inverseRelations(first: {RELATIONS_PAGE_SIZE}) {{ nodes {{ type issue {{ identifier title url completedAt state {{ name type }} }} }} }}"""
+
 PENDING_ISSUES_QUERY = f"""
 query($after: String) {{
   issues(
@@ -39,10 +47,7 @@ query($after: String) {{
     ] }}
   ) {{
     nodes {{
-      id identifier title description url createdAt
-      state {{ name }}
-      labels {{ nodes {{ id name }} }}
-      history(first: {HISTORY_PAGE_SIZE}) {{ nodes {{ createdAt addedLabelIds toState {{ name }} }} }}
+      {ISSUE_NODE_FIELDS}
     }}
     pageInfo {{ hasNextPage endCursor }}
   }}

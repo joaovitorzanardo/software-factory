@@ -83,6 +83,7 @@ class TestListPendingIssues(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([(p.kind, p.issue.issue_id) for p in result], [("plan", "issue-1"), ("review", "issue-2")])
         self.assertEqual(len(requests), 2)
+        self.assertIn("inverseRelations(first: 20)", json.loads(requests[0].content)["query"])
         self.assertIsNone(json.loads(requests[0].content)["variables"]["after"])
         self.assertEqual(json.loads(requests[1].content)["variables"]["after"], "c1")
 
