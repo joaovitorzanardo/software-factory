@@ -6,13 +6,18 @@ from types import SimpleNamespace
 import httpx
 from google.protobuf.duration_pb2 import Duration
 from temporalio.api.workflowservice.v1 import DescribeNamespaceResponse
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from software_factory.linear.client import LinearClient
-from software_factory.orchestration.models import PendingIssue, PlanIssueInput, ReconcileInput
+from software_factory.orchestration.models import (
+    PendingIssue,
+    PlanIssueInput,
+    ReconcileInput,
+    UnblockInput,
+)
 from software_factory.orchestration.reconcile_activities import ReconcileActivities
 from tests.payloads import BUG, DOCS, FEATURE
-from tests.test_reconcile import node
+from tests.test_reconcile import TRIGGERS, node
 
 PENDING = PendingIssue(
     kind="implement",
@@ -139,3 +144,83 @@ class TestStartMissedWorkflow(unittest.IsolatedAsyncioTestCase):
             triggered_at=recent.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         )
         self.assertTrue(await activities(temporal).start_missed_workflow(fresh))
+
+
+def blocker(identifier: str, state_type: str, completed_at: str | None = None) -> dict:
+    return {
+        "type": "blocks",
+        "issue": {
+            "identifier": identifier,
+            "title": "t",
+            "url": None,
+            "completedAt": completed_at,
+            "state": {"name": state_type, "type": state_type},
+        },
+    }
+
+
+def dependent(issue_id: str, identifier: str, state: str, labels: list, blockers: list) -> dict:
+    n = dict(node(state, labels, relations=blockers), id=issue_id, identifier=identifier)
+    return {"type": "blocks", "relatedIssue": n}
+
+
+class TestListUnblockedDependents(unittest.IsolatedAsyncioTestCase):
+    async def run_list(self, relations: list[dict], issue: dict | None = None) -> list[PendingIssue]:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            data = {"issue": issue if issue is not None else {"relations": {"nodes": relations}}}
+            return httpx.Response(200, json={"data": data})
+
+        linear = LinearClient("lin-key", transport=httpx.MockTransport(handler))
+        result = await activities(FakeTemporal(), linear).list_unblocked_dependents(
+            UnblockInput("issue-1", TRIGGERS)
+        )
+        self.assertEqual(json.loads(requests[0].content)["variables"], {"id": "issue-1"})
+        return result
+
+    async def test_lists_dependent_in_todo_with_label(self) -> None:
+        done = blocker("ENG-12", "completed", "2026-11-20T10:00:00.000Z")
+        pendings = await self.run_list([dependent("issue-20", "ENG-20", "To Do", [FEATURE], [done])])
+        self.assertEqual([p.issue.identifier for p in pendings], ["ENG-20"])
+        self.assertEqual(pendings[0].kind, "plan")
+
+    async def test_skips_dependent_with_other_open_blocker(self) -> None:
+        done = blocker("ENG-12", "completed", "2026-11-20T10:00:00.000Z")
+        open_ = blocker("ENG-13", "started")
+        self.assertEqual(
+            await self.run_list([dependent("issue-20", "ENG-20", "To Do", [FEATURE], [done, open_])]),
+            [],
+        )
+
+    async def test_skips_dependent_outside_todo_or_without_label(self) -> None:
+        done = blocker("ENG-12", "completed", "2026-11-20T10:00:00.000Z")
+        self.assertEqual(
+            await self.run_list(
+                [
+                    dependent("issue-21", "ENG-21", "Backlog", [FEATURE], [done]),
+                    dependent("issue-22", "ENG-22", "To Do", [DOCS], [done]),
+                    dependent("issue-23", "ENG-23", "In Progress", [FEATURE], [done]),
+                ]
+            ),
+            [],
+        )
+
+    async def test_skips_non_blocks_relation(self) -> None:
+        rel = dependent("issue-20", "ENG-20", "To Do", [FEATURE], [])
+        rel["type"] = "related"
+        self.assertEqual(await self.run_list([rel]), [])
+
+    async def test_missing_issue_is_non_retryable(self) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"data": {"issue": None}})
+
+        linear = LinearClient("k", transport=httpx.MockTransport(handler))
+        with self.assertRaises(ApplicationError) as ctx:
+            await activities(FakeTemporal(), linear).list_unblocked_dependents(
+                UnblockInput("issue-1", TRIGGERS)
+            )
+        self.assertTrue(ctx.exception.non_retryable)

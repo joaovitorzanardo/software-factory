@@ -14,6 +14,25 @@ with workflow.unsafe.imports_passed_through():
 RECONCILE_WORKFLOW_ID = "reconcile-issues"
 
 
+async def start_missed(pendings: list[PendingIssue]) -> ReconcileResult:
+    """Tenta iniciar o workflow de cada pendência (`start_missed_workflow`) e conta os pulados."""
+    started: list[str] = []
+    skipped = 0
+    for pending in pendings:
+        ok: bool = await workflow.execute_activity(
+            "start_missed_workflow",
+            pending,
+            start_to_close_timeout=timedelta(minutes=1),
+            retry_policy=RetryPolicy(maximum_attempts=5),
+            result_type=bool,
+        )
+        if ok:
+            started.append(issue_workflow_id(pending.kind, pending.issue.issue_id))
+        else:
+            skipped += 1
+    return ReconcileResult(started=started, skipped=skipped)
+
+
 @workflow.defn
 class ReconcileIssuesWorkflow:
     """Inicia os workflows de issue cujo webhook se perdeu (servidor fora).
@@ -29,19 +48,8 @@ class ReconcileIssuesWorkflow:
             retry_policy=RetryPolicy(maximum_attempts=5),
             result_type=list[PendingIssue],
         )
-        started: list[str] = []
-        skipped = 0
-        for pending in pendings:
-            ok: bool = await workflow.execute_activity(
-                "start_missed_workflow",
-                pending,
-                start_to_close_timeout=timedelta(minutes=1),
-                retry_policy=RetryPolicy(maximum_attempts=5),
-                result_type=bool,
-            )
-            if ok:
-                started.append(issue_workflow_id(pending.kind, pending.issue.issue_id))
-            else:
-                skipped += 1
-        workflow.logger.info("reconciliação: %d iniciados, %d pulados", len(started), skipped)
-        return ReconcileResult(started=started, skipped=skipped)
+        result = await start_missed(pendings)
+        workflow.logger.info(
+            "reconciliação: %d iniciados, %d pulados", len(result.started), result.skipped
+        )
+        return result

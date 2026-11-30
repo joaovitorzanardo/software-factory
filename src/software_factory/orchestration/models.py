@@ -337,6 +337,20 @@ class ReconcileResult:
 
 
 @dataclass(frozen=True)
+class UnblockInput:
+    # Issue que acabou de concluir (o bloqueador) e os labels que disparam a factory.
+    issue_id: str
+    trigger_labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class UnblockResult:
+    # Workflow ids iniciados.
+    started: list[str]
+    skipped: int
+
+
+@dataclass(frozen=True)
 class UsageAlert:
     """Janela de uso da assinatura do Claude que passou do limiar de aviso."""
 

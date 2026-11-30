@@ -3,17 +3,19 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 
 from software_factory.linear.client import LinearClient
-from software_factory.orchestration.dependencies import RELATIONS_PAGE_SIZE
-from software_factory.orchestration.dispatch import issue_workflow_id, start_issue_workflow
+from software_factory.orchestration.dependencies import RELATIONS_PAGE_SIZE, unfinished_blockers
+from software_factory.orchestration.dispatch import KIND_PLAN, issue_workflow_id, start_issue_workflow
 from software_factory.orchestration.models import (
     STATE_IN_PROGRESS,
     STATE_IN_REVIEW,
     STATE_TODO,
     PendingIssue,
     ReconcileInput,
+    UnblockInput,
 )
 from software_factory.orchestration.reconcile import pending_issue
 
@@ -54,6 +56,17 @@ query($after: String) {{
 }}
 """
 
+# "A bloqueia B" fica em `A.relations` (type "blocks", relatedIssue = B).
+DEPENDENTS_QUERY = f"""
+query($id: String!) {{
+  issue(id: $id) {{
+    relations(first: {RELATIONS_PAGE_SIZE}) {{
+      nodes {{ type relatedIssue {{ {ISSUE_NODE_FIELDS} }} }}
+    }}
+  }}
+}}
+"""
+
 
 class ReconcileActivities:
     def __init__(self, linear: LinearClient, temporal: Any, task_queue: str) -> None:
@@ -76,6 +89,29 @@ class ReconcileActivities:
             if not issues["pageInfo"]["hasNextPage"]:
                 return pending
             after = issues["pageInfo"]["endCursor"]
+
+    @activity.defn
+    async def list_unblocked_dependents(self, request: UnblockInput) -> list[PendingIssue]:
+        """Issues que `request.issue_id` bloqueia, prontas para planejar: To Do com label de
+        gatilho e sem nenhum outro bloqueador aberto."""
+        data = await self.linear.execute(DEPENDENTS_QUERY, {"id": request.issue_id})
+        issue = data["issue"]
+        if issue is None:
+            raise ApplicationError(
+                f"issue {request.issue_id} não encontrada no Linear", non_retryable=True
+            )
+        pending: list[PendingIssue] = []
+        for relation in issue["relations"]["nodes"]:
+            node = relation.get("relatedIssue")
+            if relation.get("type") != "blocks" or not node:
+                continue
+            found = pending_issue(node, request.trigger_labels)
+            if found is None or found.kind != KIND_PLAN:
+                continue
+            if unfinished_blockers((node.get("inverseRelations") or {}).get("nodes") or []):
+                continue
+            pending.append(found)
+        return pending
 
     async def _retention(self) -> timedelta:
         response = await self.temporal.workflow_service.describe_namespace(
