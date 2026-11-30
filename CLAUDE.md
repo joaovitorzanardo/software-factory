@@ -67,10 +67,12 @@ src/software_factory/
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
-    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, parse_issue,
+    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock,
+                      # should_release, should_release_on_label_or_remove, parse_issue,
                       # CommentReply e parse_reply (reply de comentário → HumanAnswer)
     webhook.py        # POST /webhooks/linear; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow, o
-                      # ReviewIssueWorkflow ou, em issue concluída, o UnblockDependentsWorkflow; handle_reply envia o signal human_answer aos workflows de implementação e review
+                      # ReviewIssueWorkflow ou, em issue concluída, o UnblockDependentsWorkflow (e, na liberação do repo,
+                      # o AdvanceRepoQueueWorkflow); handle_reply envia o signal human_answer aos workflows de implementação e review
   notify/
     email.py          # EmailSettings (SMTP_*, ALERT_EMAIL_*, ALERT_TIMEZONE), build_usage_alert_email, send_email
   github/
@@ -84,7 +86,7 @@ src/software_factory/
                       # FixAttempt, Clarification, AnalyzeRequest, FixAnalysis, FixRequest, CommentRequest,
                       # HumanAnswer, UsageAlert, UsageReportRequest, do repo por issue RepoTarget,
                       # RepoResolution, CloneRepoRequest, RunTestsRequest, BranchRequest, AttachLinkRequest e, da fila por repo,
-                      # ClaimRepoInput, ClaimResult, RepoQueueRequest, AdvanceResult), STATE_* e OUTCOME_*
+                      # ClaimRepoInput, ClaimResult, RepoHolders, RepoQueueRequest, AdvanceResult), STATE_* e OUTCOME_*
     activities.py     # SandboxActivities: create_sandbox, clone_repo, generate_plan, commit_plan,
                       # clone_branch, implement_plan, analyze_failure, implement_fix, run_tests,
                       # commit_implementation, kill_sandbox; install_skills (copia orchestration/skills/);
@@ -117,12 +119,12 @@ src/software_factory/
     skills/writing-plans/, skills/systematic-debugging/, skills/requesting-code-review/, skills/receiving-code-review/  # vendorizadas do superpowers (SKILL.md + LICENSE)
     dependencies.py   # regras puras de dependência entre issues: unfinished_blockers, blocker_completion_times,
                       # blocked_comment_id, render_blocked_comment, COMPLETED_STATE_TYPE
-    repo_queue.py     # regras puras da fila por repo: HOLDING_STATES, issue_repo, repo_holders, next_queued,
+    repo_queue.py     # regras puras da fila por repo: HOLDING_STATES, issue_repo, repo_holders, issue_state, next_queued,
                       # queued_comment_id, render_queued_comment
-    queue_activities.py # QueueActivities(linear, temporal, task_queue): list_repo_holders, list_queue_heads,
-                      # issue_repo_of, start_plan_workflow
+    queue_activities.py # QueueActivities(linear, temporal, task_queue, trigger_labels): list_repo_holders (→ RepoHolders),
+                      # list_queue_heads, issue_repo_of, start_plan_workflow; label_filter
     queue_workflow.py # ClaimRepoWorkflow (id claim-repo-<repo>), advance_queue (helper) e AdvanceRepoQueueWorkflow
-                      # (id advance-repo-queue-<issue.id>)
+                      # (id advance-repo-queue-<issue.id>); CLAIM_ATTEMPTS/CLAIM_RETRY_DELAY, ADVANCE_ROUNDS/ADVANCE_RETRY_DELAY
     unblock_workflow.py # UnblockDependentsWorkflow (id unblock-dependents-<id>): planeja os dependentes liberados
     dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow, start_unblock_workflow,
                       # start_advance_workflow
@@ -161,20 +163,37 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   no Linear. O `PlanIssueWorkflow` faz: bloqueadores (PER-14) → `resolve_target` → filho
   `ClaimRepoWorkflow` (id `claim-repo-<repo>`, serializa a decisão e substitui o move próprio para
   `In Planning`). Repo ocupado: `upsert_comment` de fila (id `sha256("queued:" + issue_id)`) listando
-  os ocupantes, issue segue em `To Do`, `PlanResult(queued_behind=...)`. Claim ocupado por outro run
+  os ocupantes, issue segue em `To Do`, `PlanResult(queued_behind=...)`. Repo ocupado e a issue num
+  status de `HOLDING_STATES` (recebeu a label em In Progress, por exemplo): o claim a move de volta
+  para `To Do` (`move_issue` com `from_state` = status lido em `list_repo_holders`, que devolve
+  `RepoHolders(holders, issue_state)`), `ClaimResult.requeued=True` e o comentário de fila diz que ela
+  voltou para To Do; senão ela contaria como ocupante e a fila travaria. A volta para To Do dispara o
+  webhook de planejamento, que cai em `duplicate` (o run atual ainda roda) ou em novo claim → fila. Claim ocupado por outro run
   tenta de novo `CLAIM_ATTEMPTS = 24` × `CLAIM_RETRY_DELAY = 5s`, depois falha sem retry (um claim
   que passe de ~2 min, por Linear lento, faz a issue em espera falhar sem comentário de fila; ela é
   retomada quando a fila avança ou na reconciliação). Gatilho de liberação: `should_release`
   (`update` com `stateId` em `updatedFrom`, label de gatilho e status fora de `HOLDING_STATES`,
   inclusive Done/Canceled/Backlog) inicia o `AdvanceRepoQueueWorkflow` (id
   `advance-repo-queue-<issue.id>`; rodando → `duplicate`), que planeja a cabeça da fila do repo
-  (FIFO por `triggered_at`, empate por `identifier`; bloqueada não entra). No webhook, só roda se
+  (FIFO por `triggered_at`, empate por `identifier`; bloqueada não entra). Cabeça pulada (o
+  `plan-issue-*` dela ainda roda, prestes a encerrar como fila) e nada iniciado: espera
+  `ADVANCE_RETRY_DELAY = 30s` e tenta de novo, até `ADVANCE_ROUNDS = 10` rodadas; devolve a última
+  rodada. Repo da issue não resolvido (`issue_repo_of` → None, ex.: issue removida): avança todos os
+  repos livres, sem retry. Outros gatilhos de liberação (`should_release_on_label_or_remove`): `update`
+  com `labelIds` em `updatedFrom` que perdeu label, sem label de gatilho agora, em status de
+  `HOLDING_STATES` (o payload só traz ids das labels antigas); `remove` de issue com label de gatilho
+  (ou sem dados de label). A query da fila filtra status e label de gatilho (`labels: { some:
+  $labelFilter }`, `or` de `eqIgnoreCase`). No webhook, só roda se
   planejamento/implementação/review não casaram; `should_unblock` e `should_release` valem
   independentes (ambos podem iniciar). A reconciliação avança a fila de todos os repos no fim.
-  Limitações: ocupante travado (workflow falhou) segura o repo até alguém movê-lo; label adicionada
-  fora de `To Do` com o repo ocupado precisa ser disparada de novo; o comentário de fila não é
-  removido quando a issue ganha o repo; issue sem repo resolvível é ignorada pela fila. Mudar a
-  sequência/`PlanResult` do `PlanIssueWorkflow` exige deploy sem nenhum `plan-issue-*` rodando.
+  Limitações: ocupante travado (workflow falhou) segura o repo até alguém movê-lo; issue que ocupa o
+  repo e volta para `To Do` é replanejada na hora (o elif do planejamento vence) e retoma o repo,
+  passando na frente da fila; o comentário de fila não é removido quando a issue ganha o repo; issue
+  sem repo resolvível é ignorada pela fila; a query da lista lê no máximo 20 anexos / 10 links do
+  projeto (o `resolve_repo` lê 100 / todos), então um ocupante com pin/link além disso pode resolver
+  para outro repo. Mudar a
+  sequência/`PlanResult` do `PlanIssueWorkflow` exige deploy sem nenhum `plan-issue-*` rodando (e mudar
+  o retorno de `list_repo_holders`, sem nenhum `claim-repo-*`).
 - Gatilho da implementação: `update` com `stateId` em `updatedFrom` e `data.state.name ==
   "In Progress"` (case-insensitive), em issue com label de gatilho. Evento que adiciona a label
   **e** muda o status dispara só o planejamento.
