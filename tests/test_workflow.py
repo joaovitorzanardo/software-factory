@@ -1,6 +1,7 @@
 import asyncio
 import unittest
 import uuid
+from unittest import mock
 
 from temporalio import activity
 from temporalio.client import WorkflowFailureError
@@ -28,6 +29,7 @@ from software_factory.orchestration.dependencies import (
     blocked_comment_id,
     render_blocked_comment,
 )
+from software_factory.orchestration import queue_workflow
 from software_factory.orchestration.queue_workflow import ClaimRepoWorkflow
 from software_factory.orchestration.repo_queue import queued_comment_id, render_queued_comment
 from software_factory.orchestration.repo_resolution import repo_problem_comment
@@ -452,6 +454,38 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         )
         planning_moves = [m for m in fake.moves if m.to_state == "In Planning"]
         self.assertEqual([m.issue_id for m in planning_moves], ["issue-1"])
+        self.assertNotIn("issue-2", [m.issue_id for m in fake.moves])
+
+    async def test_claim_busy_for_all_attempts_fails_without_retry(self) -> None:
+        fake = SerializedClaimFake(Blocker("ENG-12", "Adicionar login", "In Planning", None))
+        other = PlanIssueInput("issue-2", "ENG-13", "Logout", None, None)
+        task_queue = f"test-{uuid.uuid4()}"
+        with mock.patch.object(queue_workflow, "CLAIM_ATTEMPTS", 2):
+            async with await WorkflowEnvironment.start_time_skipping() as env:
+                async with worker_for(env, task_queue, fake):
+                    first = await env.client.start_workflow(
+                        PlanIssueWorkflow.run,
+                        ISSUE,
+                        id=f"plan-issue-{uuid.uuid4()}",
+                        task_queue=task_queue,
+                    )
+                    await asyncio.wait_for(fake.first_entered.wait(), 30)
+                    second = await env.client.start_workflow(
+                        PlanIssueWorkflow.run,
+                        other,
+                        id=f"plan-issue-{uuid.uuid4()}",
+                        task_queue=task_queue,
+                    )
+                    try:
+                        with self.assertRaises(WorkflowFailureError) as raised:
+                            await asyncio.wait_for(second.result(), 60)
+                    finally:
+                        fake.release.set()
+                    await first.result()
+        cause = raised.exception.cause
+        self.assertIsInstance(cause, ApplicationError)
+        self.assertTrue(cause.non_retryable)
+        self.assertIn("2 tentativas", str(cause))
         self.assertNotIn("issue-2", [m.issue_id for m in fake.moves])
 
 
