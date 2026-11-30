@@ -9,6 +9,7 @@ from software_factory.linear.events import (
     should_review,
     should_process,
     should_release,
+    should_release_on_label_or_remove,
     should_unblock,
 )
 from software_factory.orchestration.models import HumanAnswer
@@ -268,6 +269,59 @@ class TestShouldRelease(unittest.TestCase):
 
     def test_no_release_without_state_change(self) -> None:
         self.assertFalse(release(self.moved(DONE, updated_from={"title": "Antigo"})))
+
+
+def departed(payload) -> bool:
+    return should_release_on_label_or_remove(payload, DEFAULT_TRIGGER_LABELS)
+
+
+IN_PROGRESS = {"id": "s-ip", "name": "In Progress", "type": "started"}
+
+
+class TestShouldReleaseOnLabelOrRemove(unittest.TestCase):
+    def unlabeled(self, state=IN_PROGRESS, labels=(DOCS,), previous=(FEATURE, DOCS)) -> dict:
+        return issue_payload(
+            "update",
+            labels=list(labels),
+            updated_from={"labelIds": [label["id"] for label in previous]},
+            state=state,
+        )
+
+    def test_trigger_label_removed_in_holding_state(self) -> None:
+        self.assertTrue(departed(self.unlabeled()))
+        self.assertTrue(departed(self.unlabeled(state={"name": "in review", "type": "started"})))
+
+    def test_label_removed_outside_holding_state(self) -> None:
+        self.assertFalse(departed(self.unlabeled(state=TODO)))
+        self.assertFalse(departed(self.unlabeled(state=DONE)))
+
+    def test_still_has_trigger_label(self) -> None:
+        self.assertFalse(departed(self.unlabeled(labels=(BUG,), previous=(FEATURE, BUG))))
+
+    def test_label_added_is_not_release(self) -> None:
+        self.assertFalse(departed(self.unlabeled(labels=(DOCS,), previous=())))
+
+    def test_update_without_label_change(self) -> None:
+        payload = issue_payload("update", labels=[DOCS], updated_from={"stateId": "s"}, state=IN_PROGRESS)
+        self.assertFalse(departed(payload))
+
+    def test_remove_with_trigger_label(self) -> None:
+        self.assertTrue(departed(issue_payload("remove", labels=[FEATURE], state=IN_PROGRESS)))
+
+    def test_remove_without_trigger_label(self) -> None:
+        self.assertFalse(departed(issue_payload("remove", labels=[DOCS])))
+
+    def test_remove_without_label_data_releases(self) -> None:
+        payload = issue_payload("remove")
+        del payload["data"]["labels"]
+        del payload["data"]["labelIds"]
+        self.assertTrue(departed(payload))
+
+    def test_remove_without_id_is_ignored(self) -> None:
+        self.assertFalse(departed({"type": "Issue", "action": "remove", "data": {}}))
+
+    def test_other_types_ignored(self) -> None:
+        self.assertFalse(departed(issue_payload("remove", labels=[FEATURE], type_="Comment")))
 
 
 class TestParseIssue(unittest.TestCase):

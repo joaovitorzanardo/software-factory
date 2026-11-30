@@ -284,6 +284,60 @@ class TestLinearWebhook(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 503)
 
+    def label_removed_body(self, state) -> bytes:
+        payload = issue_payload(
+            "update",
+            labels=[DOCS],
+            updated_from={"labelIds": [FEATURE["id"], DOCS["id"]]},
+            state=state,
+            webhook_timestamp=now_ms(),
+        )
+        return json.dumps(payload).encode()
+
+    def test_trigger_label_removed_in_holding_state_starts_advance(self) -> None:
+        body = self.label_removed_body({"id": "s-ip", "name": "In Progress", "type": "started"})
+        response = self.post(body)
+        self.assertEqual(response.json(), {"status": "accepted"})
+        ids = [kwargs["id"] for _, kwargs in self.temporal.started]
+        self.assertEqual(ids, ["advance-repo-queue-issue-uuid"])
+
+    def test_trigger_label_removed_in_todo_is_ignored(self) -> None:
+        response = self.post(self.label_removed_body(TODO))
+        self.assertEqual(response.json(), {"status": "ignored"})
+        self.assertEqual(self.temporal.started, [])
+
+    def removed_body(self, labels) -> bytes:
+        payload = issue_payload("remove", labels=list(labels), webhook_timestamp=now_ms())
+        return json.dumps(payload).encode()
+
+    def test_removed_issue_starts_advance(self) -> None:
+        response = self.post(self.removed_body([FEATURE]))
+        self.assertEqual(response.json(), {"status": "accepted"})
+        ids = [kwargs["id"] for _, kwargs in self.temporal.started]
+        self.assertEqual(ids, ["advance-repo-queue-issue-uuid"])
+
+    def test_removed_issue_without_label_is_ignored(self) -> None:
+        response = self.post(self.removed_body([DOCS]))
+        self.assertEqual(response.json(), {"status": "ignored"})
+
+    def test_removed_issue_with_advance_running_is_duplicate(self) -> None:
+        temporal = FakeTemporalClient(
+            WorkflowAlreadyStartedError("advance-repo-queue-issue-uuid", "AdvanceRepoQueueWorkflow")
+        )
+        body = self.removed_body([FEATURE])
+        response = self.make_client(temporal).post(
+            "/webhooks/linear", content=body, headers=self.headers(body)
+        )
+        self.assertEqual(response.json(), {"status": "duplicate"})
+
+    def test_removed_issue_with_temporal_down_is_503(self) -> None:
+        temporal = FakeTemporalClient(RuntimeError("down"))
+        body = self.removed_body([FEATURE])
+        response = self.make_client(temporal).post(
+            "/webhooks/linear", content=body, headers=self.headers(body)
+        )
+        self.assertEqual(response.status_code, 503)
+
     def test_completed_starts_unblock_workflow(self) -> None:
         response = self.post(self.done_body())
         self.assertEqual(response.json(), {"status": "accepted"})

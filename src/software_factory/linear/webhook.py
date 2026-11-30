@@ -16,6 +16,7 @@ from software_factory.linear.events import (
     should_implement,
     should_process,
     should_release,
+    should_release_on_label_or_remove,
     should_review,
     should_unblock,
 )
@@ -121,7 +122,11 @@ async def linear_webhook(request: Request) -> dict[str, str]:
         kind = KIND_IMPLEMENT
     elif should_review(payload, settings.trigger_labels):
         kind = KIND_REVIEW
-    elif should_unblock(payload) or should_release(payload, settings.trigger_labels):
+    elif (
+        should_unblock(payload)
+        or should_release(payload, settings.trigger_labels)
+        or should_release_on_label_or_remove(payload, settings.trigger_labels)
+    ):
         issue_id = payload["data"]["id"]
         try:
             started = False
@@ -133,7 +138,9 @@ async def linear_webhook(request: Request) -> dict[str, str]:
                     tuple(sorted(settings.trigger_labels)),
                     f"delivery={delivery_id}",
                 )
-            if should_release(payload, settings.trigger_labels):
+            if should_release(payload, settings.trigger_labels) or should_release_on_label_or_remove(
+                payload, settings.trigger_labels
+            ):
                 advanced = await start_advance_workflow(
                     request.app.state.temporal,
                     settings.task_queue,
