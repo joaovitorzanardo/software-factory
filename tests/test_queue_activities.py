@@ -78,6 +78,20 @@ class TestQueueActivities(unittest.IsolatedAsyncioTestCase):
         self.assertIn("attachments(first: 20)", query)
         self.assertIn("externalLinks(first: 10)", query)
 
+    async def test_queue_query_filters_trigger_labels_by_variable(self) -> None:
+        requests: list[dict] = []
+        linear = linear_for([page([])], requests)
+        await QueueActivities(linear, FakeTemporal(), "q", ("Feature", "bug")).list_queue_heads(
+            RepoQueueRequest()
+        )
+        query = requests[0]["query"]
+        self.assertIn("$labelFilter: IssueLabelFilter!", query)
+        self.assertIn("labels: { some: $labelFilter }", query)
+        self.assertEqual(
+            requests[0]["variables"]["labelFilter"],
+            {"or": [{"name": {"eqIgnoreCase": "Feature"}}, {"name": {"eqIgnoreCase": "bug"}}]},
+        )
+
     async def test_queue_heads_for_repo(self) -> None:
         nodes = [
             node("a", "To Do", repo="acme/app"),

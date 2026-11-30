@@ -41,13 +41,17 @@ _STATE_FILTERS = "\n      ".join(
 REPO_FIELDS = f"""attachments(first: {ATTACHMENTS_PAGE_SIZE}) {{ nodes {{ url }} }}
       project {{ name externalLinks(first: {EXTERNAL_LINKS_PAGE_SIZE}) {{ nodes {{ url }} }} }}"""
 
+# Só issues com label de gatilho (`$labelFilter`, `label_filter`), nos status da fila.
 QUEUE_ISSUES_QUERY = f"""
-query($after: String) {{
+query($after: String, $labelFilter: IssueLabelFilter!) {{
   issues(
     first: {QUEUE_PAGE_SIZE}
     after: $after
-    filter: {{ or: [
+    filter: {{ and: [
+      {{ or: [
       {_STATE_FILTERS}
+      ] }}
+      {{ labels: {{ some: $labelFilter }} }}
     ] }}
   ) {{
     nodes {{
@@ -58,6 +62,11 @@ query($after: String) {{
   }}
 }}
 """
+
+
+def label_filter(trigger_labels: Iterable[str]) -> dict[str, Any]:
+    """Filtro de label (sem diferenciar maiúsculas) para qualquer uma das labels de gatilho."""
+    return {"or": [{"name": {"eqIgnoreCase": name}} for name in trigger_labels]}
 
 
 class QueueActivities:
@@ -77,7 +86,10 @@ class QueueActivities:
         nodes: list[dict[str, Any]] = []
         after: str | None = None
         while True:
-            data = await self.linear.execute(QUEUE_ISSUES_QUERY, {"after": after})
+            data = await self.linear.execute(
+                QUEUE_ISSUES_QUERY,
+                {"after": after, "labelFilter": label_filter(self.trigger_labels)},
+            )
             issues = data["issues"]
             nodes.extend(issues["nodes"])
             if not issues["pageInfo"]["hasNextPage"]:
