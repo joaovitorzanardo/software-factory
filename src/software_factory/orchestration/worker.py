@@ -16,6 +16,11 @@ from software_factory.orchestration.github_activities import GitHubActivities
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.linear_activities import LinearActivities
 from software_factory.orchestration.notify_activities import NotifyActivities, UsageAlertNotifier
+from software_factory.orchestration.queue_activities import QueueActivities
+from software_factory.orchestration.queue_workflow import (
+    AdvanceRepoQueueWorkflow,
+    ClaimRepoWorkflow,
+)
 from software_factory.orchestration.reconcile_activities import ReconcileActivities
 from software_factory.orchestration.reconcile_workflow import ReconcileIssuesWorkflow
 from software_factory.orchestration.repo_activities import RepoActivities
@@ -35,6 +40,8 @@ async def run_worker(settings: FactorySettings) -> None:
         ReviewIssueWorkflow,
         ReconcileIssuesWorkflow,
         UnblockDependentsWorkflow,
+        ClaimRepoWorkflow,
+        AdvanceRepoQueueWorkflow,
     ]
     alert_activities: list = []
     notifier = None
@@ -59,6 +66,7 @@ async def run_worker(settings: FactorySettings) -> None:
     linear_client = LinearClient(settings.linear_api_key)
     linear = LinearActivities(linear_client)
     reconcile = ReconcileActivities(linear_client, client, settings.task_queue)
+    queue = QueueActivities(linear_client, client, settings.task_queue, settings.trigger_labels)
     github = GitHubActivities(clients)
     repo = RepoActivities(linear_client, clients)
     worker = Worker(
@@ -94,6 +102,10 @@ async def run_worker(settings: FactorySettings) -> None:
             reconcile.start_missed_workflow,
             reconcile.list_unblocked_dependents,
             repo.resolve_repo,
+            queue.list_repo_holders,
+            queue.list_queue_heads,
+            queue.issue_repo_of,
+            queue.start_plan_workflow,
             *alert_activities,
         ],
     )
