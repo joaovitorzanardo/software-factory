@@ -94,7 +94,7 @@ class PlanIssueWorkflow:
                 CommentRequest(
                     issue.issue_id,
                     queued_comment_id(issue.issue_id),
-                    render_queued_comment(target.repo, holders),
+                    render_queued_comment(target.repo, holders, requeued=claim.requeued),
                 ),
                 start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
                 retry_policy=MOVE_ISSUE_RETRY,

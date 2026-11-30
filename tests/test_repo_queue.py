@@ -4,6 +4,7 @@ import uuid
 from software_factory.orchestration.dependencies import blocked_comment_id
 from software_factory.orchestration.models import Blocker
 from software_factory.orchestration.repo_queue import (
+    issue_state,
     next_queued,
     queued_comment_id,
     render_queued_comment,
@@ -93,6 +94,15 @@ class TestRepoHolders(unittest.TestCase):
         self.assertEqual(next_queued(nodes, LABELS, repo=None), [])
 
 
+class TestIssueState(unittest.TestCase):
+    def test_state_of_the_issue(self):
+        nodes = [node("a", "To Do"), node("b", "In Progress")]
+        self.assertEqual(issue_state(nodes, "b"), "In Progress")
+
+    def test_missing_issue_is_none(self):
+        self.assertIsNone(issue_state([node("a", "To Do")], "z"))
+
+
 class TestNextQueued(unittest.TestCase):
     def test_picks_oldest_per_free_repo(self):
         nodes = [
@@ -138,6 +148,13 @@ class TestQueuedComment(unittest.TestCase):
         self.assertIn("acme/app", text)
         self.assertIn("[PER-1](https://l/1)", text)
         self.assertIn("mova", text)
+        self.assertNotIn("voltou para To Do", text)
+
+    def test_render_requeued_says_moved_back_to_todo(self):
+        holders = [Blocker("PER-1", "Login", "In Progress", "https://l/1")]
+        text = render_queued_comment("acme/app", holders, requeued=True)
+        self.assertIn("voltou para To Do", text)
+        self.assertIn("[PER-1](https://l/1)", text)
 
 
 if __name__ == "__main__":

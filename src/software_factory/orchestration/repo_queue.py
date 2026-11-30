@@ -63,6 +63,14 @@ def repo_holders(
     return holders
 
 
+def issue_state(nodes: list[dict[str, Any]], issue_id: str) -> str | None:
+    """Status da issue `issue_id` na lista, ou None se ela não está nela."""
+    for node in nodes:
+        if node["id"] == issue_id:
+            return (node.get("state") or {}).get("name")
+    return None
+
+
 def next_queued(
     nodes: list[dict[str, Any]], trigger_labels: Iterable[str], repo: str | None
 ) -> list[PendingIssue]:
@@ -98,7 +106,7 @@ def queued_comment_id(issue_id: str) -> str:
     return str(uuid.UUID(bytes=digest, version=4))
 
 
-def render_queued_comment(repo: str, holders: list[Blocker]) -> str:
+def render_queued_comment(repo: str, holders: list[Blocker], requeued: bool = False) -> str:
     lines = [
         f"- [{h.identifier}]({h.url}) {h.title} — {h.state}"
         if h.url
@@ -109,6 +117,11 @@ def render_queued_comment(repo: str, holders: list[Blocker]) -> str:
         f"**software-factory está na fila do repo {repo}.**\n\n"
         "A fábrica trabalha numa issue por repo, do planejamento ao Done. O repo está com:\n\n"
         + "\n".join(lines)
+        + (
+            "\n\nEsta issue estava num status que ocupa o repo e voltou para To Do para esperar a vez."
+            if requeued
+            else ""
+        )
         + "\n\nO planejamento desta issue começa sozinho quando o repo liberar (a issue acima "
         "chegar em Done ou sair de In Planning, In Progress e In Review). Se ela travou "
         "(o workflow falhou), mova-a para fora desses status para liberar o repo."

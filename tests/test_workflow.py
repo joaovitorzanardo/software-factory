@@ -18,6 +18,7 @@ from software_factory.orchestration.models import (
     PlanIssueInput,
     PlanRequest,
     PlanResult,
+    RepoHolders,
     RepoQueueRequest,
     RepoResolution,
     RepoTarget,
@@ -53,9 +54,11 @@ class FakeActivities:
         fail_attach: bool = False,
         blockers: list[Blocker] | None = None,
         holders: list[Blocker] | None = None,
+        issue_state: str | None = "To Do",
     ) -> None:
         self.blockers = blockers or []
         self.holders = holders or []
+        self.issue_state = issue_state
         self.holder_requests: list[RepoQueueRequest] = []
         self.upserts: list[CommentRequest] = []
         self.fail_attach = fail_attach
@@ -77,10 +80,10 @@ class FakeActivities:
         return self.blockers
 
     @activity.defn(name="list_repo_holders")
-    async def list_repo_holders(self, request: RepoQueueRequest) -> list[Blocker]:
+    async def list_repo_holders(self, request: RepoQueueRequest) -> RepoHolders:
         self.calls.append("list_repo_holders")
         self.holder_requests.append(request)
-        return self.holders
+        return RepoHolders(holders=tuple(self.holders), issue_state=self.issue_state)
 
     @activity.defn(name="resolve_repo")
     async def resolve_repo(self, issue: PlanIssueInput) -> RepoResolution:
@@ -364,6 +367,28 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_busy_repo_requeues_issue_in_holding_state(self) -> None:
+        holder = Blocker("PER-1", "Login", "In Progress", "https://l/1")
+        fake = FakeActivities(holders=[holder], issue_state="In Progress")
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, PlanResult(identifier="ENG-12", queued_behind=("PER-1",)))
+        self.assertEqual(
+            fake.calls,
+            [
+                "unfinished_blockers",
+                "resolve_repo",
+                "list_repo_holders",
+                "move_issue:To Do",
+                "upsert_comment",
+            ],
+        )
+        self.assertEqual(
+            fake.moves, [MoveIssueRequest("issue-1", to_state="To Do", from_state="In Progress")]
+        )
+        self.assertEqual(
+            fake.upserts[0].body, render_queued_comment("acme/app", [holder], requeued=True)
+        )
+
     async def test_free_repo_moves_via_claim(self) -> None:
         fake = FakeActivities()
         await self.run_workflow(fake)
@@ -440,14 +465,14 @@ class SerializedClaimFake(FakeActivities):
         self.release = asyncio.Event()
 
     @activity.defn(name="list_repo_holders")
-    async def list_repo_holders(self, request: RepoQueueRequest) -> list[Blocker]:
+    async def list_repo_holders(self, request: RepoQueueRequest) -> RepoHolders:
         self.calls.append("list_repo_holders")
         self.holder_requests.append(request)
         if len(self.holder_requests) == 1:
             self.first_entered.set()
             await self.release.wait()
-            return []
-        return [self.holder]
+            return RepoHolders(issue_state="To Do")
+        return RepoHolders(holders=(self.holder,), issue_state="To Do")
 
 
 async def child_start_collided(handle) -> None:

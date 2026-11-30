@@ -5,7 +5,7 @@ import httpx
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from software_factory.linear.client import LinearClient
-from software_factory.orchestration.models import PlanIssueInput, RepoQueueRequest
+from software_factory.orchestration.models import PlanIssueInput, RepoHolders, RepoQueueRequest
 from software_factory.orchestration.repo_activities import ISSUE_REPO_QUERY
 from software_factory.orchestration.queue_activities import QueueActivities
 from tests.test_reconcile_activities import FakeTemporal
@@ -45,16 +45,24 @@ class TestQueueActivities(unittest.IsolatedAsyncioTestCase):
             ],
             requests,
         )
-        holders = await queue(linear).list_repo_holders(RepoQueueRequest(repo="acme/app"))
-        self.assertEqual([h.identifier for h in holders], ["C"])
+        found = await queue(linear).list_repo_holders(RepoQueueRequest(repo="acme/app"))
+        self.assertEqual([h.identifier for h in found.holders], ["C"])
         self.assertEqual([r["variables"]["after"] for r in requests], [None, "c1"])
 
     async def test_holders_excludes_issue(self) -> None:
         linear = linear_for([page([node("a", "In Progress")])], [])
-        holders = await queue(linear).list_repo_holders(
+        found = await queue(linear).list_repo_holders(
             RepoQueueRequest(repo="acme/app", exclude_issue_id="a")
         )
-        self.assertEqual(holders, [])
+        self.assertEqual(found, RepoHolders(holders=(), issue_state="In Progress"))
+
+    async def test_holders_issue_state_none_when_not_listed(self) -> None:
+        linear = linear_for([page([node("b", "In Progress")])], [])
+        found = await queue(linear).list_repo_holders(
+            RepoQueueRequest(repo="acme/app", exclude_issue_id="a")
+        )
+        self.assertEqual(len(found.holders), 1)
+        self.assertIsNone(found.issue_state)
 
     async def test_holders_requires_repo(self) -> None:
         with self.assertRaises(ApplicationError):

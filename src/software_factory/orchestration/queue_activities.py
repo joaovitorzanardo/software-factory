@@ -9,9 +9,9 @@ from software_factory.linear.client import LinearClient
 from software_factory.orchestration.dispatch import KIND_PLAN, start_issue_workflow
 from software_factory.orchestration.models import (
     STATE_TODO,
-    Blocker,
     PendingIssue,
     PlanIssueInput,
+    RepoHolders,
     RepoQueueRequest,
 )
 from software_factory.orchestration.repo_activities import ISSUE_REPO_QUERY
@@ -19,6 +19,7 @@ from software_factory.orchestration.reconcile_activities import ISSUE_NODE_FIELD
 from software_factory.orchestration.repo_queue import (
     HOLDING_STATES,
     issue_repo,
+    issue_state,
     next_queued,
     repo_holders,
 )
@@ -84,12 +85,17 @@ class QueueActivities:
             after = issues["pageInfo"]["endCursor"]
 
     @activity.defn
-    async def list_repo_holders(self, request: RepoQueueRequest) -> list[Blocker]:
-        """Issues com label de gatilho em In Planning/In Progress/In Review que ocupam o repo."""
+    async def list_repo_holders(self, request: RepoQueueRequest) -> RepoHolders:
+        """Issues com label de gatilho em In Planning/In Progress/In Review que ocupam o repo,
+        e o status atual de `exclude_issue_id` (a issue reivindicando)."""
         if request.repo is None:
             raise ApplicationError("list_repo_holders exige repo", non_retryable=True)
-        return repo_holders(
-            await self._all_nodes(), request.repo, self.trigger_labels, request.exclude_issue_id
+        nodes = await self._all_nodes()
+        return RepoHolders(
+            holders=tuple(
+                repo_holders(nodes, request.repo, self.trigger_labels, request.exclude_issue_id)
+            ),
+            issue_state=issue_state(nodes, request.exclude_issue_id),
         )
 
     @activity.defn

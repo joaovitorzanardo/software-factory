@@ -386,6 +386,15 @@ class ClaimResult:
     claimed: bool
     moved: bool = False
     holders: tuple[Blocker, ...] = ()
+    # Repo ocupado e a issue estava num status que ocupa o repo: voltou para To Do.
+    requeued: bool = False
+
+
+@dataclass(frozen=True)
+class RepoHolders:
+    holders: tuple[Blocker, ...] = ()
+    # Status atual da issue reivindicando (None se ela não está na lista: sem label, outro status).
+    issue_state: str | None = None
 
 
 @dataclass(frozen=True)

@@ -16,6 +16,7 @@ from software_factory.orchestration.models import (
     MoveIssueRequest,
     PendingIssue,
     PlanIssueInput,
+    RepoHolders,
     RepoQueueRequest,
 )
 from software_factory.orchestration.queue_workflow import (
@@ -45,8 +46,10 @@ class FakeActivities:
         heads: list[PendingIssue] | None = None,
         starts: list[bool] | None = None,
         repo: str | None = "acme/app",
+        issue_state: str | None = STATE_TODO,
     ) -> None:
         self.holders = holders or []
+        self.issue_state = issue_state
         self.moved = moved
         self.heads = heads or []
         self.starts = list(starts or [])
@@ -58,9 +61,9 @@ class FakeActivities:
         self.repo_of_inputs: list[str] = []
 
     @activity.defn(name="list_repo_holders")
-    async def list_repo_holders(self, request: RepoQueueRequest) -> list[Blocker]:
+    async def list_repo_holders(self, request: RepoQueueRequest) -> RepoHolders:
         self.holder_requests.append(request)
-        return self.holders
+        return RepoHolders(holders=tuple(self.holders), issue_state=self.issue_state)
 
     @activity.defn(name="list_queue_heads")
     async def list_queue_heads(self, request: RepoQueueRequest) -> list[PendingIssue]:
@@ -137,6 +140,29 @@ class TestQueueWorkflows(unittest.IsolatedAsyncioTestCase):
     async def test_claim_busy_repo_does_not_move(self) -> None:
         holder = Blocker(identifier="PER-1", title="x", url="u", state="In Progress")
         fake = FakeActivities(holders=[holder])
+        result = await self.claim(fake)
+        self.assertEqual(result, ClaimResult(claimed=False, holders=(holder,)))
+        self.assertEqual(fake.moves, [])
+
+    async def test_claim_busy_repo_requeues_issue_in_holding_state(self) -> None:
+        holder = Blocker(identifier="PER-1", title="x", url="u", state="In Progress")
+        fake = FakeActivities(holders=[holder], issue_state="in review")
+        result = await self.claim(fake)
+        self.assertEqual(result, ClaimResult(claimed=False, holders=(holder,), requeued=True))
+        self.assertEqual(
+            fake.moves, [MoveIssueRequest("issue-1", to_state=STATE_TODO, from_state="in review")]
+        )
+
+    async def test_claim_busy_repo_requeue_skipped_by_guard(self) -> None:
+        holder = Blocker(identifier="PER-1", title="x", url="u", state="In Progress")
+        fake = FakeActivities(holders=[holder], issue_state=STATE_IN_PROGRESS, moved=False)
+        result = await self.claim(fake)
+        self.assertEqual(result, ClaimResult(claimed=False, holders=(holder,), requeued=False))
+        self.assertEqual(len(fake.moves), 1)
+
+    async def test_claim_busy_repo_unlisted_issue_does_not_move(self) -> None:
+        holder = Blocker(identifier="PER-1", title="x", url="u", state="In Progress")
+        fake = FakeActivities(holders=[holder], issue_state=None)
         result = await self.claim(fake)
         self.assertEqual(result, ClaimResult(claimed=False, holders=(holder,)))
         self.assertEqual(fake.moves, [])

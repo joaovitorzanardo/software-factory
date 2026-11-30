@@ -10,13 +10,14 @@ with workflow.unsafe.imports_passed_through():
         STATE_IN_PROGRESS,
         STATE_TODO,
         AdvanceResult,
-        Blocker,
         ClaimRepoInput,
         ClaimResult,
         MoveIssueRequest,
         PendingIssue,
+        RepoHolders,
         RepoQueueRequest,
     )
+    from software_factory.orchestration.repo_queue import HOLDING_STATES
 
 CLAIM_WORKFLOW_PREFIX = "claim-repo"
 ADVANCE_WORKFLOW_PREFIX = "advance-repo-queue"
@@ -40,20 +41,33 @@ def claim_workflow_id(repo: str) -> str:
 class ClaimRepoWorkflow:
     """Reivindica um repo para uma issue. Um workflow por repo por vez (id `claim-repo-<repo>`,
     iniciado como filho), então a checagem dos ocupantes e o move para In Planning não correm
-    em paralelo entre issues do mesmo repo."""
+    em paralelo entre issues do mesmo repo. Repo ocupado e a issue num status que ocupa o repo
+    (recebeu a label em In Progress, por exemplo): volta para To Do, senão contaria como
+    ocupante e a fila travaria."""
 
     @workflow.run
     async def run(self, request: ClaimRepoInput) -> ClaimResult:
         issue = request.issue
-        holders: list[Blocker] = await workflow.execute_activity(
+        found: RepoHolders = await workflow.execute_activity(
             "list_repo_holders",
             RepoQueueRequest(request.repo, exclude_issue_id=issue.issue_id),
             start_to_close_timeout=LIST_TIMEOUT,
             retry_policy=QUEUE_RETRY,
-            result_type=list[Blocker],
+            result_type=RepoHolders,
         )
-        if holders:
-            return ClaimResult(claimed=False, holders=tuple(holders))
+        if found.holders:
+            state = found.issue_state
+            requeued = False
+            if state and state.lower() in {s.lower() for s in HOLDING_STATES}:
+                # Guarda no status lido: se a issue já mudou de status, não mexe.
+                requeued = await workflow.execute_activity(
+                    "move_issue",
+                    MoveIssueRequest(issue.issue_id, to_state=STATE_TODO, from_state=state),
+                    start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
+                    retry_policy=MOVE_ISSUE_RETRY,
+                    result_type=bool,
+                )
+            return ClaimResult(claimed=False, holders=found.holders, requeued=requeued)
         moved: bool = await workflow.execute_activity(
             "move_issue",
             MoveIssueRequest(
