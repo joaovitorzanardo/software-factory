@@ -50,6 +50,8 @@ class PlanResult:
     branch: str = ""
     # Identifiers dos bloqueadores abertos; vazio no caminho normal.
     blocked: tuple[str, ...] = ()
+    # Identifiers das issues que ocupam o repo; vazio no caminho normal.
+    queued_behind: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -371,3 +373,28 @@ class Blocker:
     title: str
     state: str
     url: str | None
+
+
+@dataclass(frozen=True)
+class ClaimRepoInput:
+    issue: PlanIssueInput
+    repo: str
+
+
+@dataclass(frozen=True)
+class ClaimResult:
+    claimed: bool
+    moved: bool = False
+    holders: tuple[Blocker, ...] = ()
+
+
+@dataclass(frozen=True)
+class RepoQueueRequest:
+    repo: str | None = None
+    exclude_issue_id: str = ""
+
+
+@dataclass(frozen=True)
+class AdvanceResult:
+    started: list[str]
+    skipped: int
