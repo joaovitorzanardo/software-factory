@@ -2,8 +2,11 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from software_factory.linear.client import LinearClient
+from software_factory.orchestration.dependencies import RELATIONS_PAGE_SIZE
+from software_factory.orchestration.dependencies import unfinished_blockers as open_blockers
 from software_factory.orchestration.models import (
     AttachLinkRequest,
+    Blocker,
     CommentRequest,
     CreateIssueRequest,
     FollowUpIssue,
@@ -14,6 +17,17 @@ ISSUE_STATES_QUERY = """
 query($id: String!) {
   issue(id: $id) { state { id name } team { states { nodes { id name } } } }
 }
+"""
+
+# `inverseRelations`: relações em que esta issue é o alvo; `blocks` ali = a outra issue bloqueia esta.
+BLOCKERS_QUERY = f"""
+query($id: String!) {{
+  issue(id: $id) {{
+    inverseRelations(first: {RELATIONS_PAGE_SIZE}) {{
+      nodes {{ type issue {{ identifier title url completedAt state {{ name type }} }} }}
+    }}
+  }}
+}}
 """
 
 UPDATE_STATE_MUTATION = """
@@ -116,6 +130,15 @@ class LinearActivities:
             raise ApplicationError(f"Linear não atualizou o status da issue {request.issue_id}")
         activity.logger.info("issue %s: %r → %r", request.issue_id, current, target["name"])
         return True
+
+    @activity.defn
+    async def unfinished_blockers(self, issue_id: str) -> list[Blocker]:
+        """Issues que bloqueiam `issue_id` e ainda não foram concluídas."""
+        data = await self.client.execute(BLOCKERS_QUERY, {"id": issue_id})
+        issue = data.get("issue")
+        if issue is None:
+            raise ApplicationError(f"issue {issue_id} não encontrada no Linear", non_retryable=True)
+        return open_blockers(issue["inverseRelations"]["nodes"])
 
     async def _comment_exists(self, issue_id: str, comment_id: str) -> bool:
         data = await self.client.execute(

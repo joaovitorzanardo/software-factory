@@ -82,6 +82,7 @@ async def run_worker(settings: FactorySettings) -> None:
             linear.upsert_comment,
             linear.create_issue,
             linear.attach_link,
+            linear.unfinished_blockers,
             tokens.token_usage_report,
             github.plan_exists,
             github.open_pull_request,
