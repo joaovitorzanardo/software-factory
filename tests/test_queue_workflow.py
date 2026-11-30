@@ -20,6 +20,7 @@ from software_factory.orchestration.models import (
     RepoQueueRequest,
 )
 from software_factory.orchestration.queue_workflow import (
+    ADVANCE_ROUNDS,
     AdvanceRepoQueueWorkflow,
     ClaimRepoWorkflow,
     claim_workflow_id,
@@ -182,13 +183,27 @@ class TestQueueWorkflows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.head_requests, [RepoQueueRequest("acme/app")])
         self.assertEqual(fake.started_inputs, ["issue-9"])
 
-    async def test_advance_counts_already_running_as_skipped(self) -> None:
-        fake = FakeActivities(heads=[pending("issue-9")], starts=[False])
+    async def test_advance_retries_skipped_head_until_started(self) -> None:
+        fake = FakeActivities(heads=[pending("issue-9")], starts=[False, True])
+        result = await self.run_wf(fake, AdvanceRepoQueueWorkflow.run, "issue-1")
+        self.assertEqual(result, AdvanceResult(started=["plan-issue-issue-9"], skipped=0))
+        self.assertEqual(fake.started_inputs, ["issue-9", "issue-9"])
+        self.assertEqual(fake.head_requests, [RepoQueueRequest("acme/app")] * 2)
+
+    async def test_advance_gives_up_after_rounds(self) -> None:
+        fake = FakeActivities(heads=[pending("issue-9")], starts=[False] * ADVANCE_ROUNDS)
         result = await self.run_wf(fake, AdvanceRepoQueueWorkflow.run, "issue-1")
         self.assertEqual(result, AdvanceResult(started=[], skipped=1))
+        self.assertEqual(len(fake.started_inputs), ADVANCE_ROUNDS)
 
-    async def test_advance_unresolvable_repo_does_nothing(self) -> None:
-        fake = FakeActivities(repo=None, heads=[pending("issue-9")], starts=[True])
+    async def test_advance_busy_repo_does_not_retry(self) -> None:
+        fake = FakeActivities(heads=[])
         result = await self.run_wf(fake, AdvanceRepoQueueWorkflow.run, "issue-1")
         self.assertEqual(result, AdvanceResult([], 0))
-        self.assertEqual(fake.head_requests, [])
+        self.assertEqual(len(fake.head_requests), 1)
+
+    async def test_advance_unresolvable_repo_advances_all_repos(self) -> None:
+        fake = FakeActivities(repo=None, heads=[pending("issue-9")], starts=[False])
+        result = await self.run_wf(fake, AdvanceRepoQueueWorkflow.run, "issue-1")
+        self.assertEqual(result, AdvanceResult(started=[], skipped=1))
+        self.assertEqual(fake.head_requests, [RepoQueueRequest()])

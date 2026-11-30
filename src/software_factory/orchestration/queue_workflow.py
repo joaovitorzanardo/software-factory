@@ -31,6 +31,10 @@ QUEUE_RETRY = RetryPolicy(maximum_attempts=5)
 # Claim ocupado por outro run (outra issue do mesmo repo reivindicando agora): tenta de novo.
 CLAIM_ATTEMPTS = 24
 CLAIM_RETRY_DELAY = timedelta(seconds=5)
+# Cabeça pulada porque o plan-issue dela ainda está rodando (prestes a encerrar como fila):
+# espera e tenta de novo, senão o repo fica livre com a fila parada até a reconciliação.
+ADVANCE_ROUNDS = 10
+ADVANCE_RETRY_DELAY = timedelta(seconds=30)
 
 
 def claim_workflow_id(repo: str) -> str:
@@ -123,6 +127,15 @@ class AdvanceRepoQueueWorkflow:
             result_type=str | None,
         )
         if repo is None:
-            workflow.logger.info("fila: repo de %s não resolvido; nada a avançar", issue_id)
-            return AdvanceResult(started=[], skipped=0)
-        return await advance_queue(RepoQueueRequest(repo))
+            # Issue removida ou sem repo resolvível: não dá para saber qual repo liberou.
+            workflow.logger.info("fila: repo de %s não resolvido; avança todos os repos", issue_id)
+            return await advance_queue(RepoQueueRequest())
+        # Devolve o resultado da última rodada: `started` com o que iniciou (só a última rodada
+        # inicia algo) e `skipped` com as cabeças ainda puladas ao desistir.
+        result = await advance_queue(RepoQueueRequest(repo))
+        for _ in range(ADVANCE_ROUNDS - 1):
+            if result.started or not result.skipped:
+                break
+            await workflow.sleep(ADVANCE_RETRY_DELAY)
+            result = await advance_queue(RepoQueueRequest(repo))
+        return result
