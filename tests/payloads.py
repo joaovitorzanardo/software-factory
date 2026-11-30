@@ -9,6 +9,8 @@ DOCS = {"id": "label-docs", "name": "Docs", "color": "#4EA7FC"}
 BACKLOG = {"id": "s-backlog", "name": "Backlog", "type": "backlog"}
 TRIAGE = {"id": "s-triage", "name": "Triage", "type": "triage"}
 TODO = {"id": "s-todo", "name": "To Do", "type": "unstarted"}
+DONE = {"id": "s-done", "name": "Done", "type": "completed"}
+CANCELED = {"id": "s-canceled", "name": "Canceled", "type": "canceled"}
 
 
 def issue_payload(

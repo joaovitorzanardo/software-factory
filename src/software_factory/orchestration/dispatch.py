@@ -7,7 +7,7 @@ from typing import Any
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
-from software_factory.orchestration.models import PlanIssueInput
+from software_factory.orchestration.models import PlanIssueInput, UnblockInput
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 
@@ -43,4 +43,33 @@ async def start_issue_workflow(
     logger.info(
         "workflow %s iniciado: %s %r; %s", workflow_id, issue.identifier, issue.title, context
     )
+    return True
+
+
+async def start_unblock_workflow(
+    client: Any,
+    task_queue: str,
+    issue_id: str,
+    trigger_labels: tuple[str, ...],
+    context: str = "",
+) -> bool:
+    """Inicia o desbloqueio dos dependentes de `issue_id`; False se já há um rodando."""
+    # Import tardio: unblock_workflow → reconcile_workflow → dispatch (ciclo).
+    from software_factory.orchestration.unblock_workflow import (
+        UNBLOCK_WORKFLOW_PREFIX,
+        UnblockDependentsWorkflow,
+    )
+
+    workflow_id = f"{UNBLOCK_WORKFLOW_PREFIX}-{issue_id}"
+    try:
+        await client.start_workflow(
+            UnblockDependentsWorkflow.run,
+            UnblockInput(issue_id, trigger_labels),
+            id=workflow_id,
+            task_queue=task_queue,
+        )
+    except WorkflowAlreadyStartedError:
+        logger.info("workflow %s já em execução; %s", workflow_id, context)
+        return False
+    logger.info("workflow %s iniciado; %s", workflow_id, context)
     return True

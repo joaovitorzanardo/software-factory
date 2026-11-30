@@ -8,11 +8,14 @@ from software_factory.linear.events import (
     should_implement,
     should_review,
     should_process,
+    should_unblock,
 )
 from software_factory.orchestration.models import HumanAnswer
 from tests.payloads import (
     BACKLOG,
     BUG,
+    CANCELED,
+    DONE,
     DOCS,
     FEATURE,
     TODO,
@@ -24,6 +27,34 @@ from tests.payloads import (
 
 def process(payload) -> bool:
     return should_process(payload, DEFAULT_TRIGGER_LABELS)
+
+
+class TestShouldUnblock(unittest.TestCase):
+    def test_unblock_on_entering_completed_state(self) -> None:
+        self.assertTrue(
+            should_unblock(issue_payload("update", updated_from={"stateId": "s-x"}, state=DONE))
+        )
+
+    def test_unblock_without_trigger_label(self) -> None:
+        payload = issue_payload(
+            "update", labels=[DOCS], updated_from={"stateId": "s-x"}, state=DONE
+        )
+        self.assertTrue(should_unblock(payload))
+
+    def test_no_unblock_on_canceled(self) -> None:
+        self.assertFalse(
+            should_unblock(
+                issue_payload("update", updated_from={"stateId": "s-x"}, state=CANCELED)
+            )
+        )
+
+    def test_no_unblock_when_state_did_not_change(self) -> None:
+        self.assertFalse(
+            should_unblock(issue_payload("update", updated_from={"title": "x"}, state=DONE))
+        )
+
+    def test_no_unblock_on_create(self) -> None:
+        self.assertFalse(should_unblock(issue_payload("create", state=DONE)))
 
 
 class TestShouldProcess(unittest.TestCase):

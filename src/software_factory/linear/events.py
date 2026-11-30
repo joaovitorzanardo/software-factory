@@ -2,6 +2,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from software_factory.orchestration.dependencies import COMPLETED_STATE_TYPE
 from software_factory.orchestration.models import (
     STATE_IN_PROGRESS,
     STATE_IN_REVIEW,
@@ -87,6 +88,17 @@ def should_implement(payload: dict[str, Any], trigger_labels: Iterable[str]) -> 
 def should_review(payload: dict[str, Any], trigger_labels: Iterable[str]) -> bool:
     """Issue com label de gatilho cujo status acabou de mudar para In Review."""
     return _entered_state(payload, trigger_labels, STATE_IN_REVIEW)
+
+
+def should_unblock(payload: dict[str, Any]) -> bool:
+    """Issue (qualquer uma, com ou sem label) cujo status acabou de mudar para um tipo
+    `completed`; `canceled` não libera os dependentes."""
+    if payload.get("type") != "Issue" or payload.get("action") != "update":
+        return False
+    if "stateId" not in (payload.get("updatedFrom") or {}):
+        return False
+    state = (payload.get("data") or {}).get("state") or {}
+    return str(state.get("type", "")).lower() == COMPLETED_STATE_TYPE
 
 
 def parse_issue(payload: dict[str, Any]) -> LinearIssue:

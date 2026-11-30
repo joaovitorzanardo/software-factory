@@ -13,7 +13,7 @@ from software_factory.orchestration.implement_workflow import ImplementIssueWork
 from software_factory.orchestration.models import HumanAnswer
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
-from tests.payloads import BACKLOG, DOCS, FEATURE, TODO, comment_payload, issue_payload
+from tests.payloads import BACKLOG, DOCS, DONE, FEATURE, TODO, comment_payload, issue_payload
 from tests.test_signature import SECRET, sign
 
 
@@ -245,6 +245,38 @@ class TestLinearWebhook(unittest.TestCase):
         response = self.post_comment(parent_id=None)
         self.assertEqual(response.json(), {"status": "ignored"})
         self.assertEqual(self.temporal.signals, [])
+
+    def done_body(self) -> bytes:
+        payload = issue_payload(
+            "update", updated_from={"stateId": "s-x"}, state=DONE, webhook_timestamp=now_ms()
+        )
+        return json.dumps(payload).encode()
+
+    def test_completed_starts_unblock_workflow(self) -> None:
+        response = self.post(self.done_body())
+        self.assertEqual(response.json(), {"status": "accepted"})
+        ((args, kwargs),) = self.temporal.started
+        self.assertEqual(args[1].issue_id, "issue-uuid")
+        self.assertEqual(args[1].trigger_labels, ("bug", "feature"))
+        self.assertEqual(kwargs["id"], "unblock-dependents-issue-uuid")
+
+    def test_completed_with_unblock_running_is_duplicate(self) -> None:
+        temporal = FakeTemporalClient(
+            WorkflowAlreadyStartedError("unblock-dependents-issue-uuid", "UnblockDependentsWorkflow")
+        )
+        body = self.done_body()
+        response = self.make_client(temporal).post(
+            "/webhooks/linear", content=body, headers=self.headers(body)
+        )
+        self.assertEqual(response.json(), {"status": "duplicate"})
+
+    def test_completed_with_temporal_down_is_503(self) -> None:
+        temporal = FakeTemporalClient(RuntimeError("down"))
+        body = self.done_body()
+        response = self.make_client(temporal).post(
+            "/webhooks/linear", content=body, headers=self.headers(body)
+        )
+        self.assertEqual(response.status_code, 503)
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ src/software_factory/
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
-    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, parse_issue,
+    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, parse_issue,
                       # CommentReply e parse_reply (reply de comentário → HumanAnswer)
     webhook.py        # POST /webhooks/linear; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow ou o
                       # ReviewIssueWorkflow; handle_reply envia o signal human_answer aos workflows de implementação e review
@@ -78,7 +78,7 @@ src/software_factory/
     client.py         # GitHubClient: REST com httpx (default_branch, get_file, find_open_pull, create_pull);
                       # TokenProvider e GitHubClients/github_clients (um client por repo)
   orchestration/
-    models.py         # dataclasses de entrada/saída (PlanIssueInput, PlanRequest, CommitPlanRequest,
+    models.py         # dataclasses de entrada/saída (PlanIssueInput, Blocker, UnblockInput, UnblockResult, PlanRequest, CommitPlanRequest,
                       # MoveIssueRequest, PlanResult, CloneBranchRequest, ImplementRequest, TestRunResult,
                       # CommitImplementationRequest, PullRequestRequest, ImplementResult e, do loop de correção,
                       # FixAttempt, Clarification, AnalyzeRequest, FixAnalysis, FixRequest, CommentRequest,
@@ -97,7 +97,7 @@ src/software_factory/
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
     token_reporting.py    # publish_token_usage: helper dos workflows (report → upsert_comment; falha só loga)
     linear_activities.py  # LinearActivities: move_issue (muda o status por nome, no time da issue),
-                          # post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar) e create_issue (idempotentes,
+                          # unfinished_blockers (bloqueadores abertos da issue), post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar) e create_issue (idempotentes,
                           # com UUID gerado pelo cliente)
     review_activities.py  # ReviewActivities(sandbox): review_pull (duas lentes + triagem), implement_review_fix
     review_prompts.py     # prompts da review, parse_review, REVIEW_DIR, FINDING_DETAIL_CAP,
@@ -114,11 +114,14 @@ src/software_factory/
                       # testes → (verde: push → PR → In Review; vermelho: loop analisar → planejar → corrigir)
     review_workflow.py # ReviewIssueWorkflow: In Review → resolve o repo → review → corrige em loop → follow-ups → merge squash → Done
     skills/writing-plans/, skills/systematic-debugging/, skills/requesting-code-review/, skills/receiving-code-review/  # vendorizadas do superpowers (SKILL.md + LICENSE)
-    dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow
+    dependencies.py   # regras puras de dependência entre issues: unfinished_blockers, blocker_completion_times,
+                      # blocked_comment_id, render_blocked_comment, COMPLETED_STATE_TYPE
+    unblock_workflow.py # UnblockDependentsWorkflow (id unblock-dependents-<id>): planeja os dependentes liberados
+    dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow, start_unblock_workflow
                       # (usado pelo webhook e pela reconciliação)
     reconcile.py      # regras puras: pending_issue (status → etapa) e trigger_time
     reconcile_activities.py # ReconcileActivities(linear, temporal, task_queue): list_pending_issues,
-                            # start_missed_workflow
+                            # list_unblocked_dependents, start_missed_workflow
     reconcile_workflow.py   # ReconcileIssuesWorkflow (id reconcile-issues), iniciado no startup do servidor
     worker.py         # entrypoint `software-factory-worker`
 tests/                # unittest; payloads.py tem fixtures no formato do Linear
@@ -131,6 +134,19 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   criada com a label, ou recebeu a label (`updatedFrom.labelIds`), fora de status do tipo `backlog`
   ou `triage` (`data.state.type`; `NOT_READY_STATE_TYPES` em `events.py`). Issue em Backlog espera:
   é planejada quando entra em `To Do`. Mover de volta para `To Do` dispara o planejamento de novo.
+- **Dependências (PER-14):** o `PlanIssueWorkflow` checa os bloqueadores (relações `blocks` do Linear,
+  `unfinished_blockers`) **antes** de `resolve_target` e de qualquer `move_issue`. Com bloqueador não
+  concluído, faz `upsert_comment` (id `sha256("blocked:" + issue_id)`, `blocked_comment_id`) listando-os,
+  devolve `PlanResult(blocked=...)` e não planeja; a issue fica em `To Do`. Só `state.type ==
+  "completed"` libera; `canceled` continua bloqueando. Gatilho do desbloqueio: `update` com `stateId`
+  em `updatedFrom` e `data.state.type == "completed"` (`should_unblock`), **sem exigir label** (o
+  bloqueador pode ser qualquer issue); inicia o `UnblockDependentsWorkflow` com id
+  `unblock-dependents-<issue.id>` (rodando → `duplicate`; Temporal fora → 503), que acha os
+  dependentes em `To Do`, com label de gatilho e sem outro bloqueador aberto, e inicia o
+  planejamento de cada um via `start_missed_workflow`. Limite: run bloqueado que começou menos de 2 min
+  (`CLOCK_SKEW_TOLERANCE`) antes da conclusão do bloqueador conta como consumido. A `LINEAR_API_KEY`
+  precisa enxergar o(s) time(s) das issues bloqueadoras. Mudar a sequência do `PlanIssueWorkflow`
+  exige deploy sem nenhum `plan-issue-*` rodando.
 - Gatilho da implementação: `update` com `stateId` em `updatedFrom` e `data.state.name ==
   "In Progress"` (case-insensitive), em issue com label de gatilho. Evento que adiciona a label
   **e** muda o status dispara só o planejamento.
@@ -256,7 +272,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   inicia o `ReconcileIssuesWorkflow` (id `reconcile-issues`; já rodando ou erro → só log, o servidor
   sobe). No worker, `list_pending_issues` busca (GraphQL, paginado) issues com label de gatilho em
   `To Do` (→ plan), `In Progress` (→ implement) e `In Review` (→ review), e calcula o gatilho:
-  `To Do` = o mais recente entre `createdAt`, a adição de label de gatilho e a entrada em `To Do` no `history`; os outros
+  `To Do` = o mais recente entre `createdAt`, a adição de label de gatilho, a entrada em `To Do` no `history` e o `completedAt` dos bloqueadores (dependência); os outros
   = a última entrada no status (sem entrada, `createdAt`). `start_missed_workflow` conta
   (`count_workflows`) runs de `<prefixo>-<id>` com `StartTime >= gatilho - CLOCK_SKEW_TOLERANCE
   (2 min)`: algum → pula (falha depois do gatilho conta como consumido); nenhum → inicia pelo

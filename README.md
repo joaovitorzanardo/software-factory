@@ -47,6 +47,7 @@ issue no Linear é o que move a fábrica de uma etapa para a outra:
 | `PlanIssueWorkflow` | `plan-issue-<issue id>` | issue com label `Feature`/`Bug` entra em `To Do`, ou é criada com a label / recebe uma fora de Backlog/Triage | plano commitado; issue em `In Progress` |
 | `ImplementIssueWorkflow` | `implement-issue-<issue id>` | issue entra em `In Progress` | testes verdes, PR aberta; issue em `In Review` |
 | `ReviewIssueWorkflow` | `review-issue-<issue id>` | issue entra em `In Review` | PR mergeada (squash); issue em `Done` |
+| `UnblockDependentsWorkflow` | `unblock-dependents-<issue id>` | issue (com ou sem label) entra em status do tipo `completed` | planejamento iniciado nos dependentes liberados |
 | `ReconcileIssuesWorkflow` | `reconcile-issues` | startup do servidor de webhooks | workflows perdidos iniciados |
 | `UsageAlertWorkflow` | `usage-alert-five-hour-<resetsAt>` | sessão do Claude passa de 80% da janela de 5h | email enviado |
 
@@ -280,6 +281,15 @@ está.
 
 3. O GitHub App precisa estar instalado nesse repo.
 
+**Dependências entre issues.** Se a issue é bloqueada por outra (relação "blocked by" do Linear)
+que ainda não foi concluída, o planejamento não começa: antes de resolver o repo e de mover a
+issue, o workflow comenta na issue quais bloqueadores faltam e termina, e a issue fica em `To Do`.
+Só o status do tipo `completed` (ex.: `Done`) libera; `Canceled` continua bloqueando. Quando um
+bloqueador conclui, o webhook inicia o `UnblockDependentsWorkflow`, que planeja as issues
+dependentes em `To Do` com label `Feature`/`Bug` e sem outro bloqueador aberto. A reconciliação
+no startup também recupera esse caso. A `LINEAR_API_KEY` precisa enxergar o time das issues
+bloqueadoras. Ao fazer deploy dessa mudança, não deixe nenhum `plan-issue-*` rodando.
+
 Um anexo da issue que aponta para `https://github.com/<owner>/<repo>/tree/factory/<...>` (o "pin")
 vence o link do projeto; para trocar o repo de uma issue com pin, apague o anexo. Cada workflow
 resolve o repo uma vez, no início (o planejamento antes de mover a issue para `In Planning`; a
@@ -456,7 +466,7 @@ O endpoint valida a assinatura (`Linear-Signature`, 401 se inválida) e o
 **mudou para `To Do`**, ou **criadas** ou **atualizadas** recebendo uma dessas labels fora de um status
 do tipo Backlog/Triage, iniciam o planejamento (issue criada em Backlog espera até entrar em `To Do`), e issues cujo status
 **mudou para `In Progress`** iniciam a implementação e para **`In Review`** iniciam a review (se o mesmo evento adiciona a label e muda
-o status, vale só o planejamento). Comentários criados como **reply** numa thread viram o signal `human_answer` do workflow de
+o status, vale só o planejamento). Issue que muda para um status `completed` inicia o desbloqueio dos dependentes (sem exigir label). Comentários criados como **reply** numa thread viram o signal `human_answer` do workflow de
 implementação ou de review da issue (`accepted`, ou `ignored` se não houver um rodando). Os demais eventos
 retornam 200 `{"status": "ignored"}`.
 Issues aceitas iniciam o workflow (`{"status": "accepted"}`, ou `"duplicate"` se já houver um
@@ -471,7 +481,7 @@ as issues com label `Feature`/`Bug` e inicia a etapa que cada uma espera pelo st
 
 | Status | Etapa | Momento do gatilho |
 | --- | --- | --- |
-| `To Do` | planejamento | o mais recente entre a criação, a adição de uma label de gatilho e a entrada em `To Do` |
+| `To Do` | planejamento | o mais recente entre a criação, a adição de uma label de gatilho e a entrada em `To Do` e a conclusão de um bloqueador |
 | `In Progress` | implementação | a última entrada da issue no status |
 | `In Review` | review | a última entrada da issue no status |
 
