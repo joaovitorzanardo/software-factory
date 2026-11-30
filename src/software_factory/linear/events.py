@@ -2,7 +2,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from software_factory.orchestration.models import STATE_IN_PROGRESS, STATE_IN_REVIEW, HumanAnswer
+from software_factory.orchestration.models import (
+    STATE_IN_PROGRESS,
+    STATE_IN_REVIEW,
+    STATE_TODO,
+    HumanAnswer,
+)
+
+# Tipos de status do Linear em que a issue ainda não está pronta: só é planejada ao entrar em To Do.
+NOT_READY_STATE_TYPES = ("backlog", "triage")
 
 
 @dataclass(frozen=True)
@@ -32,12 +40,18 @@ def _trigger_label_ids(data: dict[str, Any], trigger_labels: Iterable[str]) -> s
 
 
 def should_process(payload: dict[str, Any], trigger_labels: Iterable[str]) -> bool:
-    """Issue criada com label de gatilho, ou atualizada recebendo uma agora."""
+    """Issue com label de gatilho que entrou em To Do, ou criada/recebeu a label fora de
+    Backlog/Triage."""
     if payload.get("type") != "Issue":
         return False
     data = payload.get("data") or {}
     trigger_ids = _trigger_label_ids(data, trigger_labels)
     if not trigger_ids:
+        return False
+    if _entered_state(payload, trigger_labels, STATE_TODO):
+        return True
+    state_type = str((data.get("state") or {}).get("type", "")).lower()
+    if state_type in NOT_READY_STATE_TYPES:
         return False
 
     action = payload.get("action")

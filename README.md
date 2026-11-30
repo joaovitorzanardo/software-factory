@@ -44,7 +44,7 @@ issue no Linear é o que move a fábrica de uma etapa para a outra:
 
 | Workflow | Id | Começa quando | Termina |
 | --- | --- | --- | --- |
-| `PlanIssueWorkflow` | `plan-issue-<issue id>` | issue criada com label `Feature`/`Bug`, ou recebe uma | plano commitado; issue em `In Progress` |
+| `PlanIssueWorkflow` | `plan-issue-<issue id>` | issue com label `Feature`/`Bug` entra em `To Do`, ou é criada com a label / recebe uma fora de Backlog/Triage | plano commitado; issue em `In Progress` |
 | `ImplementIssueWorkflow` | `implement-issue-<issue id>` | issue entra em `In Progress` | testes verdes, PR aberta; issue em `In Review` |
 | `ReviewIssueWorkflow` | `review-issue-<issue id>` | issue entra em `In Review` | PR mergeada (squash); issue em `Done` |
 | `ReconcileIssuesWorkflow` | `reconcile-issues` | startup do servidor de webhooks | workflows perdidos iniciados |
@@ -89,7 +89,7 @@ flowchart TD
     A(["Pessoa cria ou edita issue no Linear<br/>com label Feature ou Bug"]) --> W{"Webhook do Linear<br/>assinatura e timestamp válidos?"}
     W -- "não" --> W0(["401 / 400"])
     W -- "evento sem gatilho" --> W1(["200 ignored"])
-    W -- "issue criada ou<br/>label adicionada" --> P0
+    W -- "status mudou para To Do, ou issue<br/>criada / label adicionada<br/>fora de Backlog/Triage" --> P0
     W -- "status mudou para<br/>In Progress" --> I0
     W -- "status mudou para<br/>In Review" --> R0
     W -- "reply num comentário" --> SIG(["signal human_answer para os<br/>workflows de implementação e review"])
@@ -286,7 +286,8 @@ resolve o repo uma vez, no início (o planejamento antes de mover a issue para `
 implementação e a review logo depois de conferir o status). Se não der para resolver (issue sem
 projeto, projeto sem link ou com mais de um repo, repo sem acesso ou sem `.factory.toml` válido), o
 workflow comenta o motivo na issue e falha. Corrija o link ou o `.factory.toml` e dispare a etapa
-de novo: no planejamento, remova e adicione de novo a label `Feature`/`Bug`; na implementação e na
+de novo: no planejamento, mova a issue para fora de `To Do` e de volta (ou remova e adicione de novo a
+label `Feature`/`Bug`); na implementação e na
 review, tire a issue do status (`In Progress` / `In Review`) e volte para ele. O `.factory.toml` é
 um arquivo sensível na review: PR que o muda só é mergeada com confirmação de uma pessoa.
 
@@ -451,8 +452,9 @@ No Linear: **Settings → API → Webhooks → New webhook**
 - Copie o *signing secret* para `LINEAR_WEBHOOK_SECRET` no `.env`
 
 O endpoint valida a assinatura (`Linear-Signature`, 401 se inválida) e o
-`webhookTimestamp` (400 se tiver mais de 60s). Com label `Feature`/`Bug`, issues **criadas**
-ou **atualizadas** recebendo uma dessas labels iniciam o planejamento, e issues cujo status
+`webhookTimestamp` (400 se tiver mais de 60s). Com label `Feature`/`Bug`, issues cujo status
+**mudou para `To Do`**, ou **criadas** ou **atualizadas** recebendo uma dessas labels fora de um status
+do tipo Backlog/Triage, iniciam o planejamento (issue criada em Backlog espera até entrar em `To Do`), e issues cujo status
 **mudou para `In Progress`** iniciam a implementação e para **`In Review`** iniciam a review (se o mesmo evento adiciona a label e muda
 o status, vale só o planejamento). Comentários criados como **reply** numa thread viram o signal `human_answer` do workflow de
 implementação ou de review da issue (`accepted`, ou `ignored` se não houver um rodando). Os demais eventos
