@@ -107,6 +107,20 @@ class TestStartMissedWorkflow(unittest.IsolatedAsyncioTestCase):
             ["WorkflowId = 'implement-issue-issue-1' AND StartTime >= '2026-11-16T09:58:00Z'"],
         )
 
+    async def test_query_without_skew_tolerance_uses_exact_trigger(self) -> None:
+        temporal = FakeTemporal(count=1)
+        exact = PendingIssue(
+            kind=PENDING.kind,
+            issue=PENDING.issue,
+            triggered_at=PENDING.triggered_at,
+            skew_tolerance=False,
+        )
+        await activities(temporal).start_missed_workflow(exact)
+        self.assertEqual(
+            temporal.queries,
+            ["WorkflowId = 'implement-issue-issue-1' AND StartTime >= '2026-11-16T10:00:00Z'"],
+        )
+
     async def test_starts_when_no_run(self) -> None:
         temporal = FakeTemporal(count=0)
         self.assertTrue(await activities(temporal).start_missed_workflow(PENDING))
@@ -185,6 +199,8 @@ class TestListUnblockedDependents(unittest.IsolatedAsyncioTestCase):
         pendings = await self.run_list([dependent("issue-20", "ENG-20", "To Do", [FEATURE], [done])])
         self.assertEqual([p.issue.identifier for p in pendings], ["ENG-20"])
         self.assertEqual(pendings[0].kind, "plan")
+        self.assertFalse(pendings[0].skew_tolerance)
+        self.assertEqual(pendings[0].triggered_at, "2026-11-20T10:00:00.000Z")
 
     async def test_skips_dependent_with_other_open_blocker(self) -> None:
         done = blocker("ENG-12", "completed", "2026-11-20T10:00:00.000Z")

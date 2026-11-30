@@ -69,8 +69,8 @@ src/software_factory/
     signature.py      # validação HMAC do Linear-Signature + anti-replay
     events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, parse_issue,
                       # CommentReply e parse_reply (reply de comentário → HumanAnswer)
-    webhook.py        # POST /webhooks/linear; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow ou o
-                      # ReviewIssueWorkflow; handle_reply envia o signal human_answer aos workflows de implementação e review
+    webhook.py        # POST /webhooks/linear; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow, o
+                      # ReviewIssueWorkflow ou, em issue concluída, o UnblockDependentsWorkflow; handle_reply envia o signal human_answer aos workflows de implementação e review
   notify/
     email.py          # EmailSettings (SMTP_*, ALERT_EMAIL_*, ALERT_TIMEZONE), build_usage_alert_email, send_email
   github/
@@ -143,15 +143,16 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   bloqueador pode ser qualquer issue); inicia o `UnblockDependentsWorkflow` com id
   `unblock-dependents-<issue.id>` (rodando → `duplicate`; Temporal fora → 503), que acha os
   dependentes em `To Do`, com label de gatilho e sem outro bloqueador aberto, e inicia o
-  planejamento de cada um via `start_missed_workflow`. Limite: run bloqueado que começou menos de 2 min
-  (`CLOCK_SKEW_TOLERANCE`) antes da conclusão do bloqueador conta como consumido. A `LINEAR_API_KEY`
+  planejamento de cada um via `start_missed_workflow` com `skew_tolerance=False`: compara com o
+  `completedAt` exato do bloqueador, sem tolerância (a reconciliação do startup mantém
+  `CLOCK_SKEW_TOLERANCE`). A `LINEAR_API_KEY`
   precisa enxergar o(s) time(s) das issues bloqueadoras. Mudar a sequência do `PlanIssueWorkflow`
   exige deploy sem nenhum `plan-issue-*` rodando.
 - Gatilho da implementação: `update` com `stateId` em `updatedFrom` e `data.state.name ==
   "In Progress"` (case-insensitive), em issue com label de gatilho. Evento que adiciona a label
   **e** muda o status dispara só o planejamento.
 - Gatilho da review: `update` com `stateId` em `updatedFrom` e `data.state.name == "In Review"`
-  (case-insensitive), em issue com label de gatilho. Ordem de despacho: planejamento > implementação > review.
+  (case-insensitive), em issue com label de gatilho. Ordem de despacho: planejamento > implementação > review > desbloqueio.
   Inicia o `ReviewIssueWorkflow` com id `review-issue-<issue.id>`.
 - Gatilho da resposta: `Comment` `create` com `parentId` (reply na thread) numa issue; `handle_reply`
   envia o signal `human_answer` aos workflows `implement-issue-<issue.id>` **e** `review-issue-<issue.id>`,

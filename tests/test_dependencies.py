@@ -66,6 +66,7 @@ class DependenciesTest(unittest.TestCase):
         self.assertIn("**software-factory está esperando dependências.**", body)
         self.assertIn("[ENG-1](https://linear.app/x/ENG-1) Login — Canceled", body)
         self.assertIn("remova a relação", body)
+        self.assertIn("de volta para To Do", body)
 
     def test_comment_without_url_uses_identifier_only(self) -> None:
         body = render_blocked_comment([Blocker("ENG-1", "Login", "Canceled", None)])

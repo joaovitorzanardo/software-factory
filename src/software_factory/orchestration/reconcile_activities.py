@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -110,7 +111,7 @@ class ReconcileActivities:
                 continue
             if unfinished_blockers((node.get("inverseRelations") or {}).get("nodes") or []):
                 continue
-            pending.append(found)
+            pending.append(replace(found, skew_tolerance=False))
         return pending
 
     async def _retention(self) -> timedelta:
@@ -136,7 +137,7 @@ class ReconcileActivities:
                 retention,
             )
             return False
-        since = triggered - CLOCK_SKEW_TOLERANCE
+        since = triggered - CLOCK_SKEW_TOLERANCE if pending.skew_tolerance else triggered
         query = f"WorkflowId = '{workflow_id}' AND StartTime >= '{since:%Y-%m-%dT%H:%M:%SZ}'"
         if (await self.temporal.count_workflows(query)).count > 0:
             logger.info(

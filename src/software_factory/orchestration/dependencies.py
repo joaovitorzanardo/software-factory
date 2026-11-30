@@ -61,5 +61,5 @@ def render_blocked_comment(blockers: list[Blocker]) -> str:
         + "\n".join(lines)
         + "\n\nO planejamento começa sozinho quando a última for concluída. "
         "Se uma delas não é mais dependência (ex.: foi cancelada), remova a relação "
-        "e dispare o planejamento de novo."
+        "e mova esta issue para outro status e de volta para To Do para disparar o planejamento de novo."
     )

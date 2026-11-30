@@ -481,12 +481,13 @@ as issues com label `Feature`/`Bug` e inicia a etapa que cada uma espera pelo st
 
 | Status | Etapa | Momento do gatilho |
 | --- | --- | --- |
-| `To Do` | planejamento | o mais recente entre a criação, a adição de uma label de gatilho e a entrada em `To Do` e a conclusão de um bloqueador |
+| `To Do` | planejamento | o mais recente entre a criação, a adição de uma label de gatilho, a entrada em `To Do` e a conclusão de um bloqueador |
 | `In Progress` | implementação | a última entrada da issue no status |
 | `In Review` | review | a última entrada da issue no status |
 
 O workflow só é iniciado se nenhum run dele (`plan-issue-<id>`, `implement-issue-<id>`,
 `review-issue-<id>`) começou depois do gatilho, com 2 min de folga para diferença de relógio.
+O desbloqueio de dependentes (conclusão de um bloqueador) compara com o `completedAt` exato do bloqueador, sem essa folga.
 Um run que falhou depois do gatilho conta como feito, como no webhook: reiniciar o servidor não
 refaz uma implementação que falhou. Um run ainda em execução também é pulado. Falha ao iniciar a
 reconciliação vai para o log e o servidor sobe mesmo assim.

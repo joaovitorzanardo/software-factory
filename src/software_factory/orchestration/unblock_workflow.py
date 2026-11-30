@@ -15,8 +15,9 @@ class UnblockDependentsWorkflow:
     """Inicia o planejamento das issues desbloqueadas pela conclusão de `issue_id`.
 
     Reusa `start_missed_workflow`: o gatilho do plano inclui o `completedAt` do bloqueador, então
-    um run bloqueado anterior não conta como consumido. Limite aceito: run que começou menos de
-    `CLOCK_SKEW_TOLERANCE` antes da conclusão do bloqueador conta como consumido e é pulado."""
+    um run bloqueado anterior não conta como consumido. O desbloqueio compara com o `completedAt`
+    exato (`skew_tolerance=False`, sem `CLOCK_SKEW_TOLERANCE`); só a reconciliação do startup
+    tolera diferença de relógio."""
 
     @workflow.run
     async def run(self, request: UnblockInput) -> UnblockResult:

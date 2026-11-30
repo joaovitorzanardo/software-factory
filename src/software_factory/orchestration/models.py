@@ -327,6 +327,9 @@ class PendingIssue:
     issue: PlanIssueInput
     # ISO 8601 UTC, como vem do Linear: quando o evento que dispara a etapa aconteceu.
     triggered_at: str
+    # Reconciliação tolera diferença de relógio (CLOCK_SKEW_TOLERANCE); o desbloqueio compara com o
+    # gatilho exato (completedAt do bloqueador).
+    skew_tolerance: bool = True
 
 
 @dataclass(frozen=True)
