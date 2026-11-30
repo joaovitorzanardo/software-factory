@@ -8,11 +8,13 @@ from software_factory.orchestration.dispatch import (
     KIND_PLAN,
     KIND_REVIEW,
     issue_workflow_id,
+    start_advance_workflow,
     start_issue_workflow,
     start_unblock_workflow,
 )
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import PlanIssueInput, UnblockInput
+from software_factory.orchestration.queue_workflow import AdvanceRepoQueueWorkflow
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.token_usage import stage_for_workflow
 from software_factory.orchestration.unblock_workflow import UnblockDependentsWorkflow
@@ -51,6 +53,23 @@ class TestStartUnblockWorkflow(unittest.IsolatedAsyncioTestCase):
             WorkflowAlreadyStartedError("unblock-dependents-issue-1", "UnblockDependentsWorkflow")
         )
         self.assertFalse(await start_unblock_workflow(client, "q", "issue-1", ("Bug",)))
+
+
+class TestStartAdvanceWorkflow(unittest.IsolatedAsyncioTestCase):
+    async def test_starts_advance_workflow(self) -> None:
+        client = FakeClient()
+        self.assertTrue(await start_advance_workflow(client, "q", "issue-1"))
+        ((args, kwargs),) = client.started
+        self.assertIs(args[0], AdvanceRepoQueueWorkflow.run)
+        self.assertEqual(args[1], "issue-1")
+        self.assertEqual(kwargs["id"], "advance-repo-queue-issue-1")
+        self.assertEqual(kwargs["task_queue"], "q")
+
+    async def test_already_started_returns_false(self) -> None:
+        client = FakeClient(
+            WorkflowAlreadyStartedError("advance-repo-queue-issue-1", "AdvanceRepoQueueWorkflow")
+        )
+        self.assertFalse(await start_advance_workflow(client, "q", "issue-1"))
 
 
 class TestStartIssueWorkflow(unittest.IsolatedAsyncioTestCase):

@@ -10,6 +10,7 @@ from software_factory.orchestration.models import (
     PlanIssueInput,
     ReconcileInput,
     ReconcileResult,
+    RepoQueueRequest,
 )
 from software_factory.orchestration.reconcile_workflow import ReconcileIssuesWorkflow
 
@@ -25,7 +26,17 @@ def pending(kind: str, issue_id: str) -> PendingIssue:
 
 
 class FakeActivities:
-    def __init__(self, pendings: list[PendingIssue], starts: list[bool]) -> None:
+    def __init__(
+        self,
+        pendings: list[PendingIssue],
+        starts: list[bool],
+        heads: list[PendingIssue] | None = None,
+        head_starts: list[bool] | None = None,
+    ) -> None:
+        self.heads = heads or []
+        self.head_starts = list(head_starts or [])
+        self.head_requests: list[RepoQueueRequest] = []
+        self.head_start_inputs: list[str] = []
         self.pendings = pendings
         self.starts = list(starts)
         self.list_inputs: list[ReconcileInput] = []
@@ -42,6 +53,17 @@ class FakeActivities:
         return self.starts.pop(0)
 
 
+    @activity.defn(name="list_queue_heads")
+    async def list_queue_heads(self, request: RepoQueueRequest) -> list[PendingIssue]:
+        self.head_requests.append(request)
+        return self.heads
+
+    @activity.defn(name="start_plan_workflow")
+    async def start_plan_workflow(self, issue: PlanIssueInput) -> bool:
+        self.head_start_inputs.append(issue.issue_id)
+        return self.head_starts.pop(0)
+
+
 class TestReconcileIssuesWorkflow(unittest.IsolatedAsyncioTestCase):
     async def run_workflow(self, fake: FakeActivities) -> ReconcileResult:
         task_queue = f"test-{uuid.uuid4()}"
@@ -50,7 +72,12 @@ class TestReconcileIssuesWorkflow(unittest.IsolatedAsyncioTestCase):
                 env.client,
                 task_queue=task_queue,
                 workflows=[ReconcileIssuesWorkflow],
-                activities=[fake.list_pending_issues, fake.start_missed_workflow],
+                activities=[
+                    fake.list_pending_issues,
+                    fake.start_missed_workflow,
+                    fake.list_queue_heads,
+                    fake.start_plan_workflow,
+                ],
             ):
                 return await env.client.execute_workflow(
                     ReconcileIssuesWorkflow.run,
@@ -72,3 +99,15 @@ class TestReconcileIssuesWorkflow(unittest.IsolatedAsyncioTestCase):
     async def test_no_pending(self) -> None:
         result = await self.run_workflow(FakeActivities([], []))
         self.assertEqual(result, ReconcileResult(started=[], skipped=0))
+
+    async def test_reconcile_advances_queue_of_all_repos(self) -> None:
+        fake = FakeActivities(
+            [pending("plan", "a")], [True], heads=[pending("plan", "h1"), pending("plan", "h2")],
+            head_starts=[True, False],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(fake.head_requests, [RepoQueueRequest()])
+        self.assertEqual(fake.head_start_inputs, ["h1", "h2"])
+        self.assertEqual(
+            result, ReconcileResult(started=["plan-issue-a", "plan-issue-h1"], skipped=1)
+        )

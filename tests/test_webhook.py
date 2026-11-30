@@ -13,7 +13,7 @@ from software_factory.orchestration.implement_workflow import ImplementIssueWork
 from software_factory.orchestration.models import HumanAnswer
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
-from tests.payloads import BACKLOG, DOCS, DONE, FEATURE, TODO, comment_payload, issue_payload
+from tests.payloads import BACKLOG, CANCELED, DOCS, DONE, FEATURE, TODO, comment_payload, issue_payload
 from tests.test_signature import SECRET, sign
 
 
@@ -246,11 +246,43 @@ class TestLinearWebhook(unittest.TestCase):
         self.assertEqual(response.json(), {"status": "ignored"})
         self.assertEqual(self.temporal.signals, [])
 
-    def done_body(self) -> bytes:
+    def done_body(self, labels=(), state=DONE) -> bytes:
         payload = issue_payload(
-            "update", updated_from={"stateId": "s-x"}, state=DONE, webhook_timestamp=now_ms()
+            "update",
+            labels=list(labels),
+            updated_from={"stateId": "s-x"},
+            state=state,
+            webhook_timestamp=now_ms(),
         )
         return json.dumps(payload).encode()
+
+    def test_completed_with_label_starts_unblock_and_advance(self) -> None:
+        response = self.post(self.done_body(labels=[FEATURE]))
+        self.assertEqual(response.json(), {"status": "accepted"})
+        ids = [kwargs["id"] for _, kwargs in self.temporal.started]
+        self.assertEqual(
+            ids, ["unblock-dependents-issue-uuid", "advance-repo-queue-issue-uuid"]
+        )
+        self.assertEqual(self.temporal.started[1][0][1], "issue-uuid")
+
+    def test_completed_without_label_only_unblocks(self) -> None:
+        self.post(self.done_body())
+        ids = [kwargs["id"] for _, kwargs in self.temporal.started]
+        self.assertEqual(ids, ["unblock-dependents-issue-uuid"])
+
+    def test_canceled_with_label_starts_advance(self) -> None:
+        response = self.post(self.done_body(labels=[FEATURE], state=CANCELED))
+        self.assertEqual(response.json(), {"status": "accepted"})
+        ids = [kwargs["id"] for _, kwargs in self.temporal.started]
+        self.assertEqual(ids, ["advance-repo-queue-issue-uuid"])
+
+    def test_release_with_temporal_down_is_503(self) -> None:
+        temporal = FakeTemporalClient(RuntimeError("down"))
+        body = self.done_body(labels=[FEATURE], state=CANCELED)
+        response = self.make_client(temporal).post(
+            "/webhooks/linear", content=body, headers=self.headers(body)
+        )
+        self.assertEqual(response.status_code, 503)
 
     def test_completed_starts_unblock_workflow(self) -> None:
         response = self.post(self.done_body())

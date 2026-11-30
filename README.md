@@ -290,6 +290,8 @@ dependentes em `To Do` com label `Feature`/`Bug` e sem outro bloqueador aberto. 
 no startup também recupera esse caso. A `LINEAR_API_KEY` precisa enxergar o time das issues
 bloqueadoras. Ao fazer deploy dessa mudança, não deixe nenhum `plan-issue-*` rodando.
 
+**Uma issue por repo.** Só uma issue com label de gatilho por repo fica em `In Planning`/`In Progress`/`In Review`; as outras esperam em `To Do` (com um comentário de fila) e a mais antiga é planejada quando a ocupante sai desses status (Done, Canceled, Backlog...). Deploy sem nenhum `plan-issue-*` rodando.
+
 Um anexo da issue que aponta para `https://github.com/<owner>/<repo>/tree/factory/<...>` (o "pin")
 vence o link do projeto; para trocar o repo de uma issue com pin, apague o anexo. Cada workflow
 resolve o repo uma vez, no início (o planejamento antes de mover a issue para `In Planning`; a

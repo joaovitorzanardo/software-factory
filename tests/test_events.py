@@ -8,6 +8,7 @@ from software_factory.linear.events import (
     should_implement,
     should_review,
     should_process,
+    should_release,
     should_unblock,
 )
 from software_factory.orchestration.models import HumanAnswer
@@ -237,6 +238,36 @@ class TestShouldReview(unittest.TestCase):
             state={"id": "s3", "name": "In Review"},
         )
         self.assertFalse(review(payload))
+
+
+def release(payload) -> bool:
+    return should_release(payload, DEFAULT_TRIGGER_LABELS)
+
+
+class TestShouldRelease(unittest.TestCase):
+    def moved(self, state, labels=(FEATURE,), updated_from=None) -> dict:
+        return issue_payload(
+            "update",
+            labels=list(labels),
+            updated_from={"stateId": "s-old"} if updated_from is None else updated_from,
+            state=state,
+        )
+
+    def test_release_on_done_with_label(self) -> None:
+        self.assertTrue(release(self.moved(DONE)))
+
+    def test_release_on_canceled_and_backlog(self) -> None:
+        self.assertTrue(release(self.moved(CANCELED)))
+        self.assertTrue(release(self.moved(BACKLOG)))
+
+    def test_no_release_into_holding_state(self) -> None:
+        self.assertFalse(release(self.moved({"id": "s3", "name": "in review", "type": "started"})))
+
+    def test_no_release_without_label(self) -> None:
+        self.assertFalse(release(self.moved(DONE, labels=(DOCS,))))
+
+    def test_no_release_without_state_change(self) -> None:
+        self.assertFalse(release(self.moved(DONE, updated_from={"title": "Antigo"})))
 
 
 class TestParseIssue(unittest.TestCase):

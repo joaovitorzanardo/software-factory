@@ -73,3 +73,25 @@ async def start_unblock_workflow(
         return False
     logger.info("workflow %s iniciado; %s", workflow_id, context)
     return True
+
+
+async def start_advance_workflow(
+    client: Any, task_queue: str, issue_id: str, context: str = ""
+) -> bool:
+    """Inicia o avanço da fila do repo que `issue_id` liberou; False se já há um rodando."""
+    # Import tardio: queue_workflow → dispatch (ciclo).
+    from software_factory.orchestration.queue_workflow import (
+        ADVANCE_WORKFLOW_PREFIX,
+        AdvanceRepoQueueWorkflow,
+    )
+
+    workflow_id = f"{ADVANCE_WORKFLOW_PREFIX}-{issue_id}"
+    try:
+        await client.start_workflow(
+            AdvanceRepoQueueWorkflow.run, issue_id, id=workflow_id, task_queue=task_queue
+        )
+    except WorkflowAlreadyStartedError:
+        logger.info("workflow %s já em execução; %s", workflow_id, context)
+        return False
+    logger.info("workflow %s iniciado; %s", workflow_id, context)
+    return True
