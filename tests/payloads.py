@@ -6,6 +6,10 @@ FEATURE = {"id": "label-feature", "name": "Feature", "color": "#BB87FC"}
 BUG = {"id": "label-bug", "name": "bug", "color": "#EB5757"}
 DOCS = {"id": "label-docs", "name": "Docs", "color": "#4EA7FC"}
 
+BACKLOG = {"id": "s-backlog", "name": "Backlog", "type": "backlog"}
+TRIAGE = {"id": "s-triage", "name": "Triage", "type": "triage"}
+TODO = {"id": "s-todo", "name": "To Do", "type": "unstarted"}
+
 
 def issue_payload(
     action: str = "create",

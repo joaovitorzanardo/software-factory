@@ -13,7 +13,7 @@ from software_factory.orchestration.implement_workflow import ImplementIssueWork
 from software_factory.orchestration.models import HumanAnswer
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
-from tests.payloads import DOCS, FEATURE, comment_payload, issue_payload
+from tests.payloads import BACKLOG, DOCS, FEATURE, TODO, comment_payload, issue_payload
 from tests.test_signature import SECRET, sign
 
 
@@ -157,6 +157,26 @@ class TestLinearWebhook(unittest.TestCase):
         ((args, kwargs),) = self.temporal.started
         self.assertIs(args[0], PlanIssueWorkflow.run)
         self.assertTrue(kwargs["id"].startswith("plan-issue-"))
+
+    def test_entered_todo_starts_plan_workflow(self) -> None:
+        payload = issue_payload(
+            "update",
+            labels=[FEATURE],
+            updated_from={"stateId": BACKLOG["id"]},
+            state=TODO,
+            webhook_timestamp=now_ms(),
+        )
+        response = self.post(json.dumps(payload).encode())
+        self.assertEqual(response.json(), {"status": "accepted"})
+        ((args, kwargs),) = self.temporal.started
+        self.assertIs(args[0], PlanIssueWorkflow.run)
+        self.assertEqual(kwargs["id"], "plan-issue-issue-uuid")
+
+    def test_create_in_backlog_is_ignored(self) -> None:
+        payload = issue_payload(labels=[FEATURE], state=BACKLOG, webhook_timestamp=now_ms())
+        response = self.post(json.dumps(payload).encode())
+        self.assertEqual(response.json(), {"status": "ignored"})
+        self.assertEqual(self.temporal.started, [])
 
     def test_in_progress_without_label_is_ignored(self) -> None:
         response = self.post(self.in_progress_body([DOCS], {"stateId": "s-old"}))

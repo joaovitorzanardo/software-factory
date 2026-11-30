@@ -10,7 +10,16 @@ from software_factory.linear.events import (
     should_process,
 )
 from software_factory.orchestration.models import HumanAnswer
-from tests.payloads import BUG, DOCS, FEATURE, comment_payload, issue_payload
+from tests.payloads import (
+    BACKLOG,
+    BUG,
+    DOCS,
+    FEATURE,
+    TODO,
+    TRIAGE,
+    comment_payload,
+    issue_payload,
+)
 
 
 def process(payload) -> bool:
@@ -49,6 +58,55 @@ class TestShouldProcess(unittest.TestCase):
 
     def test_non_issue_type(self) -> None:
         self.assertFalse(process(issue_payload(labels=[FEATURE], type_="Comment")))
+
+    def test_create_in_backlog_waits(self) -> None:
+        self.assertFalse(process(issue_payload(labels=[FEATURE], state=BACKLOG)))
+
+    def test_create_in_triage_waits(self) -> None:
+        self.assertFalse(process(issue_payload(labels=[FEATURE], state=TRIAGE)))
+
+    def test_create_in_todo(self) -> None:
+        self.assertTrue(process(issue_payload(labels=[FEATURE], state=TODO)))
+
+    def test_update_adding_label_in_backlog(self) -> None:
+        payload = issue_payload(
+            "update", labels=[FEATURE], updated_from={"labelIds": []}, state=BACKLOG
+        )
+        self.assertFalse(process(payload))
+
+    def test_entered_todo_from_backlog(self) -> None:
+        payload = issue_payload(
+            "update", labels=[FEATURE], updated_from={"stateId": BACKLOG["id"]}, state=TODO
+        )
+        self.assertTrue(process(payload))
+
+    def test_entered_todo_case_insensitive(self) -> None:
+        state = {"id": "s-todo", "name": "to do", "type": "unstarted"}
+        payload = issue_payload(
+            "update", labels=[BUG], updated_from={"stateId": BACKLOG["id"]}, state=state
+        )
+        self.assertTrue(process(payload))
+
+    def test_entered_todo_without_label(self) -> None:
+        payload = issue_payload(
+            "update", labels=[DOCS], updated_from={"stateId": BACKLOG["id"]}, state=TODO
+        )
+        self.assertFalse(process(payload))
+
+    def test_todo_without_state_change(self) -> None:
+        payload = issue_payload(
+            "update", labels=[FEATURE], updated_from={"title": "x"}, state=TODO
+        )
+        self.assertFalse(process(payload))
+
+    def test_label_added_and_moved_to_todo(self) -> None:
+        payload = issue_payload(
+            "update",
+            labels=[FEATURE],
+            updated_from={"labelIds": [], "stateId": BACKLOG["id"]},
+            state=TODO,
+        )
+        self.assertTrue(process(payload))
 
 
 IN_PROGRESS = {"id": "s1", "name": "In Progress"}

@@ -126,8 +126,11 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
 
 ## Webhook do Linear
 
-- Gatilho do planejamento: issue `create` com label `Feature` ou `Bug` (case-insensitive), ou
-  `update` em que uma dessas labels foi adicionada (`updatedFrom.labelIds`).
+- Gatilho do planejamento: issue com label `Feature` ou `Bug` (case-insensitive) que (a) entrou em
+  `To Do` (`update` com `stateId` em `updatedFrom` e `data.state.name == "To Do"`), ou (b) foi
+  criada com a label, ou recebeu a label (`updatedFrom.labelIds`), fora de status do tipo `backlog`
+  ou `triage` (`data.state.type`; `NOT_READY_STATE_TYPES` em `events.py`). Issue em Backlog espera:
+  é planejada quando entra em `To Do`. Mover de volta para `To Do` dispara o planejamento de novo.
 - Gatilho da implementação: `update` com `stateId` em `updatedFrom` e `data.state.name ==
   "In Progress"` (case-insensitive), em issue com label de gatilho. Evento que adiciona a label
   **e** muda o status dispara só o planejamento.
@@ -253,7 +256,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   inicia o `ReconcileIssuesWorkflow` (id `reconcile-issues`; já rodando ou erro → só log, o servidor
   sobe). No worker, `list_pending_issues` busca (GraphQL, paginado) issues com label de gatilho em
   `To Do` (→ plan), `In Progress` (→ implement) e `In Review` (→ review), e calcula o gatilho:
-  `To Do` = o mais recente entre `createdAt` e a adição de label de gatilho no `history`; os outros
+  `To Do` = o mais recente entre `createdAt`, a adição de label de gatilho e a entrada em `To Do` no `history`; os outros
   = a última entrada no status (sem entrada, `createdAt`). `start_missed_workflow` conta
   (`count_workflows`) runs de `<prefixo>-<id>` com `StartTime >= gatilho - CLOCK_SKEW_TOLERANCE
   (2 min)`: algum → pula (falha depois do gatilho conta como consumido); nenhum → inicia pelo
