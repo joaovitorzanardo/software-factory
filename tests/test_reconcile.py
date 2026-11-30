@@ -13,6 +13,7 @@ def node(
     labels: list[dict[str, str]],
     created_at: str = CREATED,
     history: list[dict[str, Any]] | None = None,
+    relations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": "issue-1",
@@ -24,6 +25,7 @@ def node(
         "state": {"name": state},
         "labels": {"nodes": labels},
         "history": {"nodes": history or []},
+        "inverseRelations": {"nodes": relations or []},
     }
 
 
@@ -35,7 +37,33 @@ def entry(created_at: str, to_state: str | None = None, added: list[str] | None 
     }
 
 
+BLOCKER_DONE = "2026-11-20T10:00:00.000Z"
+RELATIONS = [
+    {
+        "type": "blocks",
+        "issue": {
+            "identifier": "ENG-1",
+            "completedAt": BLOCKER_DONE,
+            "state": {"type": "completed"},
+        },
+    }
+]
+
+
 class TestPendingIssue(unittest.TestCase):
+    def test_plan_trigger_includes_blocker_completion(self) -> None:
+        pending = pending_issue(node("To Do", [FEATURE], relations=RELATIONS), TRIGGERS)
+        self.assertEqual(pending.triggered_at, BLOCKER_DONE)
+
+    def test_implement_trigger_ignores_blocker_completion(self) -> None:
+        pending = pending_issue(node("In Progress", [FEATURE], relations=RELATIONS), TRIGGERS)
+        self.assertEqual(pending.triggered_at, CREATED)
+
+    def test_node_without_relations_keeps_old_trigger(self) -> None:
+        n = node("To Do", [FEATURE])
+        del n["inverseRelations"]
+        self.assertEqual(pending_issue(n, TRIGGERS).triggered_at, CREATED)
+
     def test_todo_with_label_is_plan(self) -> None:
         pending = pending_issue(node("To Do", [FEATURE]), TRIGGERS)
         self.assertEqual(pending.kind, "plan")

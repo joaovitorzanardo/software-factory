@@ -377,5 +377,59 @@ class TestAttachLink(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ctx.exception.non_retryable)
 
 
+def blocker_rel(identifier: str, state_type: str, rel_type: str = "blocks") -> dict[str, Any]:
+    return {
+        "type": rel_type,
+        "issue": {
+            "identifier": identifier,
+            "title": f"título {identifier}",
+            "url": f"https://linear.app/x/issue/{identifier}",
+            "completedAt": "2026-01-01T00:00:00Z" if state_type == "completed" else None,
+            "state": {"name": state_type.title(), "type": state_type},
+        },
+    }
+
+
+def relations_response(nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"data": {"issue": {"inverseRelations": {"nodes": nodes}}}}
+
+
+class TestUnfinishedBlockers(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.responses: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json=self.responses.pop(0))
+
+        client = LinearClient("lin-key", transport=httpx.MockTransport(handler))
+        self.activities = LinearActivities(client)
+
+    async def run_activity(self, issue_id: str, response: dict[str, Any]) -> Any:
+        self.responses.append(response)
+        return await ActivityEnvironment().run(self.activities.unfinished_blockers, issue_id)
+
+    async def test_returns_open_blockers(self) -> None:
+        blockers = await self.run_activity(
+            "issue-1",
+            relations_response([blocker_rel("ENG-1", "started"), blocker_rel("ENG-2", "completed")]),
+        )
+        self.assertEqual([b.identifier for b in blockers], ["ENG-1"])
+        body = json.loads(self.requests[0].content)
+        self.assertEqual(body["variables"], {"id": "issue-1"})
+
+    async def test_ignores_relations_where_issue_is_the_blocker(self) -> None:
+        await self.run_activity("issue-1", relations_response([]))
+        query = json.loads(self.requests[0].content)["query"]
+        self.assertIn("inverseRelations(first: 20)", query)
+        self.assertNotIn("relatedIssue", query)
+
+    async def test_missing_issue_is_non_retryable(self) -> None:
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.run_activity("issue-1", {"data": {"issue": None}})
+        self.assertTrue(ctx.exception.non_retryable)
+
+
 if __name__ == "__main__":
     unittest.main()

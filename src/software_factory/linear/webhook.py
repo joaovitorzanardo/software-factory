@@ -16,6 +16,7 @@ from software_factory.linear.events import (
     should_implement,
     should_process,
     should_review,
+    should_unblock,
 )
 from software_factory.linear.signature import is_fresh, verify_signature
 from software_factory.orchestration.dispatch import (
@@ -23,6 +24,7 @@ from software_factory.orchestration.dispatch import (
     KIND_PLAN,
     KIND_REVIEW,
     start_issue_workflow,
+    start_unblock_workflow,
 )
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import PlanIssueInput
@@ -117,6 +119,19 @@ async def linear_webhook(request: Request) -> dict[str, str]:
         kind = KIND_IMPLEMENT
     elif should_review(payload, settings.trigger_labels):
         kind = KIND_REVIEW
+    elif should_unblock(payload):
+        try:
+            started = await start_unblock_workflow(
+                request.app.state.temporal,
+                settings.task_queue,
+                payload["data"]["id"],
+                tuple(sorted(settings.trigger_labels)),
+                f"delivery={delivery_id}",
+            )
+        except Exception:
+            logger.exception("falha ao iniciar desbloqueio; delivery=%s", delivery_id)
+            raise HTTPException(status_code=503, detail="orquestrador indisponível")
+        return {"status": "accepted" if started else "duplicate"}
     else:
         logger.debug(
             "evento ignorado: %s %s delivery=%s",

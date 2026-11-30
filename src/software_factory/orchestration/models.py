@@ -45,9 +45,11 @@ class CommitPlanRequest:
 @dataclass(frozen=True)
 class PlanResult:
     identifier: str
-    plan: str
-    sandbox_id: str
-    branch: str
+    plan: str = ""
+    sandbox_id: str = ""
+    branch: str = ""
+    # Identifiers dos bloqueadores abertos; vazio no caminho normal.
+    blocked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -325,10 +327,27 @@ class PendingIssue:
     issue: PlanIssueInput
     # ISO 8601 UTC, como vem do Linear: quando o evento que dispara a etapa aconteceu.
     triggered_at: str
+    # Reconciliação tolera diferença de relógio (CLOCK_SKEW_TOLERANCE); o desbloqueio compara com o
+    # gatilho exato (completedAt do bloqueador).
+    skew_tolerance: bool = True
 
 
 @dataclass(frozen=True)
 class ReconcileResult:
+    # Workflow ids iniciados.
+    started: list[str]
+    skipped: int
+
+
+@dataclass(frozen=True)
+class UnblockInput:
+    # Issue que acabou de concluir (o bloqueador) e os labels que disparam a factory.
+    issue_id: str
+    trigger_labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class UnblockResult:
     # Workflow ids iniciados.
     started: list[str]
     skipped: int
@@ -342,3 +361,13 @@ class UsageAlert:
     utilization: float
     resets_at: int  # epoch em segundos
     source: str = ""  # <workflow_id>/<activity> que detectou
+
+
+@dataclass(frozen=True)
+class Blocker:
+    """Issue que bloqueia outra (relação `blocks` do Linear) e ainda não foi concluída."""
+
+    identifier: str
+    title: str
+    state: str
+    url: str | None

@@ -21,6 +21,7 @@ from software_factory.orchestration.reconcile_workflow import ReconcileIssuesWor
 from software_factory.orchestration.repo_activities import RepoActivities
 from software_factory.orchestration.review_activities import ReviewActivities
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
+from software_factory.orchestration.unblock_workflow import UnblockDependentsWorkflow
 from software_factory.orchestration.usage_alert_workflow import UsageAlertWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 
@@ -33,6 +34,7 @@ async def run_worker(settings: FactorySettings) -> None:
         ImplementIssueWorkflow,
         ReviewIssueWorkflow,
         ReconcileIssuesWorkflow,
+        UnblockDependentsWorkflow,
     ]
     alert_activities: list = []
     notifier = None
@@ -82,6 +84,7 @@ async def run_worker(settings: FactorySettings) -> None:
             linear.upsert_comment,
             linear.create_issue,
             linear.attach_link,
+            linear.unfinished_blockers,
             tokens.token_usage_report,
             github.plan_exists,
             github.open_pull_request,
@@ -89,6 +92,7 @@ async def run_worker(settings: FactorySettings) -> None:
             github.merge_pull_request,
             reconcile.list_pending_issues,
             reconcile.start_missed_workflow,
+            reconcile.list_unblocked_dependents,
             repo.resolve_repo,
             *alert_activities,
         ],
