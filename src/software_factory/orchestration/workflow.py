@@ -10,12 +10,18 @@ with workflow.unsafe.imports_passed_through():
         STATE_IN_PROGRESS,
         STATE_TODO,
         AttachLinkRequest,
+        Blocker,
         CloneRepoRequest,
+        CommentRequest,
         CommitPlanRequest,
         MoveIssueRequest,
         PlanIssueInput,
         PlanRequest,
         PlanResult,
+    )
+    from software_factory.orchestration.dependencies import (
+        blocked_comment_id,
+        render_blocked_comment,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
     from software_factory.orchestration.repos import pin_url
@@ -27,13 +33,42 @@ MOVE_ISSUE_RETRY = RetryPolicy(maximum_attempts=5)
 
 @workflow.defn
 class PlanIssueWorkflow:
-    """Move a issue para In Planning; um sandbox por issue: cria, clona, gera o plano, commita em
+    """Primeiro confere os bloqueadores da issue: com algum aberto, comenta na issue (um comentário
+    por issue, editado no lugar) e encerra sem mover nem criar sandbox; a reconciliação retoma
+    quando o último bloqueador fecha. Sem bloqueio: move a issue para In Planning; um sandbox por issue: cria, clona, gera o plano, commita em
     factory/<issue> e sempre destrói; por fim move a issue para In Progress.
 
     Em falha a issue fica no status em que estava (sem compensação)."""
 
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> PlanResult:
+        # Primeiro passo: issue bloqueada não resolve repo, não move e não cria sandbox.
+        blockers: list[Blocker] = await workflow.execute_activity(
+            "unfinished_blockers",
+            issue.issue_id,
+            start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
+            retry_policy=MOVE_ISSUE_RETRY,
+            result_type=list[Blocker],
+        )
+        if blockers:
+            await workflow.execute_activity(
+                "upsert_comment",
+                CommentRequest(
+                    issue.issue_id,
+                    blocked_comment_id(issue.issue_id),
+                    render_blocked_comment(blockers),
+                ),
+                start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
+                retry_policy=MOVE_ISSUE_RETRY,
+            )
+            workflow.logger.info(
+                "%s bloqueada por %s; planejamento não começa",
+                issue.identifier,
+                ", ".join(b.identifier for b in blockers),
+            )
+            return PlanResult(
+                identifier=issue.identifier, blocked=tuple(b.identifier for b in blockers)
+            )
         # Antes de mover: issue sem repo resolvido não sai de To Do.
         target = await resolve_target(issue)
         # Só sai de To Do: issue que recebeu a label em outro status é planejada sem mover.

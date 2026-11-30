@@ -45,9 +45,11 @@ class CommitPlanRequest:
 @dataclass(frozen=True)
 class PlanResult:
     identifier: str
-    plan: str
-    sandbox_id: str
-    branch: str
+    plan: str = ""
+    sandbox_id: str = ""
+    branch: str = ""
+    # Identifiers dos bloqueadores abertos; vazio no caminho normal.
+    blocked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

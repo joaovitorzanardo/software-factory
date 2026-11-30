@@ -9,6 +9,7 @@ from temporalio.worker import Worker
 
 from software_factory.orchestration.models import (
     AttachLinkRequest,
+    Blocker,
     CloneRepoRequest,
     CommentRequest,
     CommitPlanRequest,
@@ -19,6 +20,10 @@ from software_factory.orchestration.models import (
     RepoResolution,
     RepoTarget,
     UsageReportRequest,
+)
+from software_factory.orchestration.dependencies import (
+    blocked_comment_id,
+    render_blocked_comment,
 )
 from software_factory.orchestration.repo_resolution import repo_problem_comment
 from software_factory.orchestration.workflow import PlanIssueWorkflow
@@ -42,7 +47,10 @@ class FakeActivities:
         fail_planning_move: bool = False,
         repo_problem: str = "",
         fail_attach: bool = False,
+        blockers: list[Blocker] | None = None,
     ) -> None:
+        self.blockers = blockers or []
+        self.upserts: list[CommentRequest] = []
         self.fail_attach = fail_attach
         self.attachments: list[AttachLinkRequest] = []
         self.repo_problem = repo_problem
@@ -55,6 +63,11 @@ class FakeActivities:
         self.clone_requests: list[CloneRepoRequest] = []
         self.commit_requests: list[CommitPlanRequest] = []
         self.comments: list[CommentRequest] = []
+
+    @activity.defn(name="unfinished_blockers")
+    async def unfinished_blockers(self, issue_id: str) -> list[Blocker]:
+        self.calls.append("unfinished_blockers")
+        return self.blockers
 
     @activity.defn(name="resolve_repo")
     async def resolve_repo(self, issue: PlanIssueInput) -> RepoResolution:
@@ -124,6 +137,7 @@ class FakeActivities:
     @activity.defn(name="upsert_comment")
     async def upsert_comment(self, request: CommentRequest) -> str:
         self.calls.append("upsert_comment")
+        self.upserts.append(request)
         return request.comment_id
 
 
@@ -136,6 +150,7 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 task_queue=task_queue,
                 workflows=[PlanIssueWorkflow],
                 activities=[
+                    fake.unfinished_blockers,
                     fake.resolve_repo,
                     fake.post_comment,
                     fake.move_issue,
@@ -171,6 +186,7 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             fake.calls,
             [
+                "unfinished_blockers",
                 "resolve_repo",
                 "move_issue:In Planning",
                 "create_sandbox",
@@ -222,7 +238,7 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         fake = FakeActivities(fail_planning_move=True)
         with self.assertRaises(WorkflowFailureError):
             await self.run_workflow(fake)
-        self.assertEqual(fake.calls, ["resolve_repo", "move_issue:In Planning"])
+        self.assertEqual(fake.calls, ["unfinished_blockers", "resolve_repo", "move_issue:In Planning"])
 
     async def test_kills_sandbox_on_failure(self) -> None:
         fake = FakeActivities(fail_plan=True)
@@ -243,7 +259,7 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
     async def test_happy_path_passes_target(self) -> None:
         fake = FakeActivities()
         await self.run_workflow(fake)
-        self.assertEqual(fake.calls[0], "resolve_repo")
+        self.assertEqual(fake.calls[:2], ["unfinished_blockers", "resolve_repo"])
         self.assertEqual(fake.clone_requests, [CloneRepoRequest("sbx-1", TARGET)])
         self.assertEqual(fake.commit_requests[0].target, TARGET)
 
@@ -277,9 +293,27 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(WorkflowFailureError):
             await self.run_workflow(fake)
         # Nem move_issue, nem sandbox.
-        self.assertEqual(fake.calls, ["resolve_repo", "post_comment"])
+        self.assertEqual(fake.calls, ["unfinished_blockers", "resolve_repo", "post_comment"])
         self.assertEqual(fake.comments[0].issue_id, "issue-1")
         self.assertIn("o projeto App não tem link", fake.comments[0].body)
+
+    async def test_blocked_stays_put_and_comments(self) -> None:
+        blocker = Blocker("ENG-1", "Login", "In Progress", None)
+        fake = FakeActivities(blockers=[blocker])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, PlanResult(identifier="ENG-12", blocked=("ENG-1",)))
+        self.assertEqual(fake.calls, ["unfinished_blockers", "upsert_comment"])
+        self.assertEqual(fake.moves, [])
+        self.assertEqual(fake.upserts[0].comment_id, blocked_comment_id("issue-1"))
+        self.assertEqual(fake.upserts[0].body, render_blocked_comment([blocker]))
+
+    async def test_blocked_does_not_resolve_repo(self) -> None:
+        fake = FakeActivities(
+            blockers=[Blocker("ENG-1", "Login", "Todo", None)], repo_problem="sem projeto"
+        )
+        await self.run_workflow(fake)
+        self.assertNotIn("resolve_repo", fake.calls)
+        self.assertEqual(fake.comments, [])
 
 
 class TestRepoProblemComment(unittest.TestCase):
