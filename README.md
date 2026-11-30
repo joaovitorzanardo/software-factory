@@ -471,7 +471,7 @@ as issues com label `Feature`/`Bug` e inicia a etapa que cada uma espera pelo st
 
 | Status | Etapa | Momento do gatilho |
 | --- | --- | --- |
-| `To Do` | planejamento | o mais recente entre a criação e a adição de uma label de gatilho |
+| `To Do` | planejamento | o mais recente entre a criação, a adição de uma label de gatilho e a entrada em `To Do` |
 | `In Progress` | implementação | a última entrada da issue no status |
 | `In Review` | review | a última entrada da issue no status |
 

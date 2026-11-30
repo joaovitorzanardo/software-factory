@@ -29,20 +29,20 @@ def _latest(timestamps: Iterable[str]) -> str | None:
 def trigger_time(node: dict[str, Any], kind: str, trigger_label_ids: set[str]) -> str:
     """Quando aconteceu o evento que dispara `kind`; `createdAt` se o histórico não mostra."""
     history = (node.get("history") or {}).get("nodes") or []
+    state = STATE_BY_KIND[kind]
+    entries = [
+        entry["createdAt"]
+        for entry in history
+        if str((entry.get("toState") or {}).get("name", "")).lower() == state
+    ]
     if kind == KIND_PLAN:
-        candidates = [node["createdAt"]] + [
+        # Planejamento: criação, adição de label de gatilho ou entrada em To Do.
+        entries += [node["createdAt"]] + [
             entry["createdAt"]
             for entry in history
             if trigger_label_ids & set(entry.get("addedLabelIds") or [])
         ]
-    else:
-        state = STATE_BY_KIND[kind]
-        candidates = [
-            entry["createdAt"]
-            for entry in history
-            if str((entry.get("toState") or {}).get("name", "")).lower() == state
-        ]
-    return _latest(candidates) or node["createdAt"]
+    return _latest(entries) or node["createdAt"]
 
 
 def pending_issue(node: dict[str, Any], trigger_labels: Iterable[str]) -> PendingIssue | None:

@@ -75,3 +75,13 @@ class TestPendingIssue(unittest.TestCase):
         pending = pending_issue(node("In Review", [FEATURE]), TRIGGERS)
         self.assertEqual(pending.kind, "review")
         self.assertEqual(pending.triggered_at, CREATED)
+
+    def test_plan_trigger_includes_entry_into_todo(self) -> None:
+        history = [
+            entry("2026-11-15T10:00:00.000Z", added=["label-feature"]),
+            entry("2026-11-16T09:00:00.000Z", to_state="To Do"),
+            entry("2026-11-16T08:00:00.000Z", to_state="Backlog"),
+        ]
+        pending = pending_issue(node("To Do", [FEATURE], history=history), TRIGGERS)
+        self.assertEqual(pending.kind, "plan")
+        self.assertEqual(pending.triggered_at, "2026-11-16T09:00:00.000Z")

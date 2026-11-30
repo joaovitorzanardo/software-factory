@@ -256,7 +256,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   inicia o `ReconcileIssuesWorkflow` (id `reconcile-issues`; já rodando ou erro → só log, o servidor
   sobe). No worker, `list_pending_issues` busca (GraphQL, paginado) issues com label de gatilho em
   `To Do` (→ plan), `In Progress` (→ implement) e `In Review` (→ review), e calcula o gatilho:
-  `To Do` = o mais recente entre `createdAt` e a adição de label de gatilho no `history`; os outros
+  `To Do` = o mais recente entre `createdAt`, a adição de label de gatilho e a entrada em `To Do` no `history`; os outros
   = a última entrada no status (sem entrada, `createdAt`). `start_missed_workflow` conta
   (`count_workflows`) runs de `<prefixo>-<id>` com `StartTime >= gatilho - CLOCK_SKEW_TOLERANCE
   (2 min)`: algum → pula (falha depois do gatilho conta como consumido); nenhum → inicia pelo
