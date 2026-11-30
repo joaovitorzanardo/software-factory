@@ -342,3 +342,13 @@ class UsageAlert:
     utilization: float
     resets_at: int  # epoch em segundos
     source: str = ""  # <workflow_id>/<activity> que detectou
+
+
+@dataclass(frozen=True)
+class Blocker:
+    """Issue que bloqueia outra (relação `blocks` do Linear) e ainda não foi concluída."""
+
+    identifier: str
+    title: str
+    state: str
+    url: str | None
