@@ -11,6 +11,7 @@ from temporalio.worker import Worker
 from software_factory.orchestration.models import (
     AttachLinkRequest,
     Blocker,
+    BranchRequest,
     CloneRepoRequest,
     CommentRequest,
     CommitPlanRequest,
@@ -18,6 +19,7 @@ from software_factory.orchestration.models import (
     PlanIssueInput,
     PlanRequest,
     PlanResult,
+    PullInfo,
     RepoResolution,
     RepoTarget,
     UsageReportRequest,
@@ -52,6 +54,11 @@ class FakeActivities:
         blockers: list[Blocker] | None = None,
     ) -> None:
         self.blockers = blockers or []
+        # Estado de factory/<ID> no GitHub, para a retomada.
+        self.open_pull: PullInfo | None = None
+        self.merged_pull_url = ""
+        self.has_plan = False
+        self.branch_requests: list[BranchRequest] = []
         self.upserts: list[CommentRequest] = []
         self.fail_attach = fail_attach
         self.attachments: list[AttachLinkRequest] = []
@@ -77,6 +84,24 @@ class FakeActivities:
         if self.repo_problem:
             return RepoResolution(problem=self.repo_problem)
         return RepoResolution(target=TARGET)
+
+    @activity.defn(name="pull_request_info")
+    async def pull_request_info(self, request: BranchRequest) -> PullInfo | None:
+        self.calls.append("pull_request_info")
+        self.branch_requests.append(request)
+        return self.open_pull
+
+    @activity.defn(name="merged_pull")
+    async def merged_pull(self, request: BranchRequest) -> str:
+        self.calls.append("merged_pull")
+        self.branch_requests.append(request)
+        return self.merged_pull_url
+
+    @activity.defn(name="plan_exists")
+    async def plan_exists(self, request: BranchRequest) -> bool:
+        self.calls.append("plan_exists")
+        self.branch_requests.append(request)
+        return self.has_plan
 
     @activity.defn(name="post_comment")
     async def post_comment(self, request: CommentRequest) -> str:
@@ -147,6 +172,9 @@ def activities(fake: FakeActivities) -> list:
     return [
         fake.unfinished_blockers,
         fake.resolve_repo,
+        fake.pull_request_info,
+        fake.merged_pull,
+        fake.plan_exists,
         fake.post_comment,
         fake.move_issue,
         fake.attach_link,
@@ -194,6 +222,9 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
             [
                 "unfinished_blockers",
                 "resolve_repo",
+                "pull_request_info",
+                "merged_pull",
+                "plan_exists",
                 "move_issue:In Planning",
                 "create_sandbox",
                 "clone_repo",
@@ -243,11 +274,111 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         # Sem saber o status inicial, o move final segue sem guarda.
         self.assertEqual(fake.moves[-1], MoveIssueRequest("issue-1", to_state="In Progress"))
 
+    async def test_open_pull_resumes_in_review_without_planning(self) -> None:
+        fake = FakeActivities()
+        fake.open_pull = PullInfo(1, "https://github.com/acme/app/pull/1", "h", "main", "b")
+        fake.has_plan = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, PlanResult(identifier="ENG-12", resumed="In Review"))
+        self.assertEqual(
+            fake.calls,
+            [
+                "unfinished_blockers",
+                "resolve_repo",
+                "pull_request_info",
+                "move_issue:In Review",
+                "post_comment",
+            ],
+        )
+        self.assertEqual(
+            fake.moves, [MoveIssueRequest("issue-1", to_state="In Review", from_state="To Do")]
+        )
+        self.assertEqual(fake.branch_requests, [BranchRequest("ENG-12", TARGET)])
+        self.assertIn("retomou ENG-12 na review", fake.comments[0].body)
+
+    async def test_plan_resumes_in_progress_without_planning(self) -> None:
+        fake = FakeActivities()
+        fake.has_plan = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, PlanResult(identifier="ENG-12", resumed="In Progress"))
+        self.assertEqual(
+            fake.calls,
+            [
+                "unfinished_blockers",
+                "resolve_repo",
+                "pull_request_info",
+                "merged_pull",
+                "plan_exists",
+                "move_issue:In Progress",
+                "post_comment",
+            ],
+        )
+        self.assertEqual(
+            fake.moves,
+            [MoveIssueRequest("issue-1", to_state="In Progress", from_state="To Do")],
+        )
+        self.assertIn("retomou ENG-12 na implementação", fake.comments[0].body)
+
+    async def test_resume_outside_todo_does_not_move_or_comment(self) -> None:
+        fake = FakeActivities()
+        fake.has_plan = True
+
+        @activity.defn(name="move_issue")
+        async def move_issue(request: MoveIssueRequest) -> bool:
+            fake.calls.append(f"move_issue:{request.to_state}")
+            return False
+
+        fake.move_issue = move_issue  # type: ignore[method-assign]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.resumed, "In Progress")
+        self.assertEqual(fake.calls[-1], "move_issue:In Progress")
+        self.assertEqual(fake.comments, [])
+
+    async def test_merged_pull_only_comments(self) -> None:
+        fake = FakeActivities()
+        fake.merged_pull_url = "https://github.com/acme/app/pull/9"
+        fake.has_plan = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(
+            result,
+            PlanResult(identifier="ENG-12", delivered="https://github.com/acme/app/pull/9"),
+        )
+        self.assertEqual(
+            fake.calls,
+            [
+                "unfinished_blockers",
+                "resolve_repo",
+                "pull_request_info",
+                "merged_pull",
+                "post_comment",
+            ],
+        )
+        self.assertEqual(fake.moves, [])
+        self.assertIn("já foi entregue", fake.comments[0].body)
+        self.assertIn("pull/9", fake.comments[0].body)
+
+    async def test_blocked_issue_does_not_resume(self) -> None:
+        fake = FakeActivities(blockers=[Blocker("ENG-1", "Base", "In Progress", None)])
+        fake.has_plan = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.blocked, ("ENG-1",))
+        self.assertNotIn("plan_exists", fake.calls)
+
     async def test_planning_move_failure_creates_no_sandbox(self) -> None:
         fake = FakeActivities(fail_planning_move=True)
         with self.assertRaises(WorkflowFailureError):
             await self.run_workflow(fake)
-        self.assertEqual(fake.calls, ["unfinished_blockers", "resolve_repo", "move_issue:In Planning"])
+        self.assertEqual(
+            fake.calls,
+            [
+                "unfinished_blockers",
+                "resolve_repo",
+                "pull_request_info",
+                "merged_pull",
+                "plan_exists",
+                "move_issue:In Planning",
+            ],
+        )
 
     async def test_kills_sandbox_on_failure(self) -> None:
         fake = FakeActivities(fail_plan=True)

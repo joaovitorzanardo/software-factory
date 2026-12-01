@@ -22,7 +22,7 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   um com orçamento próprio de 55 min), sempre destruído no `finally`. Plano Hobby: ~1h contínua por sandbox — timeouts das activities ficam abaixo disso.
 - **Invocação do Claude Code:** CLI headless dentro do sandbox
   (`claude -p --output-format stream-json --verbose`). **Modo de permissão por sessão:** as que
-  escrevem código (`implement_plan`, `implement_fix`, `implement_review_fix`) rodam com
+  escrevem código (`implement_plan`, `implement_fix`, `implement_review_fix`, `resolve_conflicts`) rodam com
   `--permission-mode bypassPermissions`, porque `--allowedTools` não libera caminhos protegidos
   (`.claude/`) e em `-p` a escrita neles é negada (confirmado no template `claude`, Claude Code
   2.1.332, em 2026-12-01; o Claude roda como `user`, não root). Em bypass o `--allowedTools` não
@@ -39,7 +39,7 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   a instalação do App é a allowlist de repos. As activities pedem o token a um `TokenProvider`
   (repo → token; `GitHubApp.installation_token`) e a API a um `GitHubClients` (repo → `GitHubClient`,
   `github_clients`). API REST do GitHub (`https://api.github.com`) chamada com `httpx` puro
-  (`github/client.py`, sem SDK; além de `default_branch`/`get_file`/`find_open_pull`/`create_pull`, `close_pull`, `find_merged_pull` e `delete_branch` para o rollback do cancelamento).
+  (`github/client.py`, sem SDK; além de `default_branch`/`get_file`/`find_open_pull`/`create_pull`, `close_pull`, `find_merged_pull` e `delete_branch` para o rollback do cancelamento, e `merge_branches` (`POST /merges`) para atualizar `factory/<ID>` com a branch default).
 - **Testes do repo alvo:** `test_command` do `.factory.toml` na raiz do repo alvo (lido da branch
   default), rodado pelo orquestrador no sandbox depois da implementação; exit 0 = verde. A PR só
   abre com verde.
@@ -74,15 +74,15 @@ src/software_factory/
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
-    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, should_cancel (+ `CANCELED_STATE_TYPE`), parse_issue,
+    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, should_cancel (+ `CANCELED_STATE_TYPE`), should_pause, parse_issue,
                       # CommentReply e parse_reply (reply de comentário → HumanAnswer)
-    webhook.py        # POST /webhooks/linear; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow, o
+    webhook.py        # POST /webhooks/linear; cancelamento e pausa primeiro; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow, o
                       # ReviewIssueWorkflow ou, em issue concluída, o UnblockDependentsWorkflow; handle_reply envia o signal human_answer aos workflows de implementação e review
   notify/
     email.py          # EmailSettings (SMTP_*, ALERT_EMAIL_*, ALERT_TIMEZONE), build_usage_alert_email, send_email
   github/
     app.py            # GitHubApp: JWT RS256 + token de instalação por repo, em cache com 10 min de margem
-    client.py         # GitHubClient: REST com httpx (default_branch, get_file, find_open_pull, create_pull);
+    client.py         # GitHubClient: REST com httpx (default_branch, get_file, find_open_pull, create_pull, merge_branches...);
                       # TokenProvider e GitHubClients/github_clients (um client por repo)
   orchestration/
     models.py         # dataclasses de entrada/saída (PlanIssueInput, Blocker, UnblockInput, UnblockResult, PlanRequest, CommitPlanRequest,
@@ -90,10 +90,11 @@ src/software_factory/
                       # CommitImplementationRequest, PullRequestRequest, ImplementResult e, do loop de correção,
                       # FixAttempt, Clarification, SessionResult, Denial, AnalyzeRequest, FixAnalysis, FixRequest, CommentRequest,
                       # HumanAnswer, UsageAlert, UsageReportRequest, do repo por issue RepoTarget,
-                      # RepoResolution, CloneRepoRequest, RunTestsRequest, BranchRequest, AttachLinkRequest, do cancelamento RollbackResult e CancelResult), STATE_* e OUTCOME_*
+                      # RepoResolution, CloneRepoRequest, RunTestsRequest, BranchRequest, AttachLinkRequest, do cancelamento RollbackResult e CancelResult,
+                      # da pausa PauseResult, SyncResult (+ SYNC_*), ResolveConflictsRequest e ConflictResolution), STATE_* e OUTCOME_*
     activities.py     # SandboxActivities: create_sandbox, clone_repo, generate_plan, commit_plan,
                       # clone_branch, implement_plan, analyze_failure, implement_fix, run_tests,
-                      # commit_implementation, kill_sandbox; install_skills (copia orchestration/skills/);
+                      # commit_implementation (commit de merge se há MERGE_HEAD), resolve_conflicts, kill_sandbox; install_skills (copia orchestration/skills/);
                       # _run_claude (sessão do Claude + aviso de uso + registro de tokens)
     usage.py          # session_usage, UsageWatcher (rate_limit_event → UsageAlert), usage_alert_workflow_id
     notify_activities.py  # NotifyActivities.send_usage_alert; UsageAlertNotifier (inicia o workflow, dedup)
@@ -109,26 +110,29 @@ src/software_factory/
     review_activities.py  # ReviewActivities(sandbox): review_pull (duas lentes + triagem), implement_review_fix
     review_prompts.py     # prompts da review, parse_review, REVIEW_DIR, FINDING_DETAIL_CAP,
                           # SENSITIVE_PATTERNS e sensitive_files
-    sessions.py       # SessionWorkflow: base compartilhada (sessões, perguntas, espera de resposta) do implement e do review;
+    sessions.py       # SessionWorkflow: base compartilhada (sessões, perguntas, espera de resposta, `_sync_branch`/`_conflict_session`) do implement e do review;
                       # `_target` (RepoTarget) preenchido pelo `run` antes de qualquer sessão
     repos.py          # regras puras: repo_from_url, linked_repos, pinned_repos, pin_url, parse_factory_config
     repo_activities.py    # RepoActivities(linear, clients).resolve_repo: pin > link do projeto, + .factory.toml
     repo_resolution.py    # resolve_target (helper dos workflows: resolve_repo; problema → post_comment e falha) e
                           # repo_problem_comment
-    github_activities.py  # GitHubActivities: plan_exists, pull_request_info, open_pull_request, merge_pull_request, rollback_branch (fecha a PR aberta de factory/<ID> e apaga a branch; idempotente)
-    cancellation.py   # CANCEL_WORKFLOW_PREFIX ("cancel-issue"), is_cancellation, raise_if_cancelled, render_cancel_comment
+    github_activities.py  # GitHubActivities: plan_exists, pull_request_info, open_pull_request, merge_pull_request, rollback_branch (fecha a PR aberta de factory/<ID> e apaga a branch; idempotente),
+                          # merged_pull (URL da PR mergeada de factory/<ID>) e sync_branch (merge da default em factory/<ID> no GitHub)
+    cancellation.py   # CANCEL_WORKFLOW_PREFIX ("cancel-issue"), PAUSE_WORKFLOW_PREFIX ("pause-issue"), is_cancellation, raise_if_cancelled,
+                      # render_cancel_comment, render_pause_comment
     cancel_activities.py  # CancelActivities(temporal).stop_issue_workflows: cancela plan/implement/review da issue e espera fecharem
     cancel_workflow.py    # CancelIssueWorkflow (id cancel-issue-<id>): parar → resolver repo → rollback → comentário
-    workflow.py       # PlanIssueWorkflow: resolve o repo → In Planning → sandbox → clone → plano → commit → kill (finally) → In Progress
-    implement_workflow.py # ImplementIssueWorkflow: resolve o repo → plano existe? → sandbox → clone da branch → implementa →
+    pause_workflow.py     # PauseIssueWorkflow (id pause-issue-<id>): parar → comentário → tokens (sem tocar no GitHub)
+    workflow.py       # PlanIssueWorkflow: resolve o repo → retomada (PR aberta/mergeada, plano) → In Planning → sandbox → clone → plano → commit → kill (finally) → In Progress
+    implement_workflow.py # ImplementIssueWorkflow: resolve o repo → plano existe? → sync da default → sandbox → clone da branch → implementa →
                       # testes → (verde: push → PR → In Review; vermelho: loop analisar → planejar → corrigir)
-    review_workflow.py # ReviewIssueWorkflow: In Review → resolve o repo → review → corrige em loop → follow-ups → merge squash → Done
+    review_workflow.py # ReviewIssueWorkflow: In Review → resolve o repo → (sync da default → review → corrige) em loop → follow-ups → merge squash → Done
     skills/writing-plans/, skills/systematic-debugging/, skills/requesting-code-review/, skills/receiving-code-review/  # vendorizadas do superpowers (SKILL.md + LICENSE)
     dependencies.py   # regras puras de dependência entre issues: unfinished_blockers, blocker_completion_times,
                       # blocked_comment_id, render_blocked_comment, COMPLETED_STATE_TYPE
     unblock_workflow.py # UnblockDependentsWorkflow (id unblock-dependents-<id>): planeja os dependentes liberados
     dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow, start_unblock_workflow
-                      # (usado pelo webhook e pela reconciliação), start_cancel_workflow
+                      # (usado pelo webhook e pela reconciliação), start_cancel_workflow, start_pause_workflow
     reconcile.py      # regras puras: pending_issue (status → etapa) e trigger_time
     reconcile_activities.py # ReconcileActivities(linear, temporal, task_queue): list_pending_issues,
                             # list_unblocked_dependents, start_missed_workflow
@@ -143,7 +147,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `To Do` (`update` com `stateId` em `updatedFrom` e `data.state.name == "To Do"`), ou (b) foi
   criada com a label, ou recebeu a label (`updatedFrom.labelIds`), fora de status do tipo `backlog`
   ou `triage` (`data.state.type`; `NOT_READY_STATE_TYPES` em `events.py`). Issue em Backlog espera:
-  é planejada quando entra em `To Do`. Mover de volta para `To Do` dispara o planejamento de novo.
+  é planejada quando entra em `To Do`. Mover de volta para `To Do` dispara o `PlanIssueWorkflow` de
+  novo, que **retoma** em vez de replanejar se `factory/<ID>` já tem PR ou plano (ver "Pausa").
 - **Dependências (PER-14):** o `PlanIssueWorkflow` checa os bloqueadores (relações `blocks` do Linear,
   `unfinished_blockers`) **antes** de `resolve_target` e de qualquer `move_issue`. Com bloqueador não
   concluído, faz `upsert_comment` (id `sha256("blocked:" + issue_id)`, `blocked_comment_id`) listando-os,
@@ -162,7 +167,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   "In Progress"` (case-insensitive), em issue com label de gatilho. Evento que adiciona a label
   **e** muda o status dispara só o planejamento.
 - Gatilho da review: `update` com `stateId` em `updatedFrom` e `data.state.name == "In Review"`
-  (case-insensitive), em issue com label de gatilho. Ordem de despacho: **cancelamento** > planejamento > implementação > review > desbloqueio.
+  (case-insensitive), em issue com label de gatilho. Ordem de despacho: **cancelamento** > **pausa** > planejamento > implementação > review > desbloqueio.
   Inicia o `ReviewIssueWorkflow` com id `review-issue-<issue.id>`.
 - **Cancelamento (PER-22):** `update` com `stateId` em `updatedFrom` e `data.state.type ==
   "canceled"` (`should_cancel`), em issue com label de gatilho (inclusive se a label foi adicionada no
@@ -199,6 +204,44 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `Canceled` a issue que ele tinha movido para `In Planning`. **Deploy:** a
   mudança altera comandos dos workflows existentes; só com nenhum `plan-issue-*`,
   `implement-issue-*` ou `review-issue-*` rodando.
+- **Pausa e retomada (PER-36):** `update` com `stateId` em `updatedFrom` e `data.state.name ==
+  "Paused"` (case-insensitive, `STATE_PAUSED`; `should_pause`), em issue com label de gatilho
+  (vence o planejamento no mesmo evento). Inicia o `PauseIssueWorkflow` com id
+  `pause-issue-<issue.id>` (rodando → `duplicate`; Temporal fora → 503): `stop_issue_workflows`
+  (o mesmo do cancelamento) → se parou algo, `post_comment` (`render_pause_comment`: etapas
+  interrompidas, `factory/<ID>` e PR mantidas, pergunta pendente descartada, mover para `To Do`
+  para retomar) e `publish_token_usage`. Não resolve repo nem toca no GitHub; nada fica rodando
+  durante a pausa (sem estado guardado: contador de tentativas, clarificações e pergunta pendente
+  se perdem; vale o último checkpoint empurrado). O status `Paused` precisa existir no time (tipo
+  `started` ou `backlog`, nunca `canceled`/`completed`); a pausa não move a issue, então não é
+  validado. **Retomada:** o `PlanIssueWorkflow`, depois de `unfinished_blockers` e
+  `resolve_target` e antes de `In Planning`, olha o GitHub: PR aberta de `factory/<ID>`
+  (`pull_request_info`) → move `To Do → In Review` (`from_state=To Do`); senão PR mergeada
+  (`merged_pull`) → só comenta que a issue já foi entregue, sem mover; senão plano commitado
+  (`plan_exists`) → move `To Do → In Progress`. Movida, comenta "retomou ... na <etapa>"; fora de
+  `To Do`, só loga. Nesses casos devolve `PlanResult(resumed=<status>)` (ou `delivered=<url>`) e
+  não cria sandbox; o webhook do move inicia a etapa. Para replanejar uma issue já planejada,
+  apague `factory/<ID>`. Webhook de `Paused` perdido não é reconciliado (como o cancelamento).
+- **Sync de `factory/<ID>` com a branch default:** `_sync_branch` (`SessionWorkflow`) roda no
+  `ImplementIssueWorkflow` depois de `plan_exists` e antes da implementação, e no
+  `ReviewIssueWorkflow` em toda rodada, antes de clonar o head (depois de `pull_request_info` e da
+  pergunta de travamento; se mergeou algo, busca a PR de novo, porque head e merge-base mudaram).
+  Roda sempre, não só depois de pausa. Activity `sync_branch` (`POST /merges` com
+  `base=factory/<ID>`, `head=<default>`, mensagem `merge: <default> em factory/<ID>`; 201 →
+  `merged`, 204 → `up_to_date`, 409 → `conflict`; outros 4xx sem retry), com
+  `WAIT_CANCELLATION_COMPLETED` + `raise_if_cancelled()`. Conflito → `_conflict_session` num
+  sandbox próprio: `clone_branch` com `full_history=True` (sem `--depth`), `resolve_conflicts`
+  (fetch da default pela URL autenticada, `git merge --no-commit --no-ff origin/<default>`, Claude
+  em bypass para resolver os marcadores, depois confere `--diff-filter=U` vazio, nenhum
+  `<<<<<<<`/`>>>>>>>` nos arquivos que estavam em conflito e o merge ainda em andamento ou já com a
+  default como ancestral; 35 min, sem retry) e `commit_implementation` (com `MERGE_HEAD` commita
+  mesmo sem diff: commit de merge com dois pais; push sem force, com `ls-remote`). Os testes não
+  rodam aqui (a sessão seguinte roda). Sessão que falha ou deixa conflito, ou conflito de novo
+  depois de uma resolução empurrada, vira pergunta (`_ask`, rótulo "Conflito de merge ..."); a
+  resposta tenta o sync de novo; issue que sai do status na espera para (`OUTCOME_STOPPED`). Os
+  tokens da sessão de conflito contam na etapa do workflow que a chamou. **Deploy:** muda a
+  sequência do plan, implement e review: só sem nenhum `plan-`, `implement-` ou `review-issue-*`
+  rodando.
 - Gatilho da resposta: `Comment` `create` com `parentId` (reply na thread) numa issue; `handle_reply`
   envia o signal `human_answer` aos workflows `implement-issue-<issue.id>` **e** `review-issue-<issue.id>`,
   ignorando `NOT_FOUND` em cada um (o que não tem pergunta pendente ignora o signal); algum aceitou →

@@ -15,11 +15,15 @@ from software_factory.orchestration.workflow import MOVE_ISSUE_RETRY, MOVE_ISSUE
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
+        SYNC_CONFLICT,
+        SYNC_MERGED,
         AnalyzeRequest,
+        BranchRequest,
         Clarification,
         CloneBranchRequest,
         CommentRequest,
         CommitImplementationRequest,
+        ConflictResolution,
         FixAnalysis,
         FixAttempt,
         FixRequest,
@@ -28,8 +32,10 @@ with workflow.unsafe.imports_passed_through():
         MoveIssueRequest,
         PlanIssueInput,
         RepoTarget,
+        ResolveConflictsRequest,
         RunTestsRequest,
         SessionResult,
+        SyncResult,
         TestRunResult,
         format_denials,
     )
@@ -153,6 +159,15 @@ def stuck_question(n: int, last: FixAttempt, output: str) -> str:
     )
 
 
+def conflict_question(issue: PlanIssueInput, base: str, problem: str) -> str:
+    branch = f"factory/{issue.identifier}"
+    return (
+        f"Não consegui atualizar `{branch}` com a branch default (`{base}`): {problem}\n\n"
+        f"**Para destravar:** resolva o conflito em `{branch}` (merge de `{base}`, sem force "
+        "push) e responda nesta thread, ou responda com orientações para eu tentar de novo."
+    )
+
+
 class SessionWorkflow:
     """Base das workflows que rodam sessões do Claude num sandbox por sessão, perguntam ao humano
     no Linear e corrigem testes vermelhos. Não é uma workflow (sem @workflow.defn): as subclasses
@@ -204,11 +219,16 @@ class SessionWorkflow:
             result_type=str,
         )
 
-    async def _clone_branch(self, sandbox_id: str, issue: PlanIssueInput) -> str:
+    async def _clone_branch(
+        self, sandbox_id: str, issue: PlanIssueInput, full_history: bool = False
+    ) -> str:
         return await workflow.execute_activity(
             "clone_branch",
             CloneBranchRequest(
-                sandbox_id=sandbox_id, identifier=issue.identifier, target=self.target
+                sandbox_id=sandbox_id,
+                identifier=issue.identifier,
+                target=self.target,
+                full_history=full_history,
             ),
             start_to_close_timeout=timedelta(minutes=5),
             retry_policy=RetryPolicy(maximum_attempts=3),
@@ -264,6 +284,87 @@ class SessionWorkflow:
         finally:
             raise_if_cancelled()
         return head
+
+    async def _sync_branch(self, issue: PlanIssueInput, state: str) -> bool | None:
+        """Merge da branch default em factory/<ID> (no GitHub). Conflito vira uma sessão de
+        resolução; se ela não resolve, pergunta no Linear e a resposta tenta de novo.
+        Devolve True se a branch mudou, False se já estava atualizada e None se a issue saiu de
+        `state` durante a pergunta (parou)."""
+        changed = False
+        # Uma resolução empurrada e o GitHub ainda vê conflito (a default andou de novo, ou o
+        # merge não chegou ao remoto): pergunta, em vez de abrir sandboxes sem fim.
+        resolved_before = False
+        while True:
+            # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+            try:
+                sync: SyncResult = await workflow.execute_activity(
+                    "sync_branch",
+                    BranchRequest(issue.identifier, self.target),
+                    start_to_close_timeout=timedelta(seconds=30),
+                    retry_policy=RetryPolicy(maximum_attempts=5),
+                    result_type=SyncResult,
+                    # Cancelado no meio do merge: espera o merge terminar antes de fechar.
+                    cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
+            finally:
+                raise_if_cancelled()
+            if sync.status == SYNC_MERGED:
+                changed = True
+            if sync.status != SYNC_CONFLICT:
+                return changed
+            if resolved_before:
+                problem = "o conflito continuou depois de uma resolução já empurrada."
+            else:
+                problem = await self._conflict_session(issue, sync.base_branch)
+            if not problem:
+                changed = resolved_before = True
+                continue
+            resolved_before = False
+            question = conflict_question(issue, sync.base_branch, problem)
+            label = f"Conflito de merge de {sync.base_branch} em factory/{issue.identifier}"
+            if not await self._ask(issue, question, state, label=label):
+                return None
+
+    async def _conflict_session(self, issue: PlanIssueInput, base: str) -> str:
+        """Resolve o conflito do merge de `base` em factory/<ID> num sandbox próprio e empurra o
+        commit do merge. Devolve "" se resolveu, ou o motivo de não ter resolvido. Falhas de
+        sandbox, clone e commit ainda falham o workflow."""
+        sandbox_id = await self._create_sandbox(issue)
+        try:
+            base_sha = await self._clone_branch(sandbox_id, issue, full_history=True)
+            try:
+                resolution: ConflictResolution = await workflow.execute_activity(
+                    "resolve_conflicts",
+                    ResolveConflictsRequest(
+                        sandbox_id=sandbox_id,
+                        issue=issue,
+                        target=self.target,
+                        base_branch=base,
+                        clarifications=tuple(self._clarifications),
+                    ),
+                    start_to_close_timeout=timedelta(minutes=35),
+                    heartbeat_timeout=timedelta(minutes=2),
+                    retry_policy=RetryPolicy(maximum_attempts=1),
+                    result_type=ConflictResolution,
+                )
+            except ActivityError as error:
+                return f"a sessão de resolução de conflito falhou ({failure_message(error)})."
+            if resolution.unresolved:
+                files = ", ".join(f"`{path}`" for path in resolution.unresolved)
+                problem = f"a sessão de resolução deixou conflitos sem resolver em {files}."
+                if resolution.session is not None and resolution.session.summary:
+                    problem += f"\n\n**Resumo da sessão:**\n{resolution.session.summary}"
+                return problem
+            await self._commit(
+                sandbox_id,
+                issue,
+                base_sha,
+                f"merge: {base} em factory/{issue.identifier}",
+                require_changes=False,
+            )
+            return ""
+        finally:
+            await self._kill_sandbox(sandbox_id)
 
     async def _implement_session(
         self, issue: PlanIssueInput, attempt: int, fix: FixAnalysis | None = None

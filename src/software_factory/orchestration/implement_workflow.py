@@ -45,7 +45,8 @@ class ImplementIssueWorkflow(SessionWorkflow):
     Cada sessão (implementação, análise, correção) usa um sandbox próprio e empurra um
     checkpoint para factory/<issue>. Com testes vermelhos, entra no loop analisar → planejar →
     corrigir até ficarem verdes; decisões grandes (ou MAX_FIX_ATTEMPTS correções seguidas sem
-    verde) viram pergunta no Linear, respondida na thread do comentário. Verde: abre a PR e move
+    verde) viram pergunta no Linear, respondida na thread do comentário. Antes de implementar,
+    factory/<issue> recebe um merge da branch default (conflito: sessão de resolução). Verde: abre a PR e move
     a issue para In Review. Sem plano, volta para In Planning. Issue fora de In Progress: para
     (OUTCOME_STOPPED), sem PR.
 
@@ -90,6 +91,10 @@ class ImplementIssueWorkflow(SessionWorkflow):
             )
             return ImplementResult(issue.identifier, OUTCOME_NO_PLAN)
 
+        # factory/<ID> recebe a branch default antes de implementar (conflito: sessão própria).
+        if await self._sync_branch(issue, STATE_IN_PROGRESS) is None:
+            await publish_token_usage(issue.issue_id)
+            return ImplementResult(issue.identifier, OUTCOME_STOPPED)
 
         outcome = await self._implement_session(issue, attempt=0)
         green = await self._fix_until_green(issue, outcome, STATE_IN_PROGRESS)

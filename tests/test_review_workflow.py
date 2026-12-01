@@ -9,6 +9,9 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from software_factory.orchestration.models import (
+    ConflictResolution,
+    ResolveConflictsRequest,
+    SyncResult,
     AnalyzeRequest,
     BranchRequest,
     CloneBranchRequest,
@@ -117,6 +120,11 @@ class FakeReviewActivities:
         self.stop_after_checks = stop_after_checks
         self.pull_missing = pull_missing
         self.fail_review_times = fail_review_times
+        # Resultado de cada sync_branch, em ordem; esgotados, up_to_date.
+        self.syncs: list[SyncResult] = []
+        # Resultado (ou exceção) de cada resolve_conflicts; esgotados, resolvido.
+        self.resolutions: list = []
+        self.conflict_requests: list[ResolveConflictsRequest] = []
         self.client: Client | None = None
         self.calls: list[str] = []
         self.moves: list[MoveIssueRequest] = []
@@ -247,6 +255,24 @@ class FakeReviewActivities:
             return request.base_sha
         return f"{request.base_sha}-new"
 
+    @activity.defn(name="sync_branch")
+    async def sync_branch(self, request: BranchRequest) -> SyncResult:
+        self.calls.append("sync_branch")
+        if self.syncs:
+            return self.syncs.pop(0)
+        return SyncResult("up_to_date", "main")
+
+    @activity.defn(name="resolve_conflicts")
+    async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
+        self.calls.append("resolve_conflicts")
+        self.conflict_requests.append(request)
+        if not self.resolutions:
+            return ConflictResolution(("a.py",), (), SessionResult("Resolvido."))
+        resolution = self.resolutions.pop(0)
+        if isinstance(resolution, Exception):
+            raise resolution
+        return resolution
+
     @activity.defn(name="kill_sandbox")
     async def kill_sandbox(self, sandbox_id: str) -> None:
         self.calls.append("kill_sandbox")
@@ -281,6 +307,8 @@ def activities(fake: FakeReviewActivities) -> list:
         fake.run_tests,
         fake.commit_implementation,
         fake.kill_sandbox,
+        fake.sync_branch,
+        fake.resolve_conflicts,
         fake.token_usage_report,
         fake.upsert_comment,
     ]
@@ -318,6 +346,7 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 "resolve_repo",
                 "move_issue:In Review",
                 "pull_request_info",
+                "sync_branch",
                 "create_sandbox",
                 "clone_branch",
                 "run_tests",
@@ -597,6 +626,25 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         # A resposta zera o contador: mais uma rodada de fix sem nova pergunta.
         self.assertEqual(len(fake.fix_requests), MAX_REVIEW_ROUNDS + 1)
         self.assertEqual(fake.review_requests[MAX_REVIEW_ROUNDS].clarifications[0].answer, "siga")
+
+    async def test_sync_merge_refreshes_pull_before_review(self) -> None:
+        fake = FakeReviewActivities()
+        fake.syncs = [SyncResult("merged", "main", "merge-sha")]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(
+            fake.calls[3:7],
+            ["pull_request_info", "sync_branch", "pull_request_info", "create_sandbox"],
+        )
+
+    async def test_stopped_while_asking_about_conflict_does_not_review(self) -> None:
+        fake = FakeReviewActivities(stop_after_checks=1)
+        fake.syncs = [SyncResult("conflict", "main")]
+        fake.resolutions = [ConflictResolution(("a.py",), ("a.py",), None)]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertNotIn("review_pull", fake.calls)
+        self.assertNotIn("merge_pull_request", fake.calls)
 
     async def test_moved_out_of_in_review_stops(self) -> None:
         fake = FakeReviewActivities(

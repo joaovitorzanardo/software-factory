@@ -11,9 +11,11 @@ with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
         STATE_IN_PLANNING,
         STATE_IN_PROGRESS,
+        STATE_IN_REVIEW,
         STATE_TODO,
         AttachLinkRequest,
         Blocker,
+        BranchRequest,
         CloneRepoRequest,
         CommentRequest,
         CommitPlanRequest,
@@ -21,6 +23,8 @@ with workflow.unsafe.imports_passed_through():
         PlanIssueInput,
         PlanRequest,
         PlanResult,
+        PullInfo,
+        RepoTarget,
     )
     from software_factory.orchestration.dependencies import (
         blocked_comment_id,
@@ -32,6 +36,29 @@ with workflow.unsafe.imports_passed_through():
 
 MOVE_ISSUE_TIMEOUT = timedelta(seconds=30)
 MOVE_ISSUE_RETRY = RetryPolicy(maximum_attempts=5)
+GITHUB_CHECK_TIMEOUT = timedelta(seconds=30)
+GITHUB_CHECK_RETRY = RetryPolicy(maximum_attempts=5)
+
+# Etapa para a qual a retomada leva a issue, nos comentários.
+RESUMED_STAGE = {STATE_IN_PROGRESS: "implementação", STATE_IN_REVIEW: "review"}
+
+
+def resume_comment(identifier: str, to_state: str) -> str:
+    return (
+        f"**software-factory retomou {identifier} na {RESUMED_STAGE[to_state]}.**\n\n"
+        f"`factory/{identifier}` já tem o plano"
+        + (" e a PR aberta" if to_state == STATE_IN_REVIEW else "")
+        + f": não replanejo, a issue vai para {to_state}. Antes de seguir, a branch recebe um "
+        "merge da branch default."
+    )
+
+
+def delivered_comment(identifier: str, pull_url: str) -> str:
+    return (
+        f"**software-factory: {identifier} já foi entregue.** A PR {pull_url} de "
+        f"`factory/{identifier}` já foi mergeada, então não replanejo nem movo a issue. "
+        "Mova-a para Done, ou crie uma nova issue para mudar mais alguma coisa."
+    )
 
 
 @workflow.defn
@@ -40,6 +67,10 @@ class PlanIssueWorkflow:
     por issue, editado no lugar) e encerra sem mover nem criar sandbox; a reconciliação retoma
     quando o último bloqueador fecha. Sem bloqueio: move a issue para In Planning; um sandbox por issue: cria, clona, gera o plano, commita em
     factory/<issue> e sempre destrói; por fim move a issue para In Progress.
+
+    Retomada (PER-36): issue já planejada (PR aberta ou plano em factory/<issue>) não replaneja:
+    vai de To Do para In Review ou In Progress, e o webhook inicia a etapa. PR já mergeada: só
+    comenta.
 
     Em falha a issue fica no status em que estava (sem compensação)."""
 
@@ -74,6 +105,9 @@ class PlanIssueWorkflow:
             )
         # Antes de mover: issue sem repo resolvido não sai de To Do.
         target = await resolve_target(issue)
+        resumed = await self._resume(issue, target)
+        if resumed is not None:
+            return resumed
         # Só sai de To Do: issue que recebeu a label em outro status é planejada sem mover.
         # In Progress é validado já aqui para não descobrir no fim, com o plano já commitado.
         moved: bool = await workflow.execute_activity(
@@ -172,4 +206,64 @@ class PlanIssueWorkflow:
             )
         return PlanResult(
             identifier=issue.identifier, plan=plan, sandbox_id=sandbox_id, branch=branch
+        )
+
+    async def _resume(self, issue: PlanIssueInput, target: RepoTarget) -> PlanResult | None:
+        """O que já existe no GitHub decide a etapa: PR aberta → In Review; PR mergeada → só
+        comenta; plano commitado → In Progress. None: nada existe, planeja."""
+        branch = BranchRequest(issue.identifier, target)
+        pull: PullInfo | None = await workflow.execute_activity(
+            "pull_request_info",
+            branch,
+            start_to_close_timeout=GITHUB_CHECK_TIMEOUT,
+            retry_policy=GITHUB_CHECK_RETRY,
+            result_type=PullInfo,
+        )
+        if pull is not None:
+            return await self._resume_to(issue, STATE_IN_REVIEW)
+        merged: str = await workflow.execute_activity(
+            "merged_pull",
+            branch,
+            start_to_close_timeout=GITHUB_CHECK_TIMEOUT,
+            retry_policy=GITHUB_CHECK_RETRY,
+            result_type=str,
+        )
+        if merged:
+            await self._comment(issue, delivered_comment(issue.identifier, merged))
+            workflow.logger.info("%s já entregue (%s); não planeja", issue.identifier, merged)
+            return PlanResult(identifier=issue.identifier, delivered=merged)
+        has_plan: bool = await workflow.execute_activity(
+            "plan_exists",
+            branch,
+            start_to_close_timeout=GITHUB_CHECK_TIMEOUT,
+            retry_policy=GITHUB_CHECK_RETRY,
+            result_type=bool,
+        )
+        if has_plan:
+            return await self._resume_to(issue, STATE_IN_PROGRESS)
+        return None
+
+    async def _resume_to(self, issue: PlanIssueInput, to_state: str) -> PlanResult:
+        # Só sai de To Do: a issue que recebeu a label em outro status fica onde está.
+        if await workflow.execute_activity(
+            "move_issue",
+            MoveIssueRequest(issue.issue_id, to_state=to_state, from_state=STATE_TODO),
+            start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
+            retry_policy=MOVE_ISSUE_RETRY,
+            result_type=bool,
+        ):
+            await self._comment(issue, resume_comment(issue.identifier, to_state))
+        else:
+            workflow.logger.info(
+                "%s já planejada e fora de %s; não move", issue.identifier, STATE_TODO
+            )
+        return PlanResult(identifier=issue.identifier, resumed=to_state)
+
+    async def _comment(self, issue: PlanIssueInput, body: str) -> None:
+        await workflow.execute_activity(
+            "post_comment",
+            CommentRequest(issue.issue_id, str(workflow.uuid4()), body),
+            start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
+            retry_policy=MOVE_ISSUE_RETRY,
+            result_type=str,
         )

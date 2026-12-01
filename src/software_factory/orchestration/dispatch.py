@@ -7,9 +7,13 @@ from typing import Any
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
-from software_factory.orchestration.cancellation import CANCEL_WORKFLOW_PREFIX
+from software_factory.orchestration.cancellation import (
+    CANCEL_WORKFLOW_PREFIX,
+    PAUSE_WORKFLOW_PREFIX,
+)
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import PlanIssueInput, UnblockInput
+from software_factory.orchestration.pause_workflow import PauseIssueWorkflow
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 
@@ -52,11 +56,31 @@ async def start_cancel_workflow(
     client: Any, task_queue: str, issue: PlanIssueInput, context: str = ""
 ) -> bool:
     """Inicia o cancelamento da issue; False se já há um rodando para ela."""
-    workflow_id = f"{CANCEL_WORKFLOW_PREFIX}-{issue.issue_id}"
+    return await _start_control_workflow(
+        client, task_queue, CancelIssueWorkflow.run, CANCEL_WORKFLOW_PREFIX, issue, context
+    )
+
+
+async def start_pause_workflow(
+    client: Any, task_queue: str, issue: PlanIssueInput, context: str = ""
+) -> bool:
+    """Inicia a pausa da issue; False se já há uma rodando para ela."""
+    return await _start_control_workflow(
+        client, task_queue, PauseIssueWorkflow.run, PAUSE_WORKFLOW_PREFIX, issue, context
+    )
+
+
+async def _start_control_workflow(
+    client: Any,
+    task_queue: str,
+    workflow_run: Callable,
+    prefix: str,
+    issue: PlanIssueInput,
+    context: str,
+) -> bool:
+    workflow_id = f"{prefix}-{issue.issue_id}"
     try:
-        await client.start_workflow(
-            CancelIssueWorkflow.run, issue, id=workflow_id, task_queue=task_queue
-        )
+        await client.start_workflow(workflow_run, issue, id=workflow_id, task_queue=task_queue)
     except WorkflowAlreadyStartedError:
         logger.info("workflow %s já em execução; %s", workflow_id, context)
         return False

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import shlex
 import uuid
 from datetime import UTC, datetime
 from collections.abc import Callable
@@ -24,6 +25,7 @@ from software_factory.orchestration.models import (
     Clarification,
     CommitImplementationRequest,
     CommitPlanRequest,
+    ConflictResolution,
     Denial,
     FixAnalysis,
     FixAttempt,
@@ -31,6 +33,7 @@ from software_factory.orchestration.models import (
     ImplementRequest,
     PlanIssueInput,
     PlanRequest,
+    ResolveConflictsRequest,
     RunTestsRequest,
     SessionResult,
     TestRunResult,
@@ -42,6 +45,7 @@ PROMPT_PATH = "/home/user/prompt.md"
 IMPLEMENT_PROMPT_PATH = "/home/user/implement-prompt.md"
 ANALYZE_PROMPT_PATH = "/home/user/analyze-prompt.md"
 FIX_PROMPT_PATH = "/home/user/fix-prompt.md"
+CONFLICT_PROMPT_PATH = "/home/user/conflict-prompt.md"
 # Arquivos da análise da falha, fora do repo (nunca commitados).
 FIX_DIR = "/home/user/fix"
 ANALYSIS_PATH = f"{FIX_DIR}/analysis.md"
@@ -260,6 +264,42 @@ def build_fix_prompt(request: FixRequest, test_command: str) -> str:
 - {PROTECTED_AGENT_CONFIG}
 - Respeite as decisões da pessoa listadas abaixo, se houver.
 - Não faça perguntas; termine com um resumo do que foi corrigido.
+
+{_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
+
+
+def resolve_conflicts_command() -> str:
+    return (
+        f"cat {CONFLICT_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
+        f" {BYPASS_PERMISSIONS}"
+    )
+
+
+def build_resolve_conflicts_prompt(
+    request: ResolveConflictsRequest, conflicted: tuple[str, ...]
+) -> str:
+    branch = plan_branch(request.issue.identifier)
+    base = request.base_branch
+    files = "\n".join(f"- `{path}`" for path in conflicted)
+    return f"""A branch `{branch}` (implementação da issue abaixo) está no meio de um merge de `origin/{base}`
+(a branch default do repo), e o merge tem conflitos. Resolva os conflitos.
+
+Arquivos em conflito:
+
+{files}
+
+- Resolva **todos** os marcadores de conflito (`<<<<<<<`, `=======`, `>>>>>>>`) preservando a
+  intenção dos dois lados: o que a branch default mudou e o que a implementação da issue faz
+  (o plano está em `{plan_path(request.issue.identifier)}`).
+- Depois de resolver cada arquivo, marque-o com `git add <arquivo>`.
+- Pode rodar os testes do repo (`{request.target.test_command}`) para conferir a resolução.
+- **Não** faça `git commit`, `git merge --abort`, `git reset` nem `git push`, e não mexa em
+  remotes: o commit do merge e o push são feitos depois, fora daqui.
+- Não mude nada além do necessário para resolver os conflitos.
+- {_NO_TEST_TAMPERING}
+- {PROTECTED_AGENT_CONFIG} Fora dos arquivos em conflito, não edite nada sob `.claude/`.
+- Respeite as decisões da pessoa listadas abaixo, se houver.
+- Não faça perguntas; termine com um resumo de como resolveu cada conflito.
 
 {_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
 
@@ -540,9 +580,11 @@ class SandboxActivities:
         sandbox = await self._connect(request.sandbox_id)
         if not await sandbox.files.exists(f"{REPO_DIR}/.git"):
             # Histórico recente para a análise ver o que mudou (sem token no origin, não dá
-            # para aprofundar depois).
+            # para aprofundar depois). A resolução de conflito pede o histórico inteiro: o raso
+            # pode não alcançar o merge-base.
+            depth = "" if request.full_history else f"--depth {CLONE_BRANCH_DEPTH} "
             await sandbox.commands.run(
-                f"git clone --depth {CLONE_BRANCH_DEPTH} --branch {branch}"
+                f"git clone {depth}--branch {branch}"
                 f" {self._authed_url(repo)} {REPO_DIR}",
                 envs=await self._token_env(repo),
                 timeout=5 * 60,
@@ -617,6 +659,61 @@ class SandboxActivities:
         return parse_session_result(result.stdout)
 
     @activity.defn
+    async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
+        """Começa o merge de `origin/<default>` em factory/<ID> (já clonada, com o histórico
+        inteiro), deixa o Claude resolver os conflitos e confere que não sobrou nenhum. Não
+        commita: o commit do merge e o push são do `commit_implementation`."""
+        sandbox = await self._connect(request.sandbox_id)
+        repo = request.target.repo
+        base = request.base_branch
+
+        async def git(cmd: str, **kwargs: Any) -> str:
+            result = await sandbox.commands.run(
+                cmd, cwd=REPO_DIR, timeout=GIT_COMMAND_TIMEOUT_S, **kwargs
+            )
+            return result.stdout.strip()
+
+        async def lines(cmd: str) -> tuple[str, ...]:
+            return tuple(line for line in (await git(cmd)).splitlines() if line)
+
+        await git(
+            f"git fetch {self._authed_url(repo)} +refs/heads/{base}:refs/remotes/origin/{base}",
+            envs=await self._token_env(repo),
+        )
+        try:
+            await git(f"{GIT_NO_HOOKS} merge --no-commit --no-ff origin/{base}")
+        except CommandExitException:
+            pass  # conflito: os arquivos ficam com os marcadores
+        unmerged = "git -c core.quotepath=off diff --name-only --diff-filter=U"
+        conflicted = await lines(unmerged)
+        if not conflicted:
+            return ConflictResolution()
+        await sandbox.files.write(
+            CONFLICT_PROMPT_PATH, build_resolve_conflicts_prompt(request, conflicted)
+        )
+        result = await self._run_claude(
+            sandbox, resolve_conflicts_command(), IMPLEMENT_COMMAND_TIMEOUT_S
+        )
+        session = parse_session_result(result.stdout)
+        quoted = " ".join(shlex.quote(path) for path in conflicted)
+        unresolved = set(await lines(unmerged))
+        unresolved.update(
+            await lines(
+                "git -c core.quotepath=off grep -l -E '^(<<<<<<<|>>>>>>>)( |$)'"
+                f" -- {quoted} || true"
+            )
+        )
+        # O merge tem de seguir em andamento (ou já concluído pelo Claude): um `merge --abort`
+        # deixaria a branch sem a default.
+        merging = await git(
+            "git rev-parse -q --verify MERGE_HEAD >/dev/null && echo yes"
+            f" || (git merge-base --is-ancestor origin/{base} HEAD && echo yes || echo no)"
+        )
+        if merging != "yes":
+            unresolved.add(f"(merge de origin/{base} desfeito)")
+        return ConflictResolution(conflicted, tuple(sorted(unresolved)), session)
+
+    @activity.defn
     async def run_tests(self, request: RunTestsRequest) -> TestRunResult:
         """Roda o comando de testes do repo; o orquestrador não confia no relato do Claude."""
         sandbox = await self._connect(request.sandbox_id)
@@ -658,7 +755,12 @@ class SandboxActivities:
 
         message = request.message or f"feat: implementa {request.identifier}"
         await git("git add -A")
-        await git(f'git diff --cached --quiet || {GIT_NO_HOOKS} commit -m "{message}"')
+        # Merge em andamento (resolução de conflito) vira commit de merge (dois pais) mesmo sem
+        # diferença contra o HEAD.
+        await git(
+            f"if git rev-parse -q --verify MERGE_HEAD >/dev/null || ! git diff --cached --quiet;"
+            f' then {GIT_NO_HOOKS} commit -m "{message}"; fi'
+        )
         local_sha = await git("git rev-parse HEAD")
         if local_sha == request.base_sha:
             if request.require_changes:

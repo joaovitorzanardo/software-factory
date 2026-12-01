@@ -6,6 +6,8 @@ STATE_IN_PLANNING = "In Planning"
 STATE_IN_PROGRESS = "In Progress"
 STATE_IN_REVIEW = "In Review"
 STATE_DONE = "Done"
+# Pausa (PER-36): mover para este status interrompe a etapa rodando; To Do retoma.
+STATE_PAUSED = "Paused"
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,11 @@ class PlanResult:
     branch: str = ""
     # Identifiers dos bloqueadores abertos; vazio no caminho normal.
     blocked: tuple[str, ...] = ()
+    # Retomada (PER-36): etapa da issue já planejada (In Progress ou In Review), sem replanejar;
+    # a issue só é movida para ela se estava em To Do. Vazio no caminho normal.
+    resumed: str = ""
+    # URL da PR de factory/<ID> já mergeada: a issue já foi entregue, não move nem planeja.
+    delivered: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,8 @@ class CloneBranchRequest:
     sandbox_id: str
     identifier: str
     target: RepoTarget
+    # Clone completo (resolução de conflito): o raso pode não alcançar o merge-base.
+    full_history: bool = False
 
 
 @dataclass(frozen=True)
@@ -272,6 +281,47 @@ class CancelResult:
     rollback: RollbackResult | None = None
     # Motivo de não ter limpado o repo (repo não resolvido).
     problem: str = ""
+
+
+@dataclass(frozen=True)
+class PauseResult:
+    identifier: str
+    # Workflow ids interrompidos.
+    stopped: tuple[str, ...] = ()
+
+
+# Resultado do merge da branch default em factory/<ID> (`sync_branch`).
+SYNC_MERGED = "merged"
+SYNC_UP_TO_DATE = "up_to_date"
+SYNC_CONFLICT = "conflict"
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    status: str  # SYNC_*
+    # Branch default do repo, mergeada em factory/<ID>.
+    base_branch: str = ""
+    # Commit de merge criado (só em SYNC_MERGED).
+    head_sha: str = ""
+
+
+@dataclass(frozen=True)
+class ResolveConflictsRequest:
+    sandbox_id: str
+    issue: PlanIssueInput
+    target: RepoTarget
+    base_branch: str
+    clarifications: tuple[Clarification, ...] = ()
+
+
+@dataclass(frozen=True)
+class ConflictResolution:
+    # Arquivos em conflito depois do `git merge --no-commit` (vazio: merge limpo, sem Claude).
+    conflicted: tuple[str, ...] = ()
+    # O que sobrou sem resolver (vazio = pronto para o commit do merge).
+    unresolved: tuple[str, ...] = ()
+    # None quando não houve sessão do Claude.
+    session: SessionResult | None = None
 
 
 @dataclass(frozen=True)
