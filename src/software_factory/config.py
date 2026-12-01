@@ -16,6 +16,23 @@ def _required(name: str) -> str:
     return value
 
 
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    """Booleano do ambiente; valor fora de true/false/1/0/yes/no/on/off falha na inicialização."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise RuntimeError(f"{name} inválida: {raw!r} (use true ou false)")
+
+
 def _read_private_key(path: str) -> str:
     try:
         return Path(path).read_text()
@@ -63,6 +80,9 @@ class FactorySettings:
     alert_email: EmailSettings | None = None
     # SQLite com o uso de tokens por sessão do Claude.
     token_usage_db: str = "token_usage.db"
+    # Review aprovada com arquivo sensível pergunta no Linear antes do merge. Vem só do ambiente
+    # do worker (nunca do repo alvo), para uma PR não conseguir desligar.
+    confirm_sensitive_files: bool = True
 
     def __post_init__(self) -> None:
         if bool(self.anthropic_api_key) == bool(self.claude_code_oauth_token):
@@ -90,4 +110,5 @@ class FactorySettings:
             e2b_template=os.environ.get("E2B_TEMPLATE", "claude"),
             alert_email=EmailSettings.from_env(),
             token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
+            confirm_sensitive_files=_bool_env("FACTORY_CONFIRM_SENSITIVE_FILES", True),
         )

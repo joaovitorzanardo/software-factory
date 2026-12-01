@@ -60,7 +60,7 @@ async def run_worker(settings: FactorySettings) -> None:
     linear = LinearActivities(linear_client)
     reconcile = ReconcileActivities(linear_client, client, settings.task_queue)
     github = GitHubActivities(clients)
-    repo = RepoActivities(linear_client, clients)
+    repo = RepoActivities(linear_client, clients, settings.confirm_sensitive_files)
     worker = Worker(
         client,
         task_queue=settings.task_queue,

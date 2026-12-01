@@ -252,10 +252,15 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (+ `run_tests`, commit e push) e nova rodada. Sem `fix`: merge squash da PR **sem humano** com
   `sha` = commit revisado; se o head mudou desde a review (`head_changed`), revisa de novo sem
   perguntar, e isso conta rodada. **Arquivos sensíveis:** `review_pull` calcula, antes de qualquer
-  Claude, `git diff --name-only <base_sha> HEAD` filtrado por `SENSITIVE_PATTERNS`
+  Claude, `git diff --name-only --no-renames <base_sha> HEAD` (renomeação lista os dois lados) filtrado por `SENSITIVE_PATTERNS`
   (`review_prompts.py`: `CLAUDE.md` (em qualquer diretório), qualquer coisa sob `.claude/`, `.github/workflows/`, `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `conftest.py`, `.pre-commit-config.yaml`, `Makefile` e `.factory.toml`) em `ReviewReport.sensitive_files`; se não estiver vazio, a review
   aprovada pergunta no Linear antes do merge e a resposta confirma o merge daquele sha (não pergunta
-  de novo pelo mesmo sha). Título, detalhe, motivo e resumo vindos do LLM vão cercados (`_fence`) nos
+  de novo pelo mesmo sha). A pergunta só acontece com `RepoTarget.confirm_sensitive_files` verdadeiro:
+  vem de `FACTORY_CONFIRM_SENSITIVE_FILES` do worker (`FactorySettings.confirm_sensitive_files`,
+  default `true`, valor inválido falha na inicialização), gravado por `resolve_repo` no `RepoTarget`
+  (fica no histórico de cada execução; nunca lido do `.factory.toml` nem de arquivo do repo alvo).
+  Com `false`, a review aprovada e verde faz o merge direto; o resumo da rodada sempre lista os
+  arquivos sensíveis (com a nota "merge sem confirmação" quando desligado). Título, detalhe, motivo e resumo vindos do LLM vão cercados (`_fence`) nos
   prompts. Follow-ups: chave `lens + file + title` (sem a linha), título limitado a 200 caracteres. PR que não pode ser mergeada
   (conflito, branch protection) vira pergunta no Linear com o motivo, e a resposta reinicia a review.
   Depois de `MAX_REVIEW_ROUNDS = 3` rodadas seguidas sem merge (correção, sessão de review que
@@ -313,7 +318,7 @@ uv venv .venv && source .venv/bin/activate && uv pip install -e ".[dev]"
 temporal server start-dev --db-filename temporal.db
 
 # worker do Temporal (lê .env; precisa de E2B_API_KEY, ANTHROPIC_API_KEY ou CLAUDE_CODE_OAUTH_TOKEN, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_PATH, LINEAR_API_KEY;
-# opcional: SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, ALERT_EMAIL_TO para o aviso de uso).
+# opcional: SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, ALERT_EMAIL_TO para o aviso de uso; FACTORY_CONFIRM_SENSITIVE_FILES=false para o merge sem confirmação de arquivo sensível).
 # Deploy de mudança de assinatura de activity ou da sequência dos workflows (ex.: o repo por issue):
 # sem nenhum plan-issue-*, implement-issue-* ou review-issue-* rodando (espere ou termine-os).
 software-factory-worker

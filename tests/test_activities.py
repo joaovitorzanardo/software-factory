@@ -236,12 +236,44 @@ class FakeNotifier:
         return True
 
 
+BASE_ENV = {
+    "E2B_API_KEY": "e2b-key",
+    "ANTHROPIC_API_KEY": "anthropic-key",
+    "GITHUB_APP_ID": "123",
+    "LINEAR_API_KEY": "lin-key",
+}
+
+
 class TestFactorySettings(unittest.TestCase):
+    def setUp(self) -> None:
+        BASE_ENV["GITHUB_APP_PRIVATE_KEY_PATH"] = KEY_PATH
+
     def test_requires_exactly_one_claude_auth(self) -> None:
         with self.assertRaises(RuntimeError):
             replace(SETTINGS, anthropic_api_key=None)
         with self.assertRaises(RuntimeError):
             replace(SETTINGS, claude_code_oauth_token="oat-token")
+
+    def test_confirm_sensitive_files_defaults_to_true(self) -> None:
+        self.assertTrue(SETTINGS.confirm_sensitive_files)
+        with mock.patch.dict(os.environ, BASE_ENV, clear=True):
+            self.assertTrue(FactorySettings.from_env().confirm_sensitive_files)
+
+    def test_confirm_sensitive_files_from_env(self) -> None:
+        cases = {"false": False, "FALSE": False, "0": False, "no": False, " off ": False,
+                 "true": True, "1": True, "Yes": True, "on": True}
+        for value, expected in cases.items():
+            env = {**BASE_ENV, "FACTORY_CONFIRM_SENSITIVE_FILES": value}
+            with self.subTest(value=value), mock.patch.dict(os.environ, env, clear=True):
+                self.assertIs(FactorySettings.from_env().confirm_sensitive_files, expected)
+
+    def test_confirm_sensitive_files_invalid_fails_at_startup(self) -> None:
+        for value in ("talvez", ""):
+            env = {**BASE_ENV, "FACTORY_CONFIRM_SENSITIVE_FILES": value}
+            with self.subTest(value=value), mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(RuntimeError) as ctx:
+                    FactorySettings.from_env()
+                self.assertIn("FACTORY_CONFIRM_SENSITIVE_FILES", str(ctx.exception))
 
     def test_from_env_requires_linear_api_key(self) -> None:
         env = {

@@ -24,9 +24,13 @@ query($id: String!) {
 
 
 class RepoActivities:
-    def __init__(self, linear: LinearClient, clients: GitHubClients) -> None:
+    def __init__(
+        self, linear: LinearClient, clients: GitHubClients, confirm_sensitive_files: bool = True
+    ) -> None:
         self.linear = linear
         self.clients = clients
+        # Do ambiente do worker; o `.factory.toml` do repo alvo não muda isso.
+        self.confirm_sensitive_files = confirm_sensitive_files
 
     @activity.defn
     async def resolve_repo(self, issue: PlanIssueInput) -> RepoResolution:
@@ -59,7 +63,13 @@ class RepoActivities:
             test_command = parse_factory_config(text)
         except FactoryConfigError as error:
             return RepoResolution(problem=str(error))
-        return RepoResolution(target=RepoTarget(repo=repo, test_command=test_command))
+        return RepoResolution(
+            target=RepoTarget(
+                repo=repo,
+                test_command=test_command,
+                confirm_sensitive_files=self.confirm_sensitive_files,
+            )
+        )
 
     @staticmethod
     def _pick_repo(found: dict) -> "str | RepoResolution":

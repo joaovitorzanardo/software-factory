@@ -12,6 +12,9 @@ STATE_DONE = "Done"
 class RepoTarget:
     repo: str  # owner/repo
     test_command: str
+    # FACTORY_CONFIRM_SENSITIVE_FILES do worker, gravado no histórico de cada execução (nunca lido
+    # do repo alvo). False: review aprovada com arquivo sensível faz o merge sem perguntar.
+    confirm_sensitive_files: bool = True
 
 
 @dataclass(frozen=True)

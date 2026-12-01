@@ -17,7 +17,7 @@ esse plano numa branch do repositório; quando a issue entra em `In Progress`, i
 roda os testes e, se ficarem vermelhos, entra num loop de análise e correção até ficarem verdes;
 só então abre o PR e move a issue para `In Review`. Em `In Review`, revisa a PR, corrige o que a
 review apontar e, aprovada, faz o merge **sem humano** (salvo arquivos sensíveis, que pedem
-confirmação) e move a issue para `Done`. Dúvidas grandes viram comentário na issue, e a resposta é
+confirmação enquanto `FACTORY_CONFIRM_SENSITIVE_FILES` não for `false`) e move a issue para `Done`. Dúvidas grandes viram comentário na issue, e a resposta é
 um reply nesse comentário. Achados da review que não bloqueiam o merge podem virar issues de
 follow-up no Linear.
 
@@ -139,7 +139,7 @@ flowchart TD
         R4q --> R1
         R4 -- "fix" --> R5["Sandbox: corrige,<br/>roda os testes e faz push"]
         R5 --> R1
-        R4 -- "só issue, note<br/>ou reject" --> R6{"Arquivos sensíveis<br/>no diff?"}
+        R4 -- "só issue, note<br/>ou reject" --> R6{"Arquivos sensíveis no diff<br/>e confirmação ligada?"}
         R6 -- "sim" --> R7["Pergunta no Linear<br/>e espera a confirmação"]
         R7 --> R8
         R6 -- "não" --> R8["Merge squash<br/>no sha revisado"]
@@ -248,6 +248,7 @@ temporal operator namespace update --namespace default --retention 30d
 | `ALERT_EMAIL_FROM` | worker | remetente do aviso (default `SMTP_USERNAME`) |
 | `ALERT_EMAIL_TO` | worker | destinatário do aviso; obrigatória com `SMTP_HOST` |
 | `ALERT_TIMEZONE` | worker | fuso do horário do reset no email (default `America/Sao_Paulo`) |
+| `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
 | `TOKEN_USAGE_DB` | worker | opcional: arquivo SQLite do uso de tokens (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
 ### GitHub App
@@ -299,7 +300,8 @@ workflow comenta o motivo na issue e falha. Corrija o link ou o `.factory.toml` 
 de novo: no planejamento, mova a issue para fora de `To Do` e de volta (ou remova e adicione de novo a
 label `Feature`/`Bug`); na implementação e na
 review, tire a issue do status (`In Progress` / `In Review`) e volte para ele. O `.factory.toml` é
-um arquivo sensível na review: PR que o muda só é mergeada com confirmação de uma pessoa.
+um arquivo sensível na review: PR que o muda só é mergeada com confirmação de uma pessoa (com
+`FACTORY_CONFIRM_SENSITIVE_FILES=true`, o default).
 
 ### Aviso de uso da sessão do Claude
 
@@ -421,8 +423,14 @@ Quando a issue entra em `In Review` (movida pelo `ImplementIssueWorkflow` ou por
 
 **Arquivos sensíveis:** se o diff da PR muda `CLAUDE.md` (em qualquer diretório), qualquer coisa sob `.claude/`, `.github/workflows/`, `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `conftest.py`, `.pre-commit-config.yaml`, `Makefile` e `.factory.toml`, o merge só acontece depois de uma pessoa
 confirmar com um reply na pergunta que o workflow posta (uma vez por sha revisado). A lista é
-calculada pelo orquestrador com `git diff --name-only`, antes de qualquer Claude, porque esses
-arquivos podem mudar o comportamento do próprio revisor, da CI ou dos testes.
+calculada pelo orquestrador com `git diff --name-only --no-renames` (mover um arquivo sensível
+também conta), antes de qualquer Claude, porque esses arquivos podem mudar o comportamento do próprio
+revisor, da CI ou dos testes. Com `FACTORY_CONFIRM_SENSITIVE_FILES=false` no worker, a review aprovada
+e verde faz o merge sem perguntar e lista os arquivos sensíveis no comentário de resumo da rodada; os
+testes antes da review, a validação do sha no merge e a nova review quando o head muda continuam
+valendo. A opção vem só do ambiente do worker (nunca do repo), fica gravada no `RepoTarget` de cada
+execução e só vale para execuções iniciadas depois do restart: para aplicar a uma review em andamento,
+tire a issue de `In Review` e volte.
 
 Depois de 3 rodadas (`MAX_REVIEW_ROUNDS`) sem merge (correção, review que falhou, testes
 vermelhos antes da review ou head que mudou antes do merge), ou se a PR não puder ser mergeada

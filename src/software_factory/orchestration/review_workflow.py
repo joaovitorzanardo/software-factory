@@ -69,7 +69,10 @@ def finding_key(f: ReviewFinding) -> str:
 
 
 def format_review_summary(
-    round: int, report: ReviewReport, follow_ups: dict[str, FollowUpIssue]
+    round: int,
+    report: ReviewReport,
+    follow_ups: dict[str, FollowUpIssue],
+    confirm_sensitive_files: bool = True,
 ) -> str:
     lines = [f"**software-factory: review {round}**", "", report.summary, ""]
     if not report.findings:
@@ -86,6 +89,12 @@ def format_review_summary(
     if follow_ups:
         links = ", ".join(f"[{i.identifier}]({i.url})" for i in follow_ups.values())
         lines += ["", f"Issues de follow-up: {links}"]
+    if report.sensitive_files:
+        files = ", ".join(f"`{path}`" for path in report.sensitive_files)
+        note = "" if confirm_sensitive_files else (
+            " (merge sem confirmação: FACTORY_CONFIRM_SENSITIVE_FILES=false)"
+        )
+        lines += ["", f"Arquivos sensíveis no diff{note}: {files}"]
     return "\n".join(lines)
 
 
@@ -229,7 +238,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 CommentRequest(
                     issue.issue_id,
                     str(workflow.uuid4()),
-                    format_review_summary(number, report, created),
+                    format_review_summary(
+                        number, report, created, self.target.confirm_sensitive_files
+                    ),
                 ),
                 start_to_close_timeout=QUICK_CALL_TIMEOUT,
                 retry_policy=QUICK_CALL_RETRY,
@@ -273,7 +284,11 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 continue
 
             rounds.append(review_round)
-            if report.sensitive_files and reviewed_sha not in confirmed_shas:
+            if (
+                report.sensitive_files
+                and self.target.confirm_sensitive_files
+                and reviewed_sha not in confirmed_shas
+            ):
                 label = (
                     f"Confirmar o merge de {reviewed_sha[:12]} com "
                     f"{len(report.sensitive_files)} arquivo(s) sensível(is)"
