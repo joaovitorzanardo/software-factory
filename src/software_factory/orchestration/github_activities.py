@@ -9,6 +9,7 @@ from software_factory.orchestration.models import (
     MergeResult,
     PullInfo,
     PullRequestRequest,
+    RollbackResult,
 )
 
 
@@ -98,3 +99,20 @@ class GitHubActivities:
         if current["head"]["sha"] != request.head_sha:
             return MergeResult(False, head_changed=True)
         return MergeResult(False, reason=message)
+
+    @activity.defn
+    async def rollback_branch(self, request: BranchRequest) -> RollbackResult:
+        """Fecha a PR aberta de factory/<ID> e apaga a branch; idempotente (retry → parcial)."""
+        head = plan_branch(request.identifier)
+        client = await self.clients(request.target.repo)
+        closed_pull = merged_pull = ""
+        open_pull = await client.find_open_pull(head)
+        if open_pull:
+            await client.close_pull(open_pull["number"])
+            closed_pull = open_pull["html_url"]
+        else:
+            merged = await client.find_merged_pull(head)
+            if merged:
+                merged_pull = merged["html_url"]
+        branch_deleted = await client.delete_branch(head)
+        return RollbackResult(closed_pull, merged_pull, branch_deleted)

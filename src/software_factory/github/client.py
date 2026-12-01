@@ -82,6 +82,27 @@ class GitHubClient:
         pulls = response.json()
         return pulls[0] if pulls else None
 
+    async def find_merged_pull(self, head: str) -> dict[str, Any] | None:
+        """Primeira PR fechada de `head` que foi mergeada, ou None."""
+        owner = self.repo.split("/")[0]
+        response = await self._request(
+            "GET",
+            f"/repos/{self.repo}/pulls",
+            params={"head": f"{owner}:{head}", "state": "closed"},
+        )
+        return next((pull for pull in response.json() if pull.get("merged_at")), None)
+
+    async def close_pull(self, number: int) -> None:
+        await self._request("PATCH", f"/repos/{self.repo}/pulls/{number}", json={"state": "closed"})
+
+    async def delete_branch(self, branch: str) -> bool:
+        """Apaga a branch; False se ela não existe (404, ou 422 "Reference does not exist")."""
+        response = await self._send("DELETE", f"/repos/{self.repo}/git/refs/heads/{branch}")
+        if response.status_code in (404, 422):
+            return False
+        self._check(response)
+        return True
+
     async def get_pull(self, number: int) -> dict[str, Any]:
         return (await self._request("GET", f"/repos/{self.repo}/pulls/{number}")).json()
 

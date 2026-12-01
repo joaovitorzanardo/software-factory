@@ -251,6 +251,20 @@ REVIEW_LENSES = ("correctness", "security")
 
 
 @dataclass(frozen=True)
+class RollbackResult:
+    """O que o rollback de factory/<ID> desfez (campos vazios = nada a desfazer)."""
+
+    closed_pull: str = ""
+    # PR já mergeada: o rollback não a desfaz, só a relata.
+    merged_pull: str = ""
+    branch_deleted: bool = False
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.closed_pull or self.merged_pull or self.branch_deleted)
+
+
+@dataclass(frozen=True)
 class PullInfo:
     number: int
     url: str
