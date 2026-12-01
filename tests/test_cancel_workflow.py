@@ -2,6 +2,7 @@ import unittest
 import uuid
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -25,7 +26,16 @@ PULL = "https://github.com/owner/repo/pull/3"
 
 
 class FakeActivities:
-    def __init__(self, stopped: list[str], resolution: RepoResolution, rollback: RollbackResult):
+    def __init__(
+        self,
+        stopped: list[str],
+        resolution: RepoResolution,
+        rollback: RollbackResult,
+        fail_resolve: bool = False,
+        fail_rollback: bool = False,
+    ):
+        self.fail_resolve = fail_resolve
+        self.fail_rollback = fail_rollback
         self.stopped = stopped
         self.resolution = resolution
         self.rollback = rollback
@@ -42,12 +52,16 @@ class FakeActivities:
     @activity.defn(name="resolve_repo")
     async def resolve_repo(self, issue: PlanIssueInput) -> RepoResolution:
         self.calls.append("resolve")
+        if self.fail_resolve:
+            raise ApplicationError("GitHub recusou", non_retryable=True)
         return self.resolution
 
     @activity.defn(name="rollback_branch")
     async def rollback_branch(self, request: BranchRequest) -> RollbackResult:
         self.calls.append("rollback")
         self.rollbacks.append(request)
+        if self.fail_rollback:
+            raise ApplicationError("branch protegida", non_retryable=True)
         return self.rollback
 
     @activity.defn(name="post_comment")
@@ -104,7 +118,8 @@ class TestCancelIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.rollbacks, [BranchRequest("PER-1", TARGET)])
         self.assertEqual(len(fake.comments), 1)
         body = fake.comments[0].body
-        self.assertIn("implement-issue-issue-1", body)
+        self.assertIn("- Etapas interrompidas: Implementação", body)
+        self.assertNotIn("implement-issue-issue-1", body)
         self.assertIn(f"- PR fechada: {PULL}", body)
         self.assertIn("- Branch `factory/PER-1` apagada.", body)
         self.assertEqual(fake.reports, [UsageReportRequest("issue-1")])
@@ -129,3 +144,35 @@ class TestCancelIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         body = fake.comments[0].body
         self.assertIn("Não limpei o repo: sem projeto", body)
         self.assertNotIn("não sabe em qual repo trabalhar", body)
+        self.assertEqual(fake.reports, [UsageReportRequest("issue-1")])
+
+    async def test_resolve_failure_after_stop_still_comments_and_reports(self) -> None:
+        fake = FakeActivities(
+            ["implement-issue-issue-1"],
+            RepoResolution(target=TARGET),
+            RollbackResult(),
+            fail_resolve=True,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.stopped, ("implement-issue-issue-1",))
+        self.assertIn("GitHub recusou", result.problem)
+        self.assertNotIn("rollback", fake.calls)
+        self.assertEqual(len(fake.comments), 1)
+        self.assertIn("Não limpei o repo:", fake.comments[0].body)
+        self.assertIn("GitHub recusou", fake.comments[0].body)
+        self.assertEqual(fake.reports, [UsageReportRequest("issue-1")])
+
+    async def test_rollback_failure_after_stop_still_comments_and_reports(self) -> None:
+        fake = FakeActivities(
+            ["review-issue-issue-1"],
+            RepoResolution(target=TARGET),
+            RollbackResult(),
+            fail_rollback=True,
+        )
+        result = await self.run_workflow(fake)
+        self.assertIsNone(result.rollback)
+        self.assertIn("branch protegida", result.problem)
+        self.assertEqual(len(fake.comments), 1)
+        self.assertIn("Não limpei o repo:", fake.comments[0].body)
+        self.assertIn("branch protegida", fake.comments[0].body)
+        self.assertEqual(fake.reports, [UsageReportRequest("issue-1")])

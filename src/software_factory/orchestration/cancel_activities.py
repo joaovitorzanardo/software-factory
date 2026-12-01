@@ -47,8 +47,9 @@ class CancelActivities:
             try:
                 await handle.cancel()
             except RPCError as error:
-                if not _not_found(error):  # fechou entre o describe e o cancel
+                if not _not_found(error):
                     raise
+                continue  # fechou sozinho entre o describe e o cancel: não foi interrompido
             logger.info("cancelamento pedido ao workflow %s", workflow_id)
             canceled.append((workflow_id, handle))
 

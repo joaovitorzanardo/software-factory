@@ -66,8 +66,11 @@ class FakeActivities:
         implement_denials: list[tuple[Denial, ...]] | None = None,
         fix_denials: list[tuple[Denial, ...]] | None = None,
         unchanged_commits: set[int] | None = None,
+        skip_review_move: bool = False,
     ) -> None:
         self.repo_problem = repo_problem
+        # move_issue para In Review pulado pela guarda de from_state (issue saiu de In Progress).
+        self.skip_review_move = skip_review_move
         # Negativas devolvidas por cada execução de implement_plan / implement_fix, em ordem.
         self.implement_denials = list(implement_denials or [])
         self.fix_denials = list(fix_denials or [])
@@ -114,6 +117,8 @@ class FakeActivities:
     async def move_issue(self, request: MoveIssueRequest) -> bool:
         self.calls.append(f"move_issue:{request.to_state}")
         self.moves.append(request)
+        if request.to_state == "In Review":
+            return not self.skip_review_move
         if request.from_state != "In Progress":
             return True
         if self.not_in_progress:
@@ -316,12 +321,25 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 require_states=("In Review", "In Planning"),
             ),
         )
-        self.assertEqual(fake.moves[-1], MoveIssueRequest("issue-1", to_state="In Review"))
+        self.assertEqual(
+            fake.moves[-1],
+            MoveIssueRequest("issue-1", to_state="In Review", from_state="In Progress"),
+        )
         self.assertEqual(fake.commits[0].base_sha, "sha-1")
         self.assertEqual(fake.commits[0].message, "feat: implementa ENG-12")
         self.assertIs(fake.commits[0].require_changes, True)
         self.assertEqual(
             fake.pulls, [PullRequestRequest("ENG-12", "Adicionar login", ISSUE.url, TARGET)]
+        )
+
+    async def test_in_review_move_skipped_by_guard_is_not_an_error(self) -> None:
+        # Issue cancelada (ou movida à mão) depois da PR: a guarda não sobrescreve o status.
+        fake = FakeActivities(skip_review_move=True)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "pr_opened", PR_URL))
+        self.assertEqual(
+            fake.moves[-1],
+            MoveIssueRequest("issue-1", to_state="In Review", from_state="In Progress"),
         )
 
     async def test_publishes_before_in_review(self) -> None:

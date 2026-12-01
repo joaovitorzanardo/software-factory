@@ -204,6 +204,11 @@ class TestGitHubClientRollback(unittest.IsolatedAsyncioTestCase):
                 client = make_client(response, [])
                 self.assertFalse(await client.delete_branch("factory/ENG-12"))
 
+    async def test_delete_branch_other_422_raises(self) -> None:
+        client = make_client(httpx.Response(422, json={"message": "Validation Failed"}), [])
+        with self.assertRaises(ApplicationError):
+            await client.delete_branch("factory/ENG-12")
+
     async def test_delete_branch_forbidden(self) -> None:
         client = make_client(httpx.Response(403, json={"message": "nope"}), [])
         with self.assertRaises(ApplicationError) as ctx:

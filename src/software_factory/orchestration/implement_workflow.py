@@ -118,5 +118,11 @@ class ImplementIssueWorkflow(SessionWorkflow):
         finally:
             raise_if_cancelled()
         await publish_token_usage(issue.issue_id)
-        await self._move(MoveIssueRequest(issue.issue_id, to_state=STATE_IN_REVIEW))
+        # Só sai de In Progress: não sobrescreve Canceled (nem outro status posto à mão).
+        if not await self._move(
+            MoveIssueRequest(issue.issue_id, to_state=STATE_IN_REVIEW, from_state=STATE_IN_PROGRESS)
+        ):
+            workflow.logger.info(
+                "%s saiu de %s; PR aberta sem mover", issue.identifier, STATE_IN_PROGRESS
+            )
         return ImplementResult(issue.identifier, OUTCOME_PR_OPENED, pr_url)

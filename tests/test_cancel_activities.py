@@ -89,7 +89,8 @@ class StopIssueWorkflowsTest(unittest.IsolatedAsyncioTestCase):
         implement.cancel = cancel
         with mock.patch.object(cancel_activities, "STOP_POLL_INTERVAL_S", 0):
             result, _ = await self._run({"implement-issue-issue-1": implement})
-        self.assertEqual(result, ["implement-issue-issue-1"])
+        # Fechou sozinho entre o describe e o cancel: não foi interrompido pelo cancelamento.
+        self.assertEqual(result, [])
 
     async def test_other_rpc_error_propagates(self):
         plan = FakeHandle([_rpc(RPCStatusCode.UNAVAILABLE)])

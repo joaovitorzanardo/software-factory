@@ -127,9 +127,8 @@ src/software_factory/
     dependencies.py   # regras puras de dependência entre issues: unfinished_blockers, blocker_completion_times,
                       # blocked_comment_id, render_blocked_comment, COMPLETED_STATE_TYPE
     unblock_workflow.py # UnblockDependentsWorkflow (id unblock-dependents-<id>): planeja os dependentes liberados
-    dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow, start_unblock_workflow,
-                      # start_cancel_workflow
-                      # (usado pelo webhook e pela reconciliação)
+    dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow, start_unblock_workflow
+                      # (usado pelo webhook e pela reconciliação), start_cancel_workflow
     reconcile.py      # regras puras: pending_issue (status → etapa) e trigger_time
     reconcile_activities.py # ReconcileActivities(linear, temporal, task_queue): list_pending_issues,
                             # list_unblocked_dependents, start_missed_workflow
@@ -172,8 +171,12 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `plan-/implement-/review-issue-<id>` rodando e espera todos fecharem, com heartbeat) →
   `resolve_repo` (chamado direto, não `resolve_target`: sem repo resolvido não comenta "não sabe em
   qual repo trabalhar" nem falha, só relata que não limpou o repo) → `rollback_branch` (fecha a PR
-  aberta de `factory/<ID>` e apaga a branch; sem force) → `post_comment` com `render_cancel_comment`
-  → `publish_token_usage` (só se algo foi parado). **PR já mergeada não é revertida:** o rollback só
+  aberta de `factory/<ID>` e apaga a branch; sem force; branch inexistente = 404 ou 422 com
+  "Reference does not exist", outro 422 é erro) → `post_comment` com `render_cancel_comment` (etapas
+  interrompidas por rótulo: Planejamento, Implementação, Review; workflow que fechou sozinho entre o
+  `describe` e o `cancel` não entra) → `publish_token_usage` (só se algo foi parado). Falha de
+  `resolve_repo` ou `rollback_branch` (depois do retry) não derruba o workflow: vira o motivo de "Não
+  limpei o repo" e o comentário e os tokens saem igual. **PR já mergeada não é revertida:** o rollback só
   a relata ("a branch default **não** foi revertida") e apaga a branch. **Sem comentário** quando nada
   rodava e o rollback não desfez nada (`RollbackResult.changed` falso). Os workflows existentes
   propagam o cancelamento: `is_cancellation` re-lança em `failure_message`, `publish_token_usage` e ao
@@ -185,9 +188,15 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   mergeada e a issue **não** vai para `Done`; o comentário diz que a PR já estava mergeada. Código de
   workflow que importa `models` de módulo também importado fora do sandbox usa
   `workflow.unsafe.imports_passed_through()` (como `cancellation.py`), senão `isinstance` em
-  dataclasses quebra e a workflow task repete para sempre. **Limitação:** o webhook perdido com o
-  servidor fora **não** é reconciliado (a reconciliação do startup não cobre cancelamento): o
-  workflow em andamento ainda para na próxima checagem de status, mas sem rollback. **Deploy:** a
+  dataclasses quebra e a workflow task repete para sempre. **Guardas de status:** os moves de fim de
+  etapa só saem do status da etapa (`from_state`), para não sobrescrever `Canceled` nem disparar a
+  etapa seguinte: `implement` → `In Review` só de `In Progress` (pulado: PR aberta, sem mover); `plan`
+  → `In Progress` só de `In Planning` quando foi ele quem moveu a issue `To Do → In Planning` (issue
+  planejada a partir de outro status move sem guarda: risco residual). **Limitação:** o webhook
+  perdido com o servidor fora **não** é reconciliado (a reconciliação do startup não cobre
+  cancelamento): implementação e review param na próxima checagem de status, sem rollback; o
+  planejamento não checa status e termina (commita o plano), mas a guarda do move final não tira de
+  `Canceled` a issue que ele tinha movido para `In Planning`. **Deploy:** a
   mudança altera comandos dos workflows existentes; só com nenhum `plan-issue-*`,
   `implement-issue-*` ou `review-issue-*` rodando.
 - Gatilho da resposta: `Comment` `create` com `parentId` (reply na thread) numa issue; `handle_reply`

@@ -98,7 +98,10 @@ class GitHubClient:
     async def delete_branch(self, branch: str) -> bool:
         """Apaga a branch; False se ela não existe (404, ou 422 "Reference does not exist")."""
         response = await self._send("DELETE", f"/repos/{self.repo}/git/refs/heads/{branch}")
-        if response.status_code in (404, 422):
+        if response.status_code == 404 or (
+            response.status_code == 422
+            and self._message(response) == "Reference does not exist"
+        ):
             return False
         self._check(response)
         return True

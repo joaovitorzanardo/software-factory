@@ -153,13 +153,23 @@ class PlanIssueWorkflow:
                 "não fixou o repo de %s na issue: %s", issue.identifier, error
             )
         await publish_token_usage(issue.issue_id)
-        await workflow.execute_activity(
+        # Se moveu para In Planning, só sai de In Planning: não sobrescreve Canceled (nem outro
+        # status posto à mão) nem dispara a implementação. Sem saber o status inicial, move sem
+        # guarda.
+        if not await workflow.execute_activity(
             "move_issue",
-            MoveIssueRequest(issue.issue_id, to_state=STATE_IN_PROGRESS),
+            MoveIssueRequest(
+                issue.issue_id,
+                to_state=STATE_IN_PROGRESS,
+                from_state=STATE_IN_PLANNING if moved else None,
+            ),
             start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
             retry_policy=MOVE_ISSUE_RETRY,
             result_type=bool,
-        )
+        ):
+            workflow.logger.info(
+                "%s saiu de %s; plano commitado sem mover", issue.identifier, STATE_IN_PLANNING
+            )
         return PlanResult(
             identifier=issue.identifier, plan=plan, sandbox_id=sandbox_id, branch=branch
         )

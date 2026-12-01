@@ -215,7 +215,8 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                     from_state="To Do",
                     require_states=("In Progress",),
                 ),
-                MoveIssueRequest("issue-1", to_state="In Progress"),
+                # Só sai de In Planning: issue cancelada no meio não volta para In Progress.
+                MoveIssueRequest("issue-1", to_state="In Progress", from_state="In Planning"),
             ],
         )
 
@@ -239,6 +240,8 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         await self.run_workflow(fake)
         self.assertIn("commit_plan", fake.calls)
         self.assertEqual(fake.calls[-1], "move_issue:In Progress")
+        # Sem saber o status inicial, o move final segue sem guarda.
+        self.assertEqual(fake.moves[-1], MoveIssueRequest("issue-1", to_state="In Progress"))
 
     async def test_planning_move_failure_creates_no_sandbox(self) -> None:
         fake = FakeActivities(fail_planning_move=True)

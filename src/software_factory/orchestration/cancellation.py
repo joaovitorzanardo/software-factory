@@ -1,8 +1,10 @@
 """Cancelamento de workflow: reconhecer o erro, não seguir depois de uma activity que terminou e
 o comentário do cancelamento da issue.
 
-Só depende de `models.py` (sem imports do projeto): importado por `sessions.py`, `workflow.py` e
-`token_reporting.py`."""
+Importado por `sessions.py`, `workflow.py` e `token_reporting.py`, então não importa nenhum
+deles. Seus únicos imports do projeto (`models.py` e `token_usage.py`) passam pelo sandbox com
+`imports_passed_through`: reimportados pelo sandbox, as dataclasses viram outras classes e o
+`isinstance` do conversor de dados falha (os testes do review travavam)."""
 
 from collections.abc import Sequence
 
@@ -11,6 +13,7 @@ from temporalio.exceptions import CancelledError, is_cancelled_exception
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import RollbackResult
+    from software_factory.orchestration.token_usage import STAGE_LABELS, stage_for_workflow
 
 CANCEL_WORKFLOW_PREFIX = "cancel-issue"
 
@@ -32,6 +35,12 @@ def raise_if_cancelled() -> None:
         raise CancelledError("workflow cancelado")
 
 
+def _stage_label(workflow_id: str) -> str:
+    """Rótulo da etapa (Planejamento, Implementação, Review); o id cru se não for de etapa."""
+    stage = stage_for_workflow(workflow_id)
+    return STAGE_LABELS[stage[0]] if stage else workflow_id
+
+
 def render_cancel_comment(
     identifier: str,
     stopped: Sequence[str],
@@ -43,7 +52,7 @@ def render_cancel_comment(
         return None
     lines = [f"**software-factory cancelou a execução de {identifier}.**", ""]
     if stopped:
-        lines.append(f"- Etapas interrompidas: {', '.join(stopped)}")
+        lines.append(f"- Etapas interrompidas: {', '.join(map(_stage_label, stopped))}")
     else:
         lines.append("- Nenhuma etapa estava rodando.")
     if rollback is not None:
