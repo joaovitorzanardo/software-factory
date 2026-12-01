@@ -99,18 +99,24 @@ class ImplementIssueWorkflow(SessionWorkflow):
 
 
         # Verde: o commit final já foi empurrado pela última sessão.
-        pr_url: str = await workflow.execute_activity(
-            "open_pull_request",
-            PullRequestRequest(
-                identifier=issue.identifier, title=issue.title, url=issue.url, target=self.target
-            ),
-            start_to_close_timeout=timedelta(seconds=30),
-            retry_policy=RetryPolicy(maximum_attempts=5),
-            result_type=str,
-            # Cancelado no meio: a PR aberta (ou não) é conhecida antes de o workflow fechar.
-            cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-        )
-        raise_if_cancelled()
+        # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+        try:
+            pr_url: str = await workflow.execute_activity(
+                "open_pull_request",
+                PullRequestRequest(
+                    identifier=issue.identifier,
+                    title=issue.title,
+                    url=issue.url,
+                    target=self.target,
+                ),
+                start_to_close_timeout=timedelta(seconds=30),
+                retry_policy=RetryPolicy(maximum_attempts=5),
+                result_type=str,
+                # Cancelado no meio: a PR aberta (ou não) é conhecida antes de o workflow fechar.
+                cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            )
+        finally:
+            raise_if_cancelled()
         await publish_token_usage(issue.issue_id)
         await self._move(MoveIssueRequest(issue.issue_id, to_state=STATE_IN_REVIEW))
         return ImplementResult(issue.identifier, OUTCOME_PR_OPENED, pr_url)

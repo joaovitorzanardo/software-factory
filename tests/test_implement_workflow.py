@@ -822,6 +822,32 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("move_issue:In Review", fake.calls)
 
 
+    async def test_cancel_during_failing_checkpoint_commit_is_not_lost(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="commit_implementation")
+            async def commit_implementation(self, request: CommitImplementationRequest) -> str:
+                if len(self.commits) == 1:
+                    # Checkpoint da correção que falhou: cancelado no meio, depois falha o push.
+                    self.calls.append("commit_implementation")
+                    self.commits.append(request)
+                    started.set()
+                    await asyncio.sleep(0.5)
+                    raise ApplicationError("push falhou", non_retryable=True)
+                return await super().commit_implementation(request)
+
+        fake = Fake(red_runs=1, fail_fix_times=1)
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(
+            fake.calls[-3:], ["implement_fix", "commit_implementation", "kill_sandbox"]
+        )
+        self.assertEqual(fake.calls.count("analyze_failure"), 1)
+        self.assertEqual(fake.calls.count("implement_fix"), 1)
+        self.assertNotIn("open_pull_request", fake.calls)
+
+
 DENIED = Denial("Edit", ".claude/commands/x.md")
 
 

@@ -11,7 +11,9 @@ HEARTBEAT_LOOP_LIMIT = 300
 
 
 async def heartbeat_until_cancelled(started: asyncio.Event) -> None:
-    """Corpo de activity fake longa: marca o início e faz heartbeat até ser cancelada."""
+    """Corpo de activity fake longa: marca o início e faz heartbeat em loop. Com `TRY_CANCEL` o
+    workflow não espera por ela; o loop termina quando o worker desliga no fim do teste e a
+    cancela."""
     started.set()
     for _ in range(HEARTBEAT_LOOP_LIMIT):
         activity.heartbeat()

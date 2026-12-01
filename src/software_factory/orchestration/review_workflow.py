@@ -301,18 +301,21 @@ class ReviewIssueWorkflow(SessionWorkflow):
                     return await self._stopped(issue, follow_ups)
                 # A resposta confirma o merge deste sha; para parar, a pessoa move a issue.
                 confirmed_shas.append(reviewed_sha)
-            merge: MergeResult = await workflow.execute_activity(
-                "merge_pull_request",
-                MergeRequest(
-                    issue.identifier, issue.title, pull.number, reviewed_sha, self.target
-                ),
-                start_to_close_timeout=QUICK_CALL_TIMEOUT,
-                retry_policy=MERGE_RETRY,
-                result_type=MergeResult,
-                # Cancelado no meio: o merge termina (ou não) antes de o workflow fechar.
-                cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-            )
-            raise_if_cancelled()
+            # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+            try:
+                merge: MergeResult = await workflow.execute_activity(
+                    "merge_pull_request",
+                    MergeRequest(
+                        issue.identifier, issue.title, pull.number, reviewed_sha, self.target
+                    ),
+                    start_to_close_timeout=QUICK_CALL_TIMEOUT,
+                    retry_policy=MERGE_RETRY,
+                    result_type=MergeResult,
+                    # Cancelado no meio: o merge termina (ou não) antes de o workflow fechar.
+                    cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
+            finally:
+                raise_if_cancelled()
             if merge.merged:
                 await self._move(
                     MoveIssueRequest(

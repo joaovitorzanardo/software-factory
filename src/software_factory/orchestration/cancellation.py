@@ -13,10 +13,11 @@ def is_cancellation(error: BaseException) -> bool:
 
 
 def raise_if_cancelled() -> None:
-    """Chamar dentro do workflow logo depois de uma activity com `WAIT_CANCELLATION_COMPLETED`.
+    """Chamar no `finally` de uma activity com `WAIT_CANCELLATION_COMPLETED`.
 
-    Se a activity termina com sucesso depois do pedido de cancelamento (não fez heartbeat, então
-    não soube dele), o SDK devolve o resultado e o cancelamento do workflow some: o código
-    seguiria em frente (abriria a PR, faria o merge...). Isto o faz valer de novo."""
+    Se a activity termina depois do pedido de cancelamento (não fez heartbeat, então não soube
+    dele), o SDK devolve o resultado, ou a falha, e o cancelamento do workflow some: o código
+    seguiria em frente (abriria a PR, faria o merge, contaria a falha como tentativa...). No
+    `finally`, isto o faz valer de novo em qualquer desfecho."""
     if workflow.cancellation_reason() is not None:
         raise CancelledError("workflow cancelado")

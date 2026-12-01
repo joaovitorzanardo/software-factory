@@ -7,7 +7,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.workflow import ActivityCancellationType
 
-from software_factory.orchestration.cancellation import (  # noqa: F401 (is_cancellation reexportado)
+from software_factory.orchestration.cancellation import (  # noqa: F401 (reexportado)
     is_cancellation,
     raise_if_cancelled,
 )
@@ -243,23 +243,26 @@ class SessionWorkflow:
         require_changes: bool,
     ) -> str:
         """Commit + push; devolve o HEAD empurrado (igual a `base_sha` = nada mudou)."""
-        head: str = await workflow.execute_activity(
-            "commit_implementation",
-            CommitImplementationRequest(
-                sandbox_id=sandbox_id,
-                identifier=issue.identifier,
-                base_sha=base_sha,
-                target=self.target,
-                message=message,
-                require_changes=require_changes,
-            ),
-            start_to_close_timeout=timedelta(minutes=3),
-            retry_policy=RetryPolicy(maximum_attempts=3),
-            result_type=str,
-            # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
-            cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-        )
-        raise_if_cancelled()
+        # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+        try:
+            head: str = await workflow.execute_activity(
+                "commit_implementation",
+                CommitImplementationRequest(
+                    sandbox_id=sandbox_id,
+                    identifier=issue.identifier,
+                    base_sha=base_sha,
+                    target=self.target,
+                    message=message,
+                    require_changes=require_changes,
+                ),
+                start_to_close_timeout=timedelta(minutes=3),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+                result_type=str,
+                # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
+                cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            )
+        finally:
+            raise_if_cancelled()
         return head
 
     async def _implement_session(

@@ -111,18 +111,21 @@ class PlanIssueWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=2),
                 result_type=str,
             )
-            branch: str = await workflow.execute_activity(
-                "commit_plan",
-                CommitPlanRequest(
-                    sandbox_id=sandbox_id, identifier=issue.identifier, target=target
-                ),
-                start_to_close_timeout=timedelta(minutes=3),
-                retry_policy=RetryPolicy(maximum_attempts=3),
-                result_type=str,
-                # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
-                cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-            )
-            raise_if_cancelled()
+            # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+            try:
+                branch: str = await workflow.execute_activity(
+                    "commit_plan",
+                    CommitPlanRequest(
+                        sandbox_id=sandbox_id, identifier=issue.identifier, target=target
+                    ),
+                    start_to_close_timeout=timedelta(minutes=3),
+                    retry_policy=RetryPolicy(maximum_attempts=3),
+                    result_type=str,
+                    # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
+                    cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
+            finally:
+                raise_if_cancelled()
         finally:
             await workflow.execute_activity(
                 "kill_sandbox",

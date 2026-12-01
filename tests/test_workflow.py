@@ -377,6 +377,23 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("move_issue:In Progress", fake.calls)
 
 
+    async def test_cancel_during_attach_link_propagates(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="attach_link")
+            async def attach_link(self, request: AttachLinkRequest) -> None:
+                self.calls.append("attach_link")
+                await heartbeat_until_cancelled(started)
+
+        fake = Fake()
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(fake.calls[-1], "attach_link")
+        self.assertNotIn("token_usage_report:final=False", fake.calls)
+        self.assertNotIn("move_issue:In Progress", fake.calls)
+
+
 class TestRepoProblemComment(unittest.TestCase):
     def test_names_problem_and_how_to_fix(self) -> None:
         body = repo_problem_comment("o projeto App não tem link")
