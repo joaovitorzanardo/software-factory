@@ -68,11 +68,16 @@ services:
       worker:
         condition: service_started
 
-  # Opcional: URL HTTPS pública para o webhook do Linear (a URL muda a cada subida; veja os logs).
+  # Opcional: URL HTTPS pública e fixa para o webhook do Linear, via ngrok com domínio estático.
+  # Precisa de NGROK_AUTHTOKEN e NGROK_DOMAIN no .env. Inspeção das requisições em http://localhost:4040.
   # Ative com `docker compose --profile tunnel up` ou COMPOSE_PROFILES=tunnel no .env.
   tunnel:
-    image: cloudflare/cloudflared:latest
-    command: ["tunnel", "--no-autoupdate", "--url", "http://api:8000"]
+    image: ngrok/ngrok:latest
+    command: ["http", "--url", "${NGROK_DOMAIN:-}", "--log", "stdout", "api:8000"]
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    ports:
+      - "4040:4040"
     profiles: ["tunnel"]
     depends_on:
       api:

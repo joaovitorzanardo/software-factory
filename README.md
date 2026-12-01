@@ -207,8 +207,9 @@ Sobe o Temporal (dev server com SQLite em volume; Web UI em http://localhost:823
 retenção do namespace `default` para 30 dias, o worker e o servidor de webhooks (porta `8000`).
 O compose sobrescreve `TEMPORAL_ADDRESS`, `GITHUB_APP_PRIVATE_KEY_PATH` e `TOKEN_USAGE_DB`; o resto
 vem do `.env`. Para expor o webhook ao Linear, `docker compose --profile tunnel up` sobe também um
-túnel cloudflared: a URL `https://*.trycloudflare.com` aparece em `docker compose logs tunnel` e muda
-a cada subida (para URL fixa, use um túnel nomeado ou ngrok com domínio).
+túnel ngrok com domínio fixo: defina `NGROK_AUTHTOKEN` e `NGROK_DOMAIN` (o domínio estático do painel
+do ngrok) no `.env` e cadastre `https://<NGROK_DOMAIN>/webhooks/linear` no Linear uma vez só; a URL
+não muda entre subidas. As requisições recebidas aparecem em http://localhost:4040.
 
 ## Temporal (servidor local)
 
