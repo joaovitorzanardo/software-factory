@@ -3,6 +3,9 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
+from temporalio.workflow import ActivityCancellationType
+
+from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
@@ -306,7 +309,10 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 start_to_close_timeout=QUICK_CALL_TIMEOUT,
                 retry_policy=MERGE_RETRY,
                 result_type=MergeResult,
+                # Cancelado no meio: o merge termina (ou não) antes de o workflow fechar.
+                cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
+            raise_if_cancelled()
             if merge.merged:
                 await self._move(
                     MoveIssueRequest(

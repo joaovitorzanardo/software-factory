@@ -2,6 +2,9 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
+from temporalio.workflow import ActivityCancellationType
+
+from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
@@ -104,7 +107,10 @@ class ImplementIssueWorkflow(SessionWorkflow):
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_attempts=5),
             result_type=str,
+            # Cancelado no meio: a PR aberta (ou não) é conhecida antes de o workflow fechar.
+            cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
         )
+        raise_if_cancelled()
         await publish_token_usage(issue.issue_id)
         await self._move(MoveIssueRequest(issue.issue_id, to_state=STATE_IN_REVIEW))
         return ImplementResult(issue.identifier, OUTCOME_PR_OPENED, pr_url)

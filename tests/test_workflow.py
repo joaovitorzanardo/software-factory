@@ -1,9 +1,10 @@
+import asyncio
 import unittest
 import uuid
 
 from temporalio import activity
 from temporalio.client import WorkflowFailureError
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -27,6 +28,7 @@ from software_factory.orchestration.dependencies import (
 )
 from software_factory.orchestration.repo_resolution import repo_problem_comment
 from software_factory.orchestration.workflow import PlanIssueWorkflow
+from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
     issue_id="issue-1",
@@ -141,6 +143,23 @@ class FakeActivities:
         return request.comment_id
 
 
+def activities(fake: FakeActivities) -> list:
+    return [
+        fake.unfinished_blockers,
+        fake.resolve_repo,
+        fake.post_comment,
+        fake.move_issue,
+        fake.attach_link,
+        fake.create_sandbox,
+        fake.clone_repo,
+        fake.generate_plan,
+        fake.commit_plan,
+        fake.kill_sandbox,
+        fake.token_usage_report,
+        fake.upsert_comment,
+    ]
+
+
 class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
     async def run_workflow(self, fake: FakeActivities) -> PlanResult:
         task_queue = f"test-{uuid.uuid4()}"
@@ -149,20 +168,7 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 env.client,
                 task_queue=task_queue,
                 workflows=[PlanIssueWorkflow],
-                activities=[
-                    fake.unfinished_blockers,
-                    fake.resolve_repo,
-                    fake.post_comment,
-                    fake.move_issue,
-                    fake.attach_link,
-                    fake.create_sandbox,
-                    fake.clone_repo,
-                    fake.generate_plan,
-                    fake.commit_plan,
-                    fake.kill_sandbox,
-                    fake.token_usage_report,
-                    fake.upsert_comment,
-                ],
+                activities=activities(fake),
             ):
                 return await env.client.execute_workflow(
                     PlanIssueWorkflow.run,
@@ -314,6 +320,61 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         await self.run_workflow(fake)
         self.assertNotIn("resolve_repo", fake.calls)
         self.assertEqual(fake.comments, [])
+
+
+    async def cancel_workflow(
+        self, fake: FakeActivities, started: asyncio.Event
+    ) -> WorkflowFailureError:
+        task_queue = f"test-{uuid.uuid4()}"
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(
+                env.client,
+                task_queue=task_queue,
+                workflows=[PlanIssueWorkflow],
+                activities=activities(fake),
+            ):
+                return await cancel_after(
+                    env.client,
+                    PlanIssueWorkflow.run,
+                    ISSUE,
+                    f"plan-issue-{uuid.uuid4()}",
+                    task_queue,
+                    started,
+                )
+
+    async def test_cancel_during_plan_kills_sandbox(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="generate_plan")
+            async def generate_plan(self, request: PlanRequest) -> str:
+                self.calls.append("generate_plan")
+                await heartbeat_until_cancelled(started)
+                return "plano"
+
+        fake = Fake()
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(fake.calls[-2:], ["generate_plan", "kill_sandbox"])
+        self.assertNotIn("commit_plan", fake.calls)
+        self.assertNotIn("attach_link", fake.calls)
+        self.assertNotIn("move_issue:In Progress", fake.calls)
+
+    async def test_cancel_during_token_report_propagates(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="token_usage_report")
+            async def token_usage_report(self, request: UsageReportRequest) -> str:
+                self.calls.append("token_usage_report")
+                await heartbeat_until_cancelled(started)
+                return "relatório"
+
+        fake = Fake()
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(fake.calls[-1], "token_usage_report")
+        self.assertNotIn("move_issue:In Progress", fake.calls)
 
 
 class TestRepoProblemComment(unittest.TestCase):

@@ -1,9 +1,10 @@
+import asyncio
 import unittest
 import uuid
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -43,6 +44,7 @@ from software_factory.orchestration.review_workflow import (
     finding_key,
     format_review_summary,
 )
+from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
     issue_id="issue-1",
@@ -262,6 +264,28 @@ class FakeReviewActivities:
         return request.comment_id
 
 
+def activities(fake: FakeReviewActivities) -> list:
+    return [
+        fake.resolve_repo,
+        fake.move_issue,
+        fake.pull_request_info,
+        fake.create_sandbox,
+        fake.clone_branch,
+        fake.review_pull,
+        fake.implement_review_fix,
+        fake.create_issue,
+        fake.merge_pull_request,
+        fake.analyze_failure,
+        fake.implement_fix,
+        fake.post_comment,
+        fake.run_tests,
+        fake.commit_implementation,
+        fake.kill_sandbox,
+        fake.token_usage_report,
+        fake.upsert_comment,
+    ]
+
+
 class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
     async def run_workflow(self, fake: FakeReviewActivities) -> ReviewResult:
         task_queue = f"test-{uuid.uuid4()}"
@@ -271,25 +295,7 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 env.client,
                 task_queue=task_queue,
                 workflows=[ReviewIssueWorkflow],
-                activities=[
-                    fake.resolve_repo,
-                    fake.move_issue,
-                    fake.pull_request_info,
-                    fake.create_sandbox,
-                    fake.clone_branch,
-                    fake.review_pull,
-                    fake.implement_review_fix,
-                    fake.create_issue,
-                    fake.merge_pull_request,
-                    fake.analyze_failure,
-                    fake.implement_fix,
-                    fake.post_comment,
-                    fake.run_tests,
-                    fake.commit_implementation,
-                    fake.kill_sandbox,
-                    fake.token_usage_report,
-                    fake.upsert_comment,
-                ],
+                activities=activities(fake),
             ):
                 return await env.client.execute_workflow(
                     ReviewIssueWorkflow.run,
@@ -761,6 +767,44 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(history), 1)
         self.assertTrue(history[0].summary.startswith("review falhou:"))
         self.assertEqual(self.count(fake, "merge_pull_request"), 1)
+
+
+    async def cancel_workflow(
+        self, fake: FakeReviewActivities, started: asyncio.Event
+    ) -> WorkflowFailureError:
+        task_queue = f"test-{uuid.uuid4()}"
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            fake.client = env.client
+            async with Worker(
+                env.client,
+                task_queue=task_queue,
+                workflows=[ReviewIssueWorkflow],
+                activities=activities(fake),
+            ):
+                return await cancel_after(
+                    env.client,
+                    ReviewIssueWorkflow.run,
+                    ISSUE,
+                    f"review-issue-{uuid.uuid4()}",
+                    task_queue,
+                    started,
+                )
+
+    async def test_cancel_during_review_kills_sandbox(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeReviewActivities):
+            @activity.defn(name="review_pull")
+            async def review_pull(self, request: ReviewRequest) -> ReviewReport:
+                self.calls.append("review_pull")
+                await heartbeat_until_cancelled(started)
+                return APPROVED
+
+        fake = Fake()
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(fake.calls[-2:], ["review_pull", "kill_sandbox"])
+        self.assertNotIn("merge_pull_request", fake.calls)
 
 
 class TestFormatReviewSummary(unittest.TestCase):

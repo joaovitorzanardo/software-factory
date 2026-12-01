@@ -3,6 +3,9 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
+from temporalio.workflow import ActivityCancellationType
+
+from software_factory.orchestration.cancellation import is_cancellation, raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
@@ -116,7 +119,10 @@ class PlanIssueWorkflow:
                 start_to_close_timeout=timedelta(minutes=3),
                 retry_policy=RetryPolicy(maximum_attempts=3),
                 result_type=str,
+                # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
+                cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
+            raise_if_cancelled()
         finally:
             await workflow.execute_activity(
                 "kill_sandbox",
@@ -138,6 +144,8 @@ class PlanIssueWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=5),
             )
         except ActivityError as error:
+            if is_cancellation(error):
+                raise
             workflow.logger.warning(
                 "não fixou o repo de %s na issue: %s", issue.identifier, error
             )
