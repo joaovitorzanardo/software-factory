@@ -14,6 +14,7 @@ from software_factory.orchestration.models import (
     PullRequestRequest,
     RepoTarget,
     RollbackResult,
+    SyncResult,
 )
 
 PLAN = "docs/superpowers/plans/ENG-12.md"
@@ -32,7 +33,9 @@ class FakeGitHubClient:
         merge_result: tuple[bool, str] = (True, ""),
         merged_pull: dict[str, Any] | None = None,
         branch_exists: bool = True,
+        merge_branches_result: str | None = "",
     ) -> None:
+        self.merge_branches_result = merge_branches_result
         self.merged_pull = merged_pull
         self.branch_exists = branch_exists
         self.pull = pull or {}
@@ -77,6 +80,10 @@ class FakeGitHubClient:
     def names(self) -> list[str]:
         return [name for name, _ in self.calls]
 
+    async def merge_branches(self, base: str, head: str, message: str) -> str | None:
+        self.calls.append(("merge_branches", (base, head, message)))
+        return self.merge_branches_result
+
     async def merge_base(self, base: str, head: str) -> str:
         self.calls.append(("merge_base", (base, head)))
         return "base999"
@@ -113,6 +120,28 @@ class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.env.run(github(client).plan_exists, BRANCH))
         self.assertEqual(client.calls[0], ("default_branch", None))
         self.assertEqual(client.calls[1], ("get_file", (PLAN, "factory/ENG-12")))
+
+    async def test_sync_branch(self) -> None:
+        cases = [
+            ("m1", SyncResult("merged", "main", "m1")),
+            ("", SyncResult("up_to_date", "main")),
+            (None, SyncResult("conflict", "main")),
+        ]
+        for merged, expected in cases:
+            with self.subTest(merged=merged):
+                client = FakeGitHubClient(merge_branches_result=merged)
+                self.assertEqual(await self.env.run(github(client).sync_branch, BRANCH), expected)
+                self.assertEqual(
+                    client.calls[-1],
+                    ("merge_branches", ("factory/ENG-12", "main", "merge: main em factory/ENG-12")),
+                )
+
+    async def test_merged_pull(self) -> None:
+        url = "https://github.com/acme/app/pull/3"
+        client = FakeGitHubClient(merged_pull={"html_url": url})
+        self.assertEqual(await self.env.run(github(client).merged_pull, BRANCH), url)
+        self.assertEqual(client.calls, [("find_merged_pull", "factory/ENG-12")])
+        self.assertEqual(await self.env.run(github(FakeGitHubClient()).merged_pull, BRANCH), "")
 
     async def test_plan_missing(self) -> None:
         for content in (None, "  \n"):

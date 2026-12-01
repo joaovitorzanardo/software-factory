@@ -8,8 +8,12 @@ from software_factory.orchestration.models import (
     MergeRequest,
     MergeResult,
     PullInfo,
+    SYNC_CONFLICT,
+    SYNC_MERGED,
+    SYNC_UP_TO_DATE,
     PullRequestRequest,
     RollbackResult,
+    SyncResult,
 )
 
 
@@ -72,6 +76,30 @@ class GitHubActivities:
             base_ref=base_ref,
             base_sha=await client.merge_base(base_ref, head_sha),
         )
+
+    @activity.defn
+    async def merged_pull(self, request: BranchRequest) -> str:
+        """URL da PR de factory/<ID> já mergeada, ou "" se não há."""
+        client = await self.clients(request.target.repo)
+        pull = await client.find_merged_pull(plan_branch(request.identifier))
+        return pull["html_url"] if pull else ""
+
+    @activity.defn
+    async def sync_branch(self, request: BranchRequest) -> SyncResult:
+        """Merge da branch default em factory/<ID>, no servidor do GitHub (sem force push).
+
+        Idempotente: depois de um merge feito, o retry recebe 204 (`up_to_date`)."""
+        branch = plan_branch(request.identifier)
+        client = await self.clients(request.target.repo)
+        base = await client.default_branch()
+        sha = await client.merge_branches(branch, base, f"merge: {base} em {branch}")
+        if sha is None:
+            activity.logger.info("conflito ao mergear %s em %s", base, branch)
+            return SyncResult(SYNC_CONFLICT, base)
+        if not sha:
+            return SyncResult(SYNC_UP_TO_DATE, base)
+        activity.logger.info("%s mergeada em %s: %s", base, branch, sha)
+        return SyncResult(SYNC_MERGED, base, sha)
 
     @activity.defn
     async def merge_pull_request(self, request: MergeRequest) -> MergeResult:

@@ -10,6 +10,9 @@ from temporalio.worker import Worker
 
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import (
+    ConflictResolution,
+    ResolveConflictsRequest,
+    SyncResult,
     AnalyzeRequest,
     BranchRequest,
     Clarification,
@@ -97,6 +100,11 @@ class FakeActivities:
         self.fail_analysis_times = fail_analysis_times
         # Responde no primeiro poll da espera, com o id devolvido pelo post_comment.
         self.answer_on_poll = answer_on_poll
+        # Resultado de cada sync_branch, em ordem; esgotados, up_to_date.
+        self.syncs: list[SyncResult] = []
+        # Resultado (ou exceção) de cada resolve_conflicts; esgotados, resolvido.
+        self.resolutions: list = []
+        self.conflict_requests: list[ResolveConflictsRequest] = []
         self.client: Client | None = None
         self.calls: list[str] = []
         self.moves: list[MoveIssueRequest] = []
@@ -231,6 +239,24 @@ class FakeActivities:
             return request.base_sha
         return f"{request.base_sha}-new"
 
+    @activity.defn(name="sync_branch")
+    async def sync_branch(self, request: BranchRequest) -> SyncResult:
+        self.calls.append("sync_branch")
+        if self.syncs:
+            return self.syncs.pop(0)
+        return SyncResult("up_to_date", "main")
+
+    @activity.defn(name="resolve_conflicts")
+    async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
+        self.calls.append("resolve_conflicts")
+        self.conflict_requests.append(request)
+        if not self.resolutions:
+            return ConflictResolution(("a.py",), (), SessionResult("Resolvido."))
+        resolution = self.resolutions.pop(0)
+        if isinstance(resolution, Exception):
+            raise resolution
+        return resolution
+
     @activity.defn(name="kill_sandbox")
     async def kill_sandbox(self, sandbox_id: str) -> None:
         self.calls.append("kill_sandbox")
@@ -266,6 +292,8 @@ def activities(fake: FakeActivities) -> list:
         fake.run_tests,
         fake.commit_implementation,
         fake.kill_sandbox,
+        fake.sync_branch,
+        fake.resolve_conflicts,
         fake.open_pull_request,
         fake.token_usage_report,
         fake.upsert_comment,
@@ -300,6 +328,7 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 "move_issue:In Progress",
                 "resolve_repo",
                 "plan_exists",
+                "sync_branch",
                 "create_sandbox",
                 "clone_branch",
                 "implement_plan",
@@ -417,6 +446,7 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 "move_issue:In Progress",
                 "resolve_repo",
                 "plan_exists",
+                "sync_branch",
                 "create_sandbox",
                 "clone_branch",
                 "implement_plan",
@@ -598,6 +628,76 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("open_pull_request", fake.calls)
         self.assertEqual(fake.calls.count("create_sandbox"), fake.calls.count("kill_sandbox"))
         self.assertEqual(fake.calls.count("implement_fix"), 1)
+
+    async def test_conflict_is_resolved_and_merge_pushed_before_implementing(self) -> None:
+        fake = FakeActivities()
+        fake.syncs = [SyncResult("conflict", "main")]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "pr_opened", PR_URL))
+        self.assertEqual(
+            fake.calls[:12],
+            [
+                "move_issue:In Progress",
+                "resolve_repo",
+                "plan_exists",
+                "sync_branch",
+                "create_sandbox",
+                "clone_branch",
+                "resolve_conflicts",
+                "commit_implementation",
+                "kill_sandbox",
+                "sync_branch",
+                "create_sandbox",
+                "clone_branch",
+            ],
+        )
+        self.assertTrue(fake.clone_requests[0].full_history)
+        self.assertFalse(fake.clone_requests[1].full_history)
+        self.assertEqual(fake.conflict_requests[0].base_branch, "main")
+        self.assertEqual(fake.conflict_requests[0].target, TARGET)
+        merge_commit = fake.commits[0]
+        self.assertEqual(merge_commit.message, "merge: main em factory/ENG-12")
+        self.assertEqual(merge_commit.base_sha, "sha-1")
+        self.assertFalse(merge_commit.require_changes)
+
+    async def test_unresolved_conflict_asks_and_answer_syncs_again(self) -> None:
+        fake = FakeActivities(answers=["resolvi à mão"])
+        fake.syncs = [SyncResult("conflict", "main")]
+        fake.resolutions = [
+            ConflictResolution(("a.py",), ("a.py",), SessionResult("Não deu."))
+        ]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.calls.count("sync_branch"), 2)
+        self.assertEqual(fake.calls.count("resolve_conflicts"), 1)
+        question = fake.comments[0].body
+        self.assertIn("`a.py`", question)
+        self.assertIn("Não deu.", question)
+        self.assertIn("`main`", question)
+        # Nada empurrado pela sessão que não resolveu: o primeiro commit é o da implementação.
+        self.assertEqual(fake.commits[0].message, "feat: implementa ENG-12")
+        clarification = fake.implement_requests[0].clarifications[0]
+        self.assertEqual(clarification.answer, "resolvi à mão")
+        self.assertIn("Conflito de merge", clarification.question)
+
+    async def test_failed_conflict_session_asks_and_stop_ends_without_implementing(self) -> None:
+        fake = FakeActivities(stop_after_checks=0)
+        fake.syncs = [SyncResult("conflict", "main")]
+        fake.resolutions = [ApplicationError("claude caiu", non_retryable=True)]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "stopped"))
+        self.assertIn("claude caiu", fake.comments[0].body)
+        self.assertNotIn("implement_plan", fake.calls)
+        self.assertEqual(fake.calls[-2:], ["token_usage_report:final=False", "upsert_comment"])
+
+    async def test_conflict_again_after_resolution_asks_without_new_session(self) -> None:
+        fake = FakeActivities(answers=["ok"])
+        fake.syncs = [SyncResult("conflict", "main"), SyncResult("conflict", "main")]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.calls.count("resolve_conflicts"), 1)
+        self.assertEqual(fake.calls.count("sync_branch"), 3)
+        self.assertIn("continuou depois de uma resolução", fake.comments[0].body)
 
     async def test_stops_while_waiting_for_answer(self) -> None:
         fake = FakeActivities(

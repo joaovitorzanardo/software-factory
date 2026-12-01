@@ -15,6 +15,9 @@ from temporalio.testing import ActivityEnvironment
 from software_factory.config import FactorySettings
 from software_factory.orchestration.activities import (
     ANALYSIS_PATH,
+    CONFLICT_PROMPT_PATH,
+    build_resolve_conflicts_prompt,
+    resolve_conflicts_command,
     FIX_DIR,
     FIX_PLAN_PATH,
     FIX_PROMPT_PATH,
@@ -47,6 +50,7 @@ from software_factory.orchestration.models import (
     Clarification,
     CommitImplementationRequest,
     CommitPlanRequest,
+    ConflictResolution,
     Denial,
     FixAnalysis,
     FixAttempt,
@@ -55,6 +59,7 @@ from software_factory.orchestration.models import (
     PlanIssueInput,
     PlanRequest,
     RepoTarget,
+    ResolveConflictsRequest,
     RunTestsRequest,
     SessionResult,
     TestRunResult,
@@ -488,7 +493,12 @@ class TestPermissionModes(unittest.TestCase):
     a lista restrita de ferramentas."""
 
     def test_writing_sessions_use_bypass(self) -> None:
-        for cmd in (implement_command(), fix_command(), review_fix_command()):
+        for cmd in (
+            implement_command(),
+            fix_command(),
+            review_fix_command(),
+            resolve_conflicts_command(),
+        ):
             with self.subTest(cmd=cmd):
                 self.assertIn("--permission-mode bypassPermissions", cmd)
                 self.assertNotIn("--allowedTools", cmd)
@@ -510,6 +520,9 @@ class TestPermissionModes(unittest.TestCase):
         prompts = (
             build_implement_prompt(ISSUE, "make test"),
             build_fix_prompt(FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test"),
+            build_resolve_conflicts_prompt(
+                ResolveConflictsRequest("sbx-1", ISSUE, TARGET, "main"), ("a.py",)
+            ),
         )
         for prompt in prompts:
             with self.subTest(prompt=prompt[:40]):
@@ -820,6 +833,16 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         for run in runs[1:]:
             self.assertEqual(run["cwd"], REPO_DIR)
 
+    async def test_clone_branch_full_history(self) -> None:
+        FakeSandbox.instance.commands.responses = {"rev-parse": "abc123\n"}
+        await self.env.run(
+            self.activities.clone_branch,
+            CloneBranchRequest("sbx-1", "ENG-12", TARGET, full_history=True),
+        )
+        clone = FakeSandbox.instance.commands.runs[0]["cmd"]
+        self.assertIn("git clone --branch factory/ENG-12", clone)
+        self.assertNotIn("--depth", clone)
+
     async def test_clone_branch_uses_target_repo(self) -> None:
         FakeSandbox.instance.commands.responses = {"rev-parse": "abc123\n"}
         await self.env.run(
@@ -1106,6 +1129,18 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("gh-token", run["cmd"])
             self.assertEqual(run["cwd"], REPO_DIR)
 
+    async def test_commit_implementation_commits_merge_in_progress(self) -> None:
+        await self.run_commit_implementation(
+            "def456\n",
+            "abc123\trefs/heads/factory/ENG-12\n",
+            message="merge: main em factory/ENG-12",
+            require_changes=False,
+        )
+        commit = next(r["cmd"] for r in FakeSandbox.instance.commands.runs if " commit " in r["cmd"])
+        # Com MERGE_HEAD, commita mesmo sem diferença contra o HEAD (commit de merge).
+        self.assertIn("git rev-parse -q --verify MERGE_HEAD", commit)
+        self.assertIn('-m "merge: main em factory/ENG-12"', commit)
+
     async def test_commit_implementation_idempotent_after_push(self) -> None:
         branch = await self.run_commit_implementation(
             "def456\n", "def456\trefs/heads/factory/ENG-12\n"
@@ -1124,6 +1159,82 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             await self.run_commit_implementation("def456\n", "zzz999\trefs/heads/factory/ENG-12\n")
         self.assertTrue(ctx.exception.non_retryable)
         self.assertFalse(any(" push " in cmd for cmd in self.commands()))
+
+    async def run_resolve_conflicts(
+        self, after_claude: dict[str, str], conflicted: str = "a.py\nsrc/b c.py\n"
+    ) -> ConflictResolution:
+        commands = FakeSandbox.instance.commands
+        commands.fail = {"merge --no-commit": ("", "CONFLICT", 1)}
+        commands.responses = {"--diff-filter=U": conflicted, "MERGE_HEAD": "yes"}
+
+        def on_run(cmd: str) -> None:
+            if "claude -p" in cmd:
+                commands.responses = {"--diff-filter=U": "", "MERGE_HEAD": "yes", **after_claude}
+
+        commands.on_run = on_run
+        commands.stdout = ""
+        original_run = commands.run
+
+        async def run(cmd: str, **kwargs: Any) -> FakeResult:
+            if "claude -p" in cmd:
+                commands.stdout = stream(RESULT_EVENT_OK)
+                try:
+                    return await original_run(cmd, **kwargs)
+                finally:
+                    commands.stdout = ""
+            return await original_run(cmd, **kwargs)
+
+        commands.run = run  # type: ignore[method-assign]
+        return await self.env.run(
+            self.activities.resolve_conflicts,
+            ResolveConflictsRequest("sbx-1", ISSUE, TARGET, "main"),
+        )
+
+    async def test_resolve_conflicts_merges_and_runs_claude(self) -> None:
+        result = await self.run_resolve_conflicts({})
+        self.assertEqual(
+            result, ConflictResolution(("a.py", "src/b c.py"), (), SessionResult("Ok."))
+        )
+        runs = FakeSandbox.instance.commands.runs
+        fetch = runs[0]
+        self.assertIn(
+            '"https://x-access-token:$GITHUB_TOKEN@github.com/acme/app.git"'
+            " +refs/heads/main:refs/remotes/origin/main",
+            fetch["cmd"],
+        )
+        self.assertEqual(fetch["envs"], {"GITHUB_TOKEN": "gh-token"})
+        self.assertIn(
+            "git -c core.hooksPath=/dev/null merge --no-commit --no-ff origin/main",
+            runs[1]["cmd"],
+        )
+        claude = next(r for r in runs if "claude -p" in r["cmd"])
+        self.assertIn("bypassPermissions", claude["cmd"])
+        prompt = FakeSandbox.instance.files.written[CONFLICT_PROMPT_PATH]
+        self.assertIn("- `src/b c.py`", prompt)
+        self.assertIn("origin/main", prompt)
+        grep = next(r["cmd"] for r in runs if " grep " in r["cmd"])
+        self.assertIn("-- a.py 'src/b c.py'", grep)
+        for run in runs:
+            self.assertNotIn("gh-token", run["cmd"])
+        self.assertFalse(any(" commit" in r["cmd"] or " push " in r["cmd"] for r in runs))
+
+    async def test_resolve_conflicts_reports_markers_left(self) -> None:
+        result = await self.run_resolve_conflicts({"grep -l": "a.py\n"})
+        self.assertEqual(result.unresolved, ("a.py",))
+
+    async def test_resolve_conflicts_reports_aborted_merge(self) -> None:
+        result = await self.run_resolve_conflicts({"MERGE_HEAD": "no"})
+        self.assertEqual(result.unresolved, ("(merge de origin/main desfeito)",))
+
+    async def test_resolve_conflicts_clean_merge_skips_claude(self) -> None:
+        commands = FakeSandbox.instance.commands
+        commands.responses = {"--diff-filter=U": ""}
+        result = await self.env.run(
+            self.activities.resolve_conflicts,
+            ResolveConflictsRequest("sbx-1", ISSUE, TARGET, "main"),
+        )
+        self.assertEqual(result, ConflictResolution())
+        self.assertFalse(any("claude -p" in cmd for cmd in self.commands()))
 
     def claude_writes(self, files_to_write: dict[str, str]) -> None:
         files = FakeSandbox.instance.files

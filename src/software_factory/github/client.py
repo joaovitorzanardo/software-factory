@@ -125,6 +125,22 @@ class GitHubClient:
         self._check(response)
         return True, ""
 
+    async def merge_branches(self, base: str, head: str, message: str) -> str | None:
+        """Merge de `head` em `base` feito no servidor (`POST /merges`).
+
+        Devolve o sha do commit de merge (201), "" se `base` já contém `head` (204) ou None em
+        conflito (409). Outros 4xx falham sem retry; 5xx e rate limit, com retry."""
+        response = await self._send(
+            "POST",
+            f"/repos/{self.repo}/merges",
+            json={"base": base, "head": head, "commit_message": message},
+        )
+        if response.status_code == 204:
+            return ""
+        if response.status_code == 409:
+            return None
+        return self._check(response).json()["sha"]
+
     async def create_pull(self, title: str, head: str, base: str, body: str) -> str:
         response = await self._request(
             "POST",

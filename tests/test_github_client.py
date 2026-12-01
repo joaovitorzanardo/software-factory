@@ -159,6 +159,40 @@ class TestGitHubClient(unittest.IsolatedAsyncioTestCase):
         self.assertIn("422", str(error))
 
 
+class TestGitHubClientMergeBranches(unittest.IsolatedAsyncioTestCase):
+    async def test_merged_returns_sha(self) -> None:
+        requests: list[httpx.Request] = []
+        client = make_client(httpx.Response(201, json={"sha": "m1"}), requests)
+        self.assertEqual(await client.merge_branches("factory/ENG-12", "main", "msg"), "m1")
+        request = requests[0]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(str(request.url), "https://api.github.com/repos/acme/app/merges")
+        self.assertEqual(
+            json.loads(request.content),
+            {"base": "factory/ENG-12", "head": "main", "commit_message": "msg"},
+        )
+
+    async def test_up_to_date(self) -> None:
+        client = make_client(httpx.Response(204), [])
+        self.assertEqual(await client.merge_branches("factory/ENG-12", "main", "msg"), "")
+
+    async def test_conflict(self) -> None:
+        client = make_client(httpx.Response(409, json={"message": "Merge conflict"}), [])
+        self.assertIsNone(await client.merge_branches("factory/ENG-12", "main", "msg"))
+
+    async def test_missing_branch_is_not_retryable(self) -> None:
+        client = make_client(httpx.Response(404, json={"message": "Base does not exist"}), [])
+        with self.assertRaises(ApplicationError) as ctx:
+            await client.merge_branches("factory/ENG-12", "main", "msg")
+        self.assertTrue(ctx.exception.non_retryable)
+
+    async def test_server_error_is_retryable(self) -> None:
+        client = make_client(httpx.Response(502, text="Bad Gateway"), [])
+        with self.assertRaises(ApplicationError) as ctx:
+            await client.merge_branches("factory/ENG-12", "main", "msg")
+        self.assertFalse(ctx.exception.non_retryable)
+
+
 class TestGitHubClientRollback(unittest.IsolatedAsyncioTestCase):
     async def test_close_pull(self) -> None:
         requests: list[httpx.Request] = []

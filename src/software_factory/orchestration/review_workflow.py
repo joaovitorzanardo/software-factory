@@ -154,7 +154,8 @@ class ReviewIssueWorkflow(SessionWorkflow):
     security + triagem). Achados `issue` viram issues de follow-up no Linear, `ask` vira
     pergunta no Linear e `fix` vira uma sessão de correção (testes vermelhos depois dela entram
     no loop de correção). Repete até a review aprovar; então faz squash merge no sha revisado e
-    move a issue para Done. MAX_REVIEW_ROUNDS rodadas seguidas sem aprovação viram pergunta.
+    move a issue para Done. Cada rodada começa com o merge da branch default em factory/<issue>
+    (conflito: sessão de resolução). MAX_REVIEW_ROUNDS rodadas seguidas sem aprovação viram pergunta.
     Issue fora de In Review: para (OUTCOME_STOPPED), sem merge. Em falha, sem compensação."""
 
     def __init__(self) -> None:
@@ -193,23 +194,24 @@ class ReviewIssueWorkflow(SessionWorkflow):
         while True:
             if not await self._still_in(issue, STATE_IN_REVIEW):
                 return await self._stopped(issue, follow_ups)
-            pull: PullInfo | None = await workflow.execute_activity(
-                "pull_request_info",
-                BranchRequest(issue.identifier, self.target),
-                start_to_close_timeout=QUICK_CALL_TIMEOUT,
-                retry_policy=QUICK_CALL_RETRY,
-                result_type=PullInfo,
-            )
+            pull = await self._pull_info(issue)
             if pull is None:
-                workflow.logger.info("%s sem PR aberta", issue.identifier)
-                await publish_token_usage(issue.issue_id)
-                return ReviewResult(issue.identifier, OUTCOME_NO_PR, follow_ups=tuple(follow_ups))
+                return await self._no_pr(issue, follow_ups)
             if fix_rounds >= MAX_REVIEW_ROUNDS:
                 question = review_stuck_question(fix_rounds, rounds[-1])
                 label = REVIEW_STUCK_QUESTION.format(n=fix_rounds)
                 if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
                     return await self._stopped(issue, follow_ups)
                 fix_rounds = 0
+            # Antes de clonar: o sha revisado (e mergeado) já inclui a branch default.
+            synced = await self._sync_branch(issue, STATE_IN_REVIEW)
+            if synced is None:
+                return await self._stopped(issue, follow_ups)
+            if synced:
+                # O merge mudou o head e o merge-base da PR.
+                pull = await self._pull_info(issue)
+                if pull is None:
+                    return await self._no_pr(issue, follow_ups)
 
             number = len(rounds) + 1
             reviewed = await self._review_session(issue, pull, rounds)
@@ -339,6 +341,20 @@ class ReviewIssueWorkflow(SessionWorkflow):
             label = f"Merge bloqueado: {merge.reason}"
             if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
                 return await self._stopped(issue, follow_ups)
+
+    async def _pull_info(self, issue: PlanIssueInput) -> PullInfo | None:
+        return await workflow.execute_activity(
+            "pull_request_info",
+            BranchRequest(issue.identifier, self.target),
+            start_to_close_timeout=QUICK_CALL_TIMEOUT,
+            retry_policy=QUICK_CALL_RETRY,
+            result_type=PullInfo,
+        )
+
+    async def _no_pr(self, issue: PlanIssueInput, follow_ups: list[str]) -> ReviewResult:
+        workflow.logger.info("%s sem PR aberta", issue.identifier)
+        await publish_token_usage(issue.issue_id)
+        return ReviewResult(issue.identifier, OUTCOME_NO_PR, follow_ups=tuple(follow_ups))
 
     async def _stopped(self, issue: PlanIssueInput, follow_ups: list[str]) -> ReviewResult:
         workflow.logger.info("%s saiu de %s; para a review", issue.identifier, STATE_IN_REVIEW)
