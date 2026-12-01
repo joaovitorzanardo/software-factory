@@ -15,6 +15,7 @@ from software_factory.orchestration.models import (
     CloneBranchRequest,
     CommentRequest,
     CommitImplementationRequest,
+    Denial,
     FixAnalysis,
     FixRequest,
     HumanAnswer,
@@ -26,6 +27,7 @@ from software_factory.orchestration.models import (
     RepoResolution,
     RepoTarget,
     RunTestsRequest,
+    SessionResult,
     TestRunResult,
     UsageReportRequest,
 )
@@ -59,8 +61,16 @@ class FakeActivities:
         fail_analysis_times: int = 0,
         answer_on_poll: str | None = None,
         repo_problem: str = "",
+        implement_denials: list[tuple[Denial, ...]] | None = None,
+        fix_denials: list[tuple[Denial, ...]] | None = None,
+        unchanged_commits: set[int] | None = None,
     ) -> None:
         self.repo_problem = repo_problem
+        # Negativas devolvidas por cada execução de implement_plan / implement_fix, em ordem.
+        self.implement_denials = list(implement_denials or [])
+        self.fix_denials = list(fix_denials or [])
+        # Commits (1 = o primeiro) em que a sessão não mudou nada: devolve o base_sha.
+        self.unchanged_commits = unchanged_commits or set()
         self.not_in_progress = not_in_progress
         self.no_plan = no_plan
         # Quantas execuções de run_tests vêm vermelhas antes do verde.
@@ -148,12 +158,13 @@ class FakeActivities:
         return f"sha-{self.clones}"
 
     @activity.defn(name="implement_plan")
-    async def implement_plan(self, request: ImplementRequest) -> str:
+    async def implement_plan(self, request: ImplementRequest) -> SessionResult:
         self.calls.append("implement_plan")
         self.implement_requests.append(request)
         if self.fail_implement:
             raise ApplicationError("claude falhou", non_retryable=True)
-        return "Implementado."
+        denied = self.implement_denials.pop(0) if self.implement_denials else ()
+        return SessionResult("Implementado.", denied)
 
     @activity.defn(name="analyze_failure")
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
@@ -167,13 +178,14 @@ class FakeActivities:
         return FixAnalysis("causa", plan="plano")
 
     @activity.defn(name="implement_fix")
-    async def implement_fix(self, request: FixRequest) -> str:
+    async def implement_fix(self, request: FixRequest) -> SessionResult:
         self.calls.append("implement_fix")
         self.fix_requests.append(request)
         if self.fail_fix_times > 0:
             self.fail_fix_times -= 1
             raise ApplicationError("claude estourou max turns", non_retryable=True)
-        return "Corrigido."
+        denied = self.fix_denials.pop(0) if self.fix_denials else ()
+        return SessionResult("Corrigido.", denied)
 
     @activity.defn(name="post_comment")
     async def post_comment(self, request: CommentRequest) -> str:
@@ -208,7 +220,9 @@ class FakeActivities:
         self.commits.append(request)
         if self.fail_commit:
             raise ApplicationError("push falhou", non_retryable=True)
-        return f"factory/{request.identifier}"
+        if len(self.commits) in self.unchanged_commits:
+            return request.base_sha
+        return f"{request.base_sha}-new"
 
     @activity.defn(name="kill_sandbox")
     async def kill_sandbox(self, sandbox_id: str) -> None:
@@ -605,6 +619,124 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.calls[-1], "kill_sandbox")
         self.assertIn("commit_implementation", fake.calls)
         self.assertNotIn("open_pull_request", fake.calls)
+
+
+    # Sessão bloqueada (negativa de permissão ou correção sem progresso): pergunta no Linear e a
+    # resposta dispara uma sessão só.
+
+    async def test_initial_denial_asks_before_pr(self) -> None:
+        fake = FakeActivities(implement_denials=[(DENIED,)], answers=["liberei"])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "pr_opened", PR_URL))
+        (comment,) = fake.comments
+        for text in ("implementação", "`Edit` em `.claude/commands/x.md`", "Implementado.",
+                     "nesta thread", "fora de In Progress e de volta"):
+            self.assertIn(text, comment.body)
+        self.assertEqual(fake.calls.count("implement_plan"), 2)
+        self.assertNotIn("analyze_failure", fake.calls)
+        self.assertEqual(fake.implement_requests[0].clarifications, ())
+        self.assertEqual(fake.implement_requests[1].clarifications[0].answer, "liberei")
+        # O trabalho parcial da sessão bloqueada fica num checkpoint wip, sem PR.
+        self.assertEqual(
+            fake.commits[0].message, "wip: tentativa 0 de ENG-12 (edição negada)"
+        )
+        self.assertLess(fake.calls.index("post_comment"), fake.calls.index("open_pull_request"))
+
+    async def test_initial_denial_without_changes_does_not_fail(self) -> None:
+        fake = FakeActivities(
+            implement_denials=[(DENIED,)], unchanged_commits={1}, answers=["liberei"]
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertFalse(fake.commits[0].require_changes)
+        self.assertEqual(len(fake.comments), 1)
+
+    async def test_initial_green_without_changes_still_fails(self) -> None:
+        fake = FakeActivities(unchanged_commits={1})
+
+        @activity.defn(name="commit_implementation")
+        async def commit_implementation(request: CommitImplementationRequest) -> str:
+            fake.commits.append(request)
+            if request.require_changes:
+                raise ApplicationError("Claude Code não fez mudanças", non_retryable=True)
+            return request.base_sha
+
+        fake.commit_implementation = commit_implementation  # type: ignore[method-assign]
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(fake)
+        self.assertTrue(fake.commits[0].require_changes)
+
+    async def test_fix_denial_with_partial_changes_keeps_checkpoint(self) -> None:
+        fake = FakeActivities(red_runs=2, fix_denials=[(DENIED,)], answers=["liberei"])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(
+            [c.message for c in fake.commits],
+            [
+                "wip: tentativa 0 de ENG-12 (testes vermelhos)",
+                "wip: tentativa 1 de ENG-12 (edição negada)",
+                "feat: implementa ENG-12",
+            ],
+        )
+        (comment,) = fake.comments
+        self.assertIn("correção (tentativa 1)", comment.body)
+        self.assertIn("`Edit` em `.claude/commands/x.md`", comment.body)
+        # A resposta roda uma correção com o mesmo plano, sem reanalisar.
+        self.assertEqual(fake.calls.count("analyze_failure"), 1)
+        self.assertEqual(fake.calls.count("implement_fix"), 2)
+        self.assertEqual(fake.fix_requests[1].plan, "plano")
+        self.assertEqual(fake.fix_requests[1].clarifications[0].answer, "liberei")
+
+    async def test_same_denial_after_answer_asks_again(self) -> None:
+        fake = FakeActivities(
+            red_runs=10, fix_denials=[(DENIED,), (DENIED,)], answers=["liberei", "agora vai"]
+        )
+        fake.red_runs = 3  # tentativa 0, correção negada, correção negada de novo; depois verde
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(len(fake.comments), 2)
+        self.assertTrue(all("`Edit` em `.claude/commands/x.md`" in c.body for c in fake.comments))
+        self.assertFalse(any("tentativas de correção" in c.body for c in fake.comments))
+        # Uma sessão por resposta, não uma rodada de MAX_FIX_ATTEMPTS.
+        self.assertEqual(fake.calls.count("implement_fix"), 3)
+        self.assertEqual(fake.calls.count("analyze_failure"), 1)
+
+    async def test_red_without_changes_asks(self) -> None:
+        fake = FakeActivities(red_runs=2, unchanged_commits={2}, answers=["olhe o fixture"])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        (comment,) = fake.comments
+        self.assertIn("não mudou nenhum arquivo", comment.body)
+        self.assertIn("Corrigido.", comment.body)
+        self.assertIn("FAILED test_a", comment.body)
+        self.assertEqual(fake.calls.count("analyze_failure"), 1)
+        self.assertEqual(fake.calls.count("implement_fix"), 2)
+
+    async def test_green_without_new_diff_after_checkpoint(self) -> None:
+        fake = FakeActivities(red_runs=1, unchanged_commits={2})
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.comments, [])
+        self.assertFalse(fake.commits[1].require_changes)
+
+    async def test_attempt_carries_session_diagnosis(self) -> None:
+        fake = FakeActivities(red_runs=3, unchanged_commits={2}, answers=["siga"])
+        await self.run_workflow(fake)
+        attempt = fake.analyze_requests[1].attempts[0]
+        self.assertEqual(attempt.summary, "Corrigido.")
+        self.assertFalse(attempt.changed)
+        self.assertEqual(attempt.denied, ())
+
+    async def test_stops_while_waiting_after_denial(self) -> None:
+        fake = FakeActivities(implement_denials=[(DENIED,)], stop_after_checks=0)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "stopped"))
+        self.assertEqual(len(fake.comments), 1)
+        self.assertEqual(fake.calls.count("implement_plan"), 1)
+        self.assertNotIn("open_pull_request", fake.calls)
+
+
+DENIED = Denial("Edit", ".claude/commands/x.md")
 
 
 if __name__ == "__main__":

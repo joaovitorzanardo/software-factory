@@ -24,13 +24,17 @@ from software_factory.orchestration.models import (
     Clarification,
     CommitImplementationRequest,
     CommitPlanRequest,
+    Denial,
     FixAnalysis,
+    FixAttempt,
     FixRequest,
     ImplementRequest,
     PlanIssueInput,
     PlanRequest,
     RunTestsRequest,
+    SessionResult,
     TestRunResult,
+    format_denials,
 )
 
 REPO_DIR = "/home/user/repo"
@@ -67,6 +71,14 @@ CLONE_BRANCH_DEPTH = 50
 GIT_NO_HOOKS = "git -c core.hooksPath=/dev/null"
 GIT_AUTHOR_NAME = "software-factory"
 GIT_AUTHOR_EMAIL = "software-factory@users.noreply.github.com"
+# Resumo da sessão que vai para o histórico do Temporal, os prompts seguintes e o Linear.
+SESSION_SUMMARY_CAP = 3000
+DENIAL_PATH_CAP = 300
+SECRET_RE = re.compile(
+    r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}"
+    r"|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|e2b_[A-Za-z0-9]{20,}"
+    r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@))"
+)
 
 
 def plan_path(identifier: str) -> str:
@@ -109,14 +121,23 @@ URL: {issue.url or "-"}
 """
 
 
+# Sessões que escrevem código: bypass, porque `--allowedTools` não libera caminhos protegidos do
+# Claude Code (`.claude/`, ...) e em `-p` a escrita neles é negada. Elas já têm Bash irrestrito
+# num sandbox descartável; o controle fica nos testes, na review e no merge. Em bypass o
+# `--allowedTools` não restringe nada: para tirar uma ferramenta, use `--disallowedTools`.
+BYPASS_PERMISSIONS = "--permission-mode bypassPermissions"
+
+
 def implement_command() -> str:
     return (
         f"cat {IMPLEMENT_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        ' --allowedTools "Read,Grep,Glob,Edit,Write,Bash"'
+        f" {BYPASS_PERMISSIONS}"
     )
 
 
-def build_implement_prompt(issue: PlanIssueInput, test_command: str) -> str:
+def build_implement_prompt(
+    issue: PlanIssueInput, test_command: str, clarifications: tuple[Clarification, ...] = ()
+) -> str:
     path = plan_path(issue.identifier)
     return f"""Implemente a issue abaixo seguindo o plano de implementação em `{path}`.
 
@@ -125,17 +146,19 @@ def build_implement_prompt(issue: PlanIssueInput, test_command: str) -> str:
 - Os testes do repo rodam com `{test_command}`; rode até ficar verde antes de terminar.
 - Faça um commit local por tarefa concluída.
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
+- {PROTECTED_AGENT_CONFIG}
 - Pode haver trabalho parcial de uma tentativa anterior: confira `git log` e `git status`
   antes de começar e continue de onde parou.
 - Não faça perguntas; termine com um resumo do que foi implementado.
+- Respeite as decisões da pessoa listadas abaixo, se houver.
 
-## Issue {issue.identifier}: {issue.title}
+{_clarifications_section(clarifications)}{_issue_section(issue)}"""
 
-URL: {issue.url or "-"}
 
-{issue.description or "(sem descrição)"}
-"""
-
+PROTECTED_AGENT_CONFIG = (
+    "Não edite `.claude/settings*.json` nem hooks (do Claude Code ou do git), a menos que a "
+    "issue peça explicitamente."
+)
 
 _NO_TEST_TAMPERING = (
     "Proibido apagar, pular ou afrouxar testes (nada de `skip`, `xfail`, remover asserts) "
@@ -176,19 +199,29 @@ def analyze_command() -> str:
 def fix_command() -> str:
     return (
         f"cat {FIX_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        ' --allowedTools "Read,Grep,Glob,Skill,Edit,Write,Bash"'
+        f" {BYPASS_PERMISSIONS}"
     )
+
+
+def _attempt_section(attempt: FixAttempt) -> str:
+    text = f"### Tentativa #{attempt.number}\n\nAnálise:\n\n{attempt.analysis}\n\n"
+    if attempt.summary:
+        text += f"Resumo final da sessão de correção:\n\n{_fence(attempt.summary)}\n\n"
+    if attempt.denied:
+        text += (
+            "O Claude Code negou estas ferramentas na sessão de correção (a mudança não foi "
+            f"feita): {format_denials(attempt.denied)}\n\n"
+        )
+    if not attempt.changed:
+        text += "A sessão de correção não mudou nenhum arquivo.\n\n"
+    return text + f"Saída dos testes depois da correção:\n\n{_fence(attempt.test_output)}"
 
 
 def build_analyze_prompt(request: AnalyzeRequest, test_command: str) -> str:
     issue = request.issue
     attempts = ""
     if request.attempts:
-        items = "\n\n".join(
-            f"### Tentativa #{a.number}\n\nAnálise:\n\n{a.analysis}\n\n"
-            f"Saída dos testes depois da correção:\n\n{_fence(a.test_output)}"
-            for a in request.attempts
-        )
+        items = "\n\n".join(_attempt_section(a) for a in request.attempts)
         attempts = f"## Tentativas anteriores\n\n{items}\n\n"
     return f"""Os testes do repo falharam depois da implementação da issue abaixo. Ache a causa raiz e planeje a correção.
 
@@ -224,6 +257,7 @@ def build_fix_prompt(request: FixRequest, test_command: str) -> str:
 - Faça um commit local por tarefa concluída.
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
 - {_NO_TEST_TAMPERING}
+- {PROTECTED_AGENT_CONFIG}
 - Respeite as decisões da pessoa listadas abaixo, se houver.
 - Não faça perguntas; termine com um resumo do que foi corrigido.
 
@@ -239,8 +273,8 @@ async def install_skills(sandbox: Any) -> None:
         await sandbox.files.write(f"{SKILLS_DEST_DIR}/{relative}", source.read_text())
 
 
-def parse_result(stdout: str) -> str:
-    """Extrai o texto do evento `result` do stream-json do Claude Code."""
+def _final_result(stdout: str) -> dict[str, Any]:
+    """Último evento `result` do stream-json; levanta se a sessão não terminou com sucesso."""
     result: dict[str, Any] | None = None
     for line in stdout.splitlines():
         try:
@@ -253,7 +287,43 @@ def parse_result(stdout: str) -> str:
         raise ApplicationError("Claude Code terminou sem evento result")
     if result.get("subtype") != "success" or result.get("is_error") or not result.get("result"):
         raise ApplicationError(f"Claude Code falhou: {result.get('subtype')}")
-    return result["result"]
+    return result
+
+
+def parse_result(stdout: str) -> str:
+    """Extrai o texto do evento `result` do stream-json do Claude Code."""
+    return _final_result(stdout)["result"]
+
+
+def redact(text: str) -> str:
+    """Troca por `[redigido]` o que parece token (GitHub, Anthropic, Linear, E2B, URL com
+    credencial): o resumo da sessão vai para o histórico do Temporal e para o Linear."""
+    return SECRET_RE.sub("[redigido]", text)
+
+
+def _denial(entry: Any) -> Denial:
+    tool = str(entry.get("tool_name") or "?") if isinstance(entry, dict) else "?"
+    tool_input = entry.get("tool_input") if isinstance(entry, dict) else None
+    path = None
+    if isinstance(tool_input, dict):
+        raw = next(
+            (tool_input[k] for k in ("file_path", "notebook_path", "path") if tool_input.get(k)),
+            None,
+        )
+        if isinstance(raw, str):
+            path = raw.removeprefix(f"{REPO_DIR}/")[:DENIAL_PATH_CAP]
+    return Denial(tool[:DENIAL_PATH_CAP], path)
+
+
+def parse_session_result(stdout: str) -> SessionResult:
+    """Resumo e negativas de permissão do evento `result`. A negativa vem em
+    `permission_denials` mesmo com o subtipo `success` (a sessão segue e termina normalmente)."""
+    result = _final_result(stdout)
+    denials = result.get("permission_denials")
+    denied = tuple(
+        dict.fromkeys(_denial(entry) for entry in denials if entry)
+    ) if isinstance(denials, list) else ()
+    return SessionResult(redact(result["result"])[:SESSION_SUMMARY_CAP], denied)
 
 
 async def _run_with_heartbeat(
@@ -489,16 +559,18 @@ class SandboxActivities:
         return await git(f"git rev-parse refs/remotes/origin/{branch}")
 
     @activity.defn
-    async def implement_plan(self, request: ImplementRequest) -> str:
+    async def implement_plan(self, request: ImplementRequest) -> SessionResult:
         sandbox = await self._connect(request.sandbox_id)
         await sandbox.files.write(
             IMPLEMENT_PROMPT_PATH,
-            build_implement_prompt(request.issue, request.target.test_command),
+            build_implement_prompt(
+                request.issue, request.target.test_command, request.clarifications
+            ),
         )
         result = await self._run_claude(
             sandbox, implement_command(), IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return parse_result(result.stdout)
+        return parse_session_result(result.stdout)
 
     @activity.defn
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
@@ -533,7 +605,7 @@ class SandboxActivities:
         return FixAnalysis(analysis=analysis, plan=plan)
 
     @activity.defn
-    async def implement_fix(self, request: FixRequest) -> str:
+    async def implement_fix(self, request: FixRequest) -> SessionResult:
         sandbox = await self._connect(request.sandbox_id)
         await install_skills(sandbox)
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
@@ -542,7 +614,7 @@ class SandboxActivities:
             FIX_PROMPT_PATH, build_fix_prompt(request, request.target.test_command)
         )
         result = await self._run_claude(sandbox, fix_command(), IMPLEMENT_COMMAND_TIMEOUT_S)
-        return parse_result(result.stdout)
+        return parse_session_result(result.stdout)
 
     @activity.defn
     async def run_tests(self, request: RunTestsRequest) -> TestRunResult:
@@ -570,6 +642,8 @@ class SandboxActivities:
 
     @activity.defn
     async def commit_implementation(self, request: CommitImplementationRequest) -> str:
+        """Commita o que sobrou e empurra para factory/<ID>; devolve o HEAD local (igual ao
+        `base_sha` = a sessão não mudou nada)."""
         branch = plan_branch(request.identifier)
         sandbox = await self._connect(request.sandbox_id)
         repo = request.target.repo
@@ -589,13 +663,13 @@ class SandboxActivities:
         if local_sha == request.base_sha:
             if request.require_changes:
                 raise ApplicationError("Claude Code não fez mudanças", non_retryable=True)
-            return branch
+            return local_sha
         remote = await git(
             f"git ls-remote --heads {url} refs/heads/{branch}", envs=token_env
         )
         remote_sha = remote.split()[0] if remote else ""
         if remote_sha == local_sha:
-            return branch  # retry depois de um push que já aconteceu
+            return local_sha  # retry depois de um push que já aconteceu
         if remote_sha != request.base_sha:
             raise ApplicationError(
                 f"branch {branch} mudou no remoto desde o clone", non_retryable=True
@@ -603,7 +677,7 @@ class SandboxActivities:
         await git(
             f"{GIT_NO_HOOKS} push {url} HEAD:refs/heads/{branch}", envs=token_env
         )
-        return branch
+        return local_sha
 
     @activity.defn
     async def kill_sandbox(self, sandbox_id: str) -> None:

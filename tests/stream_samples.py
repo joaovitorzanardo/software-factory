@@ -48,3 +48,43 @@ RESULT_EVENT = {
         "output_tokens": 175,
     },
 }
+
+# Edição negada (capturado em 2026-12-01 no template `claude` do E2B, Claude Code 2.1.332, com
+# `--allowedTools "Read,Grep,Glob,Edit,Write,Bash"`): o subtipo é `success` mesmo com a negativa;
+# a edição em `notes.md` passou e a de `.claude/` não. Encurtado.
+DENIED_RESULT_EVENT = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "num_turns": 7,
+    "stop_reason": "end_turn",
+    "terminal_reason": "completed",
+    "result": (
+        "I changed `notes.md` but not `.claude/commands/research-week.md`. Editing the command"
+        " file was blocked by a permission prompt that wasn't granted."
+    ),
+    "permission_denials": [
+        {
+            "tool_name": "Edit",
+            "tool_use_id": "toolu_01NVobna6De1rAYySUVxpyKC",
+            "tool_input": {
+                "file_path": "/home/user/repo/.claude/commands/research-week.md",
+                "old_string": "OLD",
+                "new_string": "NEW",
+                "replace_all": False,
+            },
+        }
+    ],
+}
+
+# Mesma sessão com `--permission-mode bypassPermissions`: as duas edições passaram.
+BYPASS_RESULT_EVENT = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "num_turns": 6,
+    "stop_reason": "end_turn",
+    "terminal_reason": "completed",
+    "result": "Both files now have `OLD` replaced with `NEW`.",
+    "permission_denials": [],
+}

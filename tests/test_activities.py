@@ -25,8 +25,19 @@ from software_factory.orchestration.activities import (
     build_analyze_prompt,
     build_fix_prompt,
     build_implement_prompt,
+    analyze_command,
     build_plan_prompt,
+    fix_command,
+    implement_command,
+    parse_session_result,
+    plan_command,
     plan_path,
+    SESSION_SUMMARY_CAP,
+)
+from software_factory.orchestration.review_activities import (
+    review_fix_command,
+    review_lens_command,
+    review_triage_command,
 )
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.models import (
@@ -36,6 +47,7 @@ from software_factory.orchestration.models import (
     Clarification,
     CommitImplementationRequest,
     CommitPlanRequest,
+    Denial,
     FixAnalysis,
     FixAttempt,
     FixRequest,
@@ -44,11 +56,18 @@ from software_factory.orchestration.models import (
     PlanRequest,
     RepoTarget,
     RunTestsRequest,
+    SessionResult,
     TestRunResult,
     UsageAlert,
 )
 from software_factory.orchestration.token_usage import TokenCounts
-from tests.stream_samples import INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT
+from tests.stream_samples import (
+    ASSISTANT_EVENT,
+    BYPASS_RESULT_EVENT,
+    DENIED_RESULT_EVENT,
+    INIT_EVENT,
+    RESULT_EVENT,
+)
 
 SETTINGS = FactorySettings(
     e2b_api_key="e2b-key",
@@ -366,6 +385,14 @@ class TestBuildImplementPrompt(unittest.TestCase):
         issue = PlanIssueInput("issue-1", "ENG-12", "Título", None, None)
         self.assertIn("sem descrição", build_implement_prompt(issue, "make test"))
 
+    def test_implement_prompt_with_clarifications(self) -> None:
+        prompt = build_implement_prompt(
+            ISSUE, "make test", (Clarification("Sessão bloqueada", "liberei o arquivo"),)
+        )
+        self.assertIn("Decisões da pessoa", prompt)
+        self.assertIn("liberei o arquivo", prompt)
+        self.assertNotIn("Decisões da pessoa", build_implement_prompt(ISSUE, "make test"))
+
 
 class TestFixPrompts(unittest.TestCase):
     def test_analyze_prompt(self) -> None:
@@ -380,6 +407,27 @@ class TestFixPrompts(unittest.TestCase):
                      "Usar bcrypt?", "Sim", "python -m pytest", "docs/superpowers/plans/ENG-12.md"):
             self.assertIn(text, prompt)
         self.assertIn("apagar, pular ou afrouxar testes", prompt)
+
+    def test_analyze_prompt_shows_session_diagnosis(self) -> None:
+        attempt = FixAttempt(
+            1, "faltava hash", "FAILED test_hash", summary="não consegui editar",
+            denied=(Denial("Edit", ".claude/commands/x.md"), Denial("Bash", None)),
+            changed=False,
+        )
+        prompt = build_analyze_prompt(
+            AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET, attempts=(attempt,)), "make test"
+        )
+        for text in ("não consegui editar", "`Edit` em `.claude/commands/x.md`", "`Bash`",
+                     "não mudou nenhum arquivo"):
+            self.assertIn(text, prompt)
+
+    def test_analyze_prompt_omits_empty_diagnosis(self) -> None:
+        attempt = FixAttempt(1, "faltava hash", "FAILED test_hash")
+        prompt = build_analyze_prompt(
+            AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET, attempts=(attempt,)), "make test"
+        )
+        self.assertNotIn("negad", prompt)
+        self.assertNotIn("não mudou nenhum arquivo", prompt)
 
     def test_analyze_prompt_omits_empty_sections(self) -> None:
         prompt = build_analyze_prompt(AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET), "make test")
@@ -401,6 +449,95 @@ class TestFixPrompts(unittest.TestCase):
         )
         self.assertIn("`.factory.toml`", prompt)
         self.assertNotIn("TEST_COMMAND", prompt)
+
+
+class TestPermissionModes(unittest.TestCase):
+    """Sessões que escrevem código rodam em bypass (podem editar `.claude/`); as demais mantêm
+    a lista restrita de ferramentas."""
+
+    def test_writing_sessions_use_bypass(self) -> None:
+        for cmd in (implement_command(), fix_command(), review_fix_command()):
+            with self.subTest(cmd=cmd):
+                self.assertIn("--permission-mode bypassPermissions", cmd)
+                self.assertNotIn("--allowedTools", cmd)
+
+    def test_other_sessions_keep_allowed_tools(self) -> None:
+        commands = (
+            plan_command("ENG-12"),
+            analyze_command(),
+            review_lens_command("/home/user/p.md"),
+            review_triage_command(),
+        )
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertIn("--allowedTools", cmd)
+                self.assertNotIn("bypassPermissions", cmd)
+                self.assertNotIn("--permission-mode", cmd)
+
+    def test_writing_prompts_protect_claude_settings(self) -> None:
+        prompts = (
+            build_implement_prompt(ISSUE, "make test"),
+            build_fix_prompt(FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test"),
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt[:40]):
+                self.assertIn("`.claude/settings*.json`", prompt)
+                self.assertIn("hooks", prompt)
+
+
+class TestParseSessionResult(unittest.TestCase):
+    def test_denial_with_success_subtype(self) -> None:
+        result = parse_session_result(stream(INIT_EVENT, DENIED_RESULT_EVENT))
+        self.assertEqual(result.denied, (Denial("Edit", ".claude/commands/research-week.md"),))
+        self.assertTrue(result.permission_denied)
+        self.assertIn("notes.md", result.summary)
+
+    def test_no_denial(self) -> None:
+        result = parse_session_result(stream(BYPASS_RESULT_EVENT))
+        self.assertEqual(result, SessionResult("Both files now have `OLD` replaced with `NEW`."))
+        self.assertFalse(result.permission_denied)
+
+    def test_denial_without_path(self) -> None:
+        event = {
+            **BYPASS_RESULT_EVENT,
+            "permission_denials": [
+                {"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "rm -rf /"}},
+                {"tool_name": "WebFetch", "tool_use_id": "t2"},
+            ],
+        }
+        result = parse_session_result(stream(event))
+        self.assertEqual(result.denied, (Denial("Bash", None), Denial("WebFetch", None)))
+
+    def test_repeated_denials_are_deduplicated(self) -> None:
+        denial = DENIED_RESULT_EVENT["permission_denials"][0]
+        event = {
+            **DENIED_RESULT_EVENT,
+            "permission_denials": [denial, {**denial, "tool_use_id": "outro"}],
+        }
+        self.assertEqual(len(parse_session_result(stream(event)).denied), 1)
+
+    def test_path_outside_repo_is_kept_absolute(self) -> None:
+        denial = {"tool_name": "Write", "tool_input": {"file_path": "/etc/passwd"}}
+        event = {**BYPASS_RESULT_EVENT, "permission_denials": [denial]}
+        self.assertEqual(parse_session_result(stream(event)).denied, (Denial("Write", "/etc/passwd"),))
+
+    def test_summary_is_capped_and_redacted(self) -> None:
+        secret = "ghs_" + "a" * 36
+        text = f"token {secret} sk-ant-oat01-{'b' * 40} lin_api_{'c' * 40} " + "x" * 10000
+        result = parse_session_result(stream({**BYPASS_RESULT_EVENT, "result": text}))
+        self.assertLessEqual(len(result.summary), SESSION_SUMMARY_CAP)
+        self.assertNotIn(secret, result.summary)
+        self.assertNotIn("sk-ant-oat01-b", result.summary)
+        self.assertNotIn("lin_api_c", result.summary)
+        self.assertIn("[redigido]", result.summary)
+
+    def test_error_subtype_raises(self) -> None:
+        with self.assertRaises(ApplicationError):
+            parse_session_result(stream({"type": "result", "subtype": "error_max_turns"}))
+
+    def test_missing_result_raises(self) -> None:
+        with self.assertRaises(ApplicationError):
+            parse_session_result(stream(INIT_EVENT))
 
 
 class TestPlanPath(unittest.TestCase):
@@ -681,12 +818,12 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         result = await self.env.run(
             self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
         )
-        self.assertEqual(result, "Implementado.")
+        self.assertEqual(result, SessionResult("Implementado."))
         self.assertIn("ENG-12", FakeSandbox.instance.files.written["/home/user/implement-prompt.md"])
         (run,) = FakeSandbox.instance.commands.runs
         self.assertIn("cat /home/user/implement-prompt.md | claude -p", run["cmd"])
         self.assertIn("--output-format stream-json", run["cmd"])
-        self.assertIn("Bash", run["cmd"])
+        self.assertIn("--permission-mode bypassPermissions", run["cmd"])
         self.assertEqual(run["cwd"], REPO_DIR)
         self.assertTrue(self.heartbeats)
 
@@ -711,7 +848,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             self.with_notifier(notifier).implement_plan,
             ImplementRequest("sbx-1", ISSUE, TARGET),
         )
-        self.assertEqual(result, "Implementado.")
+        self.assertEqual(result, SessionResult("Implementado."))
         source = f"{self.env.info.workflow_id}/{self.env.info.activity_type}"
         self.assertEqual(notifier.alerts, [UsageAlert("five_hour", 0.85, USAGE_RESET, source)])
 
@@ -724,7 +861,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             self.with_notifier(notifier).implement_plan,
             ImplementRequest("sbx-1", ISSUE, TARGET),
         )
-        self.assertEqual(result, "Implementado.")
+        self.assertEqual(result, SessionResult("Implementado."))
         self.assertEqual(len(notifier.alerts), 1)
 
     async def test_usage_watcher_error_does_not_fail_session(self) -> None:
@@ -740,7 +877,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
                 self.with_notifier(notifier).implement_plan,
                 ImplementRequest("sbx-1", ISSUE, TARGET),
             )
-        self.assertEqual(result, "Ok.")
+        self.assertEqual(result, SessionResult("Ok."))
 
     def with_store(
         self, store: TokenStore, workflow_id: str = "implement-issue-abc", **kwargs: Any
@@ -795,7 +932,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             result = await env.run(
                 activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
             )
-        self.assertEqual(result, "Ok.")
+        self.assertEqual(result, SessionResult("Ok."))
 
     async def test_no_record_outside_issue_workflow(self) -> None:
         store = self.new_store()
@@ -807,7 +944,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             result = await env.run(
                 activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
             )
-        self.assertEqual(result, "Ok.")
+        self.assertEqual(result, SessionResult("Ok."))
         record.assert_not_called()
 
     async def test_usage_alert_still_fires(self) -> None:
@@ -839,7 +976,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         result = await self.env.run(
             self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
         )
-        self.assertEqual(result, "Implementado.")
+        self.assertEqual(result, SessionResult("Implementado."))
 
     async def test_run_tests_green(self) -> None:
         FakeSandbox.instance.commands.stdout = "5 passed"
@@ -910,7 +1047,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         result = await self.run_commit_implementation(
             "abc123\n", "abc123\trefs/heads/factory/ENG-12\n", require_changes=False
         )
-        self.assertEqual(result, "factory/ENG-12")
+        self.assertEqual(result, "abc123")
         runs = FakeSandbox.instance.commands.runs
         self.assertFalse(any(" push " in r["cmd"] for r in runs))
         self.assertFalse(any("ls-remote" in r["cmd"] for r in runs))
@@ -919,7 +1056,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         branch = await self.run_commit_implementation(
             "def456\n", "abc123\trefs/heads/factory/ENG-12\n"
         )
-        self.assertEqual(branch, "factory/ENG-12")
+        self.assertEqual(branch, "def456")
         runs = FakeSandbox.instance.commands.runs
         self.assertEqual(runs[0]["cmd"], "git add -A")
         self.assertIn(
@@ -941,7 +1078,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         branch = await self.run_commit_implementation(
             "def456\n", "def456\trefs/heads/factory/ENG-12\n"
         )
-        self.assertEqual(branch, "factory/ENG-12")
+        self.assertEqual(branch, "def456")
         self.assertFalse(any(" push " in cmd for cmd in self.commands()))
 
     async def test_commit_implementation_rejects_no_changes(self) -> None:
@@ -1004,7 +1141,21 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(files[FIX_PLAN_PATH], "plano")
         self.assertEqual(files[ANALYSIS_PATH], "causa")
         self.assertIn(FIX_PROMPT_PATH, files)
-        self.assertEqual(result, "<texto do result>")
+        self.assertEqual(result, SessionResult("<texto do result>"))
+
+    async def test_implement_fix_reports_denial(self) -> None:
+        FakeSandbox.instance.commands.stdout = stream(DENIED_RESULT_EVENT)
+        result = await self.env.run(
+            self.activities.implement_fix, FixRequest("sbx-1", ISSUE, "causa", "plano", TARGET)
+        )
+        self.assertEqual(result.denied, (Denial("Edit", ".claude/commands/research-week.md"),))
+
+    async def test_implement_plan_reports_denial(self) -> None:
+        FakeSandbox.instance.commands.stdout = stream(DENIED_RESULT_EVENT)
+        result = await self.env.run(
+            self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
+        )
+        self.assertTrue(result.permission_denied)
 
     async def test_kill_sandbox(self) -> None:
         await self.env.run(self.activities.kill_sandbox, "sbx-1")

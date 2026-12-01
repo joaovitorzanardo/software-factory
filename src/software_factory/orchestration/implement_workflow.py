@@ -88,8 +88,8 @@ class ImplementIssueWorkflow(SessionWorkflow):
             return ImplementResult(issue.identifier, OUTCOME_NO_PLAN)
 
 
-        tests = await self._implement_session(issue, attempt=0)
-        green = await self._fix_until_green(issue, tests, STATE_IN_PROGRESS)
+        outcome = await self._implement_session(issue, attempt=0)
+        green = await self._fix_until_green(issue, outcome, STATE_IN_PROGRESS)
         if green is None:
             await publish_token_usage(issue.issue_id)
             return ImplementResult(issue.identifier, OUTCOME_STOPPED)

@@ -8,14 +8,21 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from software_factory.orchestration.activities import (
+    BYPASS_PERMISSIONS,
     GIT_COMMAND_TIMEOUT_S,
     IMPLEMENT_COMMAND_TIMEOUT_S,
     REPO_DIR,
     SandboxActivities,
     install_skills,
     parse_result,
+    parse_session_result,
 )
-from software_factory.orchestration.models import ReviewFixRequest, ReviewReport, ReviewRequest
+from software_factory.orchestration.models import (
+    ReviewFixRequest,
+    ReviewReport,
+    ReviewRequest,
+    SessionResult,
+)
 from software_factory.orchestration.review_prompts import (
     CORRECTNESS_PATH,
     REVIEW_DIR,
@@ -37,7 +44,6 @@ REVIEW_FIX_PROMPT_PATH = "/home/user/review-fix-prompt.md"
 REVIEW_LENS_TIMEOUT_S = 12 * 60
 REVIEW_TRIAGE_TIMEOUT_S = 10 * 60
 REVIEW_TOOLS = "Read,Grep,Glob,Skill,Bash,Write"
-REVIEW_FIX_TOOLS = "Read,Grep,Glob,Skill,Edit,Write,Bash"
 # O SHA vai para comando shell e prompts: só hex.
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 
@@ -58,7 +64,11 @@ def review_triage_command() -> str:
 
 
 def review_fix_command() -> str:
-    return _claude_command(REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_TOOLS)
+    # Escreve código como a correção do loop: bypass (ver BYPASS_PERMISSIONS).
+    return (
+        f"cat {REVIEW_FIX_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
+        f" {BYPASS_PERMISSIONS}"
+    )
 
 
 class ReviewActivities:
@@ -126,8 +136,9 @@ class ReviewActivities:
         return dataclasses.replace(parse_review(text), sensitive_files=sensitive)
 
     @activity.defn
-    async def implement_review_fix(self, request: ReviewFixRequest) -> str:
-        """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes)."""
+    async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:
+        """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
+        negativas de permissão."""
         sandbox = await self.sandbox._connect(request.sandbox_id)
         await install_skills(sandbox)
         await sandbox.files.write(
@@ -137,4 +148,4 @@ class ReviewActivities:
         result = await self.sandbox._run_claude(
             sandbox, review_fix_command(), IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return parse_result(result.stdout)
+        return parse_session_result(result.stdout)
