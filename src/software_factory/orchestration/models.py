@@ -265,6 +265,16 @@ class RollbackResult:
 
 
 @dataclass(frozen=True)
+class CancelResult:
+    identifier: str
+    # Workflow ids interrompidos.
+    stopped: tuple[str, ...] = ()
+    rollback: RollbackResult | None = None
+    # Motivo de não ter limpado o repo (repo não resolvido).
+    problem: str = ""
+
+
+@dataclass(frozen=True)
 class PullInfo:
     number: int
     url: str

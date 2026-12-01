@@ -1,9 +1,18 @@
-"""Cancelamento de workflow: reconhecer o erro e não seguir depois de uma activity que terminou.
+"""Cancelamento de workflow: reconhecer o erro, não seguir depois de uma activity que terminou e
+o comentário do cancelamento da issue.
 
-Sem dependências do projeto: importado por `sessions.py`, `workflow.py` e `token_reporting.py`."""
+Só depende de `models.py` (sem imports do projeto): importado por `sessions.py`, `workflow.py` e
+`token_reporting.py`."""
+
+from collections.abc import Sequence
 
 from temporalio import workflow
 from temporalio.exceptions import CancelledError, is_cancelled_exception
+
+with workflow.unsafe.imports_passed_through():
+    from software_factory.orchestration.models import RollbackResult
+
+CANCEL_WORKFLOW_PREFIX = "cancel-issue"
 
 
 def is_cancellation(error: BaseException) -> bool:
@@ -21,3 +30,32 @@ def raise_if_cancelled() -> None:
     `finally`, isto o faz valer de novo em qualquer desfecho."""
     if workflow.cancellation_reason() is not None:
         raise CancelledError("workflow cancelado")
+
+
+def render_cancel_comment(
+    identifier: str,
+    stopped: Sequence[str],
+    rollback: RollbackResult | None,
+    problem: str,
+) -> str | None:
+    """Comentário do cancelamento; None quando não há nada a relatar."""
+    if not stopped and (rollback is None or not rollback.changed):
+        return None
+    lines = [f"**software-factory cancelou a execução de {identifier}.**", ""]
+    if stopped:
+        lines.append(f"- Etapas interrompidas: {', '.join(stopped)}")
+    else:
+        lines.append("- Nenhuma etapa estava rodando.")
+    if rollback is not None:
+        if rollback.closed_pull:
+            lines.append(f"- PR fechada: {rollback.closed_pull}")
+        if rollback.merged_pull:
+            lines.append(
+                f"- A PR {rollback.merged_pull} já tinha sido mergeada: "
+                "a branch default **não** foi revertida."
+            )
+        if rollback.branch_deleted:
+            lines.append(f"- Branch `factory/{identifier}` apagada.")
+    if problem:
+        lines.append(f"- Não limpei o repo: {problem}")
+    return "\n".join(lines)

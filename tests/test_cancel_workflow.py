@@ -1,0 +1,131 @@
+import unittest
+import uuid
+
+from temporalio import activity
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
+
+from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
+from software_factory.orchestration.models import (
+    BranchRequest,
+    CancelResult,
+    CommentRequest,
+    PlanIssueInput,
+    RepoResolution,
+    RepoTarget,
+    RollbackResult,
+    UsageReportRequest,
+)
+
+ISSUE = PlanIssueInput(
+    issue_id="issue-1", identifier="PER-1", title="t", description=None, url=None
+)
+TARGET = RepoTarget("owner/repo", "pytest")
+PULL = "https://github.com/owner/repo/pull/3"
+
+
+class FakeActivities:
+    def __init__(self, stopped: list[str], resolution: RepoResolution, rollback: RollbackResult):
+        self.stopped = stopped
+        self.resolution = resolution
+        self.rollback = rollback
+        self.calls: list[str] = []
+        self.comments: list[CommentRequest] = []
+        self.rollbacks: list[BranchRequest] = []
+        self.reports: list[UsageReportRequest] = []
+
+    @activity.defn(name="stop_issue_workflows")
+    async def stop_issue_workflows(self, issue_id: str) -> list[str]:
+        self.calls.append("stop")
+        return self.stopped
+
+    @activity.defn(name="resolve_repo")
+    async def resolve_repo(self, issue: PlanIssueInput) -> RepoResolution:
+        self.calls.append("resolve")
+        return self.resolution
+
+    @activity.defn(name="rollback_branch")
+    async def rollback_branch(self, request: BranchRequest) -> RollbackResult:
+        self.calls.append("rollback")
+        self.rollbacks.append(request)
+        return self.rollback
+
+    @activity.defn(name="post_comment")
+    async def post_comment(self, request: CommentRequest) -> str:
+        self.calls.append("post_comment")
+        self.comments.append(request)
+        return request.comment_id
+
+    @activity.defn(name="token_usage_report")
+    async def token_usage_report(self, request: UsageReportRequest) -> str:
+        self.calls.append("token_usage_report")
+        self.reports.append(request)
+        return "tokens"
+
+    @activity.defn(name="upsert_comment")
+    async def upsert_comment(self, request: CommentRequest) -> str:
+        self.calls.append("upsert_comment")
+        return request.comment_id
+
+
+class TestCancelIssueWorkflow(unittest.IsolatedAsyncioTestCase):
+    async def run_workflow(self, fake: FakeActivities) -> CancelResult:
+        task_queue = f"test-{uuid.uuid4()}"
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(
+                env.client,
+                task_queue=task_queue,
+                workflows=[CancelIssueWorkflow],
+                activities=[
+                    fake.stop_issue_workflows,
+                    fake.resolve_repo,
+                    fake.rollback_branch,
+                    fake.post_comment,
+                    fake.token_usage_report,
+                    fake.upsert_comment,
+                ],
+            ):
+                return await env.client.execute_workflow(
+                    CancelIssueWorkflow.run,
+                    ISSUE,
+                    id=f"cancel-issue-{uuid.uuid4()}",
+                    task_queue=task_queue,
+                )
+
+    async def test_stops_rolls_back_and_comments(self) -> None:
+        rollback = RollbackResult(closed_pull=PULL, branch_deleted=True)
+        fake = FakeActivities(
+            ["implement-issue-issue-1"], RepoResolution(target=TARGET), rollback
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(
+            result, CancelResult("PER-1", ("implement-issue-issue-1",), rollback, "")
+        )
+        self.assertEqual(fake.rollbacks, [BranchRequest("PER-1", TARGET)])
+        self.assertEqual(len(fake.comments), 1)
+        body = fake.comments[0].body
+        self.assertIn("implement-issue-issue-1", body)
+        self.assertIn(f"- PR fechada: {PULL}", body)
+        self.assertIn("- Branch `factory/PER-1` apagada.", body)
+        self.assertEqual(fake.reports, [UsageReportRequest("issue-1")])
+        self.assertLess(fake.calls.index("stop"), fake.calls.index("rollback"))
+
+    async def test_nothing_to_undo_posts_no_comment(self) -> None:
+        fake = FakeActivities([], RepoResolution(target=TARGET), RollbackResult())
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, CancelResult("PER-1", (), RollbackResult(), ""))
+        self.assertEqual(fake.comments, [])
+        self.assertEqual(fake.reports, [])
+
+    async def test_repo_problem_still_stops_and_reports(self) -> None:
+        fake = FakeActivities(
+            ["plan-issue-issue-1"], RepoResolution(problem="sem projeto"), RollbackResult()
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.stopped, ("plan-issue-issue-1",))
+        self.assertEqual(result.problem, "sem projeto")
+        self.assertNotIn("rollback", fake.calls)
+        self.assertEqual(len(fake.comments), 1)
+        body = fake.comments[0].body
+        self.assertIn("Não limpei o repo: sem projeto", body)
+        self.assertNotIn("não sabe em qual repo trabalhar", body)
