@@ -5,6 +5,7 @@ from software_factory.linear.events import (
     CommentReply,
     parse_issue,
     parse_reply,
+    should_cancel,
     should_implement,
     should_review,
     should_process,
@@ -55,6 +56,28 @@ class TestShouldUnblock(unittest.TestCase):
 
     def test_no_unblock_on_create(self) -> None:
         self.assertFalse(should_unblock(issue_payload("create", state=DONE)))
+
+
+class TestShouldCancel(unittest.TestCase):
+    def test_cancel_on_entering_canceled_with_label(self) -> None:
+        p = issue_payload("update", [FEATURE], {"stateId": "s-progress"}, state=CANCELED)
+        self.assertTrue(should_cancel(p, ["feature"]))
+
+    def test_no_cancel_without_label(self) -> None:
+        p = issue_payload("update", [DOCS], {"stateId": "s-progress"}, state=CANCELED)
+        self.assertFalse(should_cancel(p, ["feature"]))
+
+    def test_no_cancel_without_state_change(self) -> None:
+        p = issue_payload("update", [FEATURE], {"title": "x"}, state=CANCELED)
+        self.assertFalse(should_cancel(p, ["feature"]))
+
+    def test_no_cancel_on_other_state(self) -> None:
+        p = issue_payload("update", [FEATURE], {"stateId": "s-progress"}, state=TODO)
+        self.assertFalse(should_cancel(p, ["feature"]))
+
+    def test_no_cancel_on_create(self) -> None:
+        payload = issue_payload("create", [FEATURE], state=CANCELED)
+        self.assertFalse(should_cancel(payload, ["feature"]))
 
 
 class TestShouldProcess(unittest.TestCase):
