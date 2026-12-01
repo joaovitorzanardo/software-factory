@@ -11,6 +11,7 @@ from software_factory.orchestration.activities import (
     _fence,
     _issue_section,
     _NO_TEST_TAMPERING,
+    PROTECTED_AGENT_CONFIG,
     plan_path,
 )
 from software_factory.orchestration.models import (
@@ -201,6 +202,7 @@ def build_review_fix_prompt(request: ReviewFixRequest, test_command: str) -> str
   final.
 - Os testes do repo rodam com `{test_command}`; rode até ficar verde antes de terminar.
 - {_NO_TEST_TAMPERING}
+- {PROTECTED_AGENT_CONFIG}
 - Faça commits locais. **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora
   daqui.
 - Não faça perguntas; termine com um resumo que diga, achado por achado, o que foi feito (ou por

@@ -21,7 +21,14 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   (Claude Code pré-instalado). **Um sandbox por sessão** (planejamento, análise de falha ou correção; cada
   um com orçamento próprio de 55 min), sempre destruído no `finally`. Plano Hobby: ~1h contínua por sandbox — timeouts das activities ficam abaixo disso.
 - **Invocação do Claude Code:** CLI headless dentro do sandbox
-  (`claude -p --output-format stream-json --verbose`). Auth: exatamente uma de
+  (`claude -p --output-format stream-json --verbose`). **Modo de permissão por sessão:** as que
+  escrevem código (`implement_plan`, `implement_fix`, `implement_review_fix`) rodam com
+  `--permission-mode bypassPermissions`, porque `--allowedTools` não libera caminhos protegidos
+  (`.claude/`) e em `-p` a escrita neles é negada (confirmado no template `claude`, Claude Code
+  2.1.332, em 2026-12-01; o Claude roda como `user`, não root). Em bypass o `--allowedTools` não
+  restringe nada: para tirar uma ferramenta, use `--disallowedTools`. Planejamento, análise de falha
+  e lentes/triagem da review mantêm `--allowedTools` restrito. Os prompts das sessões em bypass
+  proíbem editar `.claude/settings*.json` e hooks, salvo se a issue pedir. Auth: exatamente uma de
   `ANTHROPIC_API_KEY` (API) ou `CLAUDE_CODE_OAUTH_TOKEN` (assinatura, `claude setup-token`;
   zona cinzenta nos termos para automação em sandbox de terceiro).
 - **Git/PR:** GitHub; o repo alvo é **resolvido por issue** (activity `resolve_repo`, ver "Repo de
@@ -81,7 +88,7 @@ src/software_factory/
     models.py         # dataclasses de entrada/saída (PlanIssueInput, PlanRequest, CommitPlanRequest,
                       # MoveIssueRequest, PlanResult, CloneBranchRequest, ImplementRequest, TestRunResult,
                       # CommitImplementationRequest, PullRequestRequest, ImplementResult e, do loop de correção,
-                      # FixAttempt, Clarification, AnalyzeRequest, FixAnalysis, FixRequest, CommentRequest,
+                      # FixAttempt, Clarification, SessionResult, Denial, AnalyzeRequest, FixAnalysis, FixRequest, CommentRequest,
                       # HumanAnswer, UsageAlert, UsageReportRequest, do repo por issue RepoTarget,
                       # RepoResolution, CloneRepoRequest, RunTestsRequest, BranchRequest, AttachLinkRequest), STATE_* e OUTCOME_*
     activities.py     # SandboxActivities: create_sandbox, clone_repo, generate_plan, commit_plan,
@@ -168,7 +175,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   já existir no remoto com outro conteúdo, falha sem force push.
 - O `ImplementIssueWorkflow` confere que a issue segue em `In Progress` (senão encerra), checa o
   plano via API do GitHub antes de criar sandbox (sem plano → move para `In Planning`), clona
-  `factory/<IDENTIFIER>` (`--depth 50`, para a análise ver o histórico recente), roda o Claude com `Bash`
+  `factory/<IDENTIFIER>` (`--depth 50`, para a análise ver o histórico recente), roda o Claude em bypass
   (`implement_plan`, 30 min, sem retry), roda o `test_command` (`run_tests`; timeout de 10 min =
   vermelho) e destrói o sandbox. **Token:** `clone_repo` e `clone_branch` clonam com o token **fora**
   do `origin` (URL autenticada com `$GITHUB_TOKEN` só em `envs=` do comando de clone; depois
@@ -177,8 +184,21 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   naquela activity (não dependem do token do clone). Defesa parcial: o push roda no mesmo sandbox em
   que o Claude teve `Bash`, então o token deve ser tratado como exposto (o alcance é um repo, por até 1h). Commit/push do orquestrador
   (`commit_plan`, `commit_implementation`) rodam com `-c core.hooksPath=/dev/null`. Falha da sessão inicial (`implement_plan`) falha o workflow.
-  Verde: push (`commit_implementation`, sem force push; falha se o Claude não mudou nada), abre a
-  PR `factory/<ID>` → branch default (reaproveita PR aberta) e move para `In Review`.
+  Verde: push (`commit_implementation`, sem force push; falha se o Claude não mudou nada e não houve
+  negativa; devolve o HEAD empurrado), abre a PR `factory/<ID>` → branch default (reaproveita PR
+  aberta) e move para `In Review`.
+- **Sessão bloqueada:** as sessões que escrevem código devolvem `SessionResult` (`parse_session_result`:
+  resumo do evento `result` limitado a `SESSION_SUMMARY_CAP = 3000` caracteres e com tokens redigidos,
+  e as negativas de `permission_denials` como `Denial(tool, path)`, caminho relativo ao repo; a negativa
+  vem mesmo com o subtipo `success`). Sessão com negativa (mesmo com testes verdes) ou com testes
+  vermelhos sem nenhuma mudança (HEAD == commit clonado) está **bloqueada** (`SessionOutcome.blocked`):
+  o parcial vira checkpoint `wip: tentativa <n> de <ID> (edição negada)` (sem PR) e o workflow pergunta
+  no Linear com etapa, ferramenta, caminho, resumo, saída dos testes e como destravar. A resposta roda
+  **uma** sessão igual (mesmo plano de correção, ou de novo `implement_plan` com as clarificações), não
+  uma rodada de `MAX_FIX_ATTEMPTS`; novo bloqueio pergunta de novo; a resposta zera o contador. Na
+  review, a correção da review bloqueada pergunta e a resposta leva a uma nova rodada (zera
+  `fix_rounds`). Cada `FixAttempt` leva o resumo, as negativas e se a sessão mudou algo para a próxima
+  análise.
 - **Loop de correção (vermelho):** em vez de falhar, repete analisar → planejar → corrigir → testar
   até ficar verde. Cada sessão tem seu sandbox: análise (`analyze_failure`, skill
   `systematic-debugging`, escreve `analysis.md`, `plan.md` e, se precisar, `question.md` em

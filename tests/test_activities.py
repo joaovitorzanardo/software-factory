@@ -25,10 +25,19 @@ from software_factory.orchestration.activities import (
     build_analyze_prompt,
     build_fix_prompt,
     build_implement_prompt,
+    analyze_command,
     build_plan_prompt,
+    fix_command,
+    implement_command,
     parse_session_result,
+    plan_command,
     plan_path,
     SESSION_SUMMARY_CAP,
+)
+from software_factory.orchestration.review_activities import (
+    review_fix_command,
+    review_lens_command,
+    review_triage_command,
 )
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.models import (
@@ -442,6 +451,40 @@ class TestFixPrompts(unittest.TestCase):
         self.assertNotIn("TEST_COMMAND", prompt)
 
 
+class TestPermissionModes(unittest.TestCase):
+    """Sessões que escrevem código rodam em bypass (podem editar `.claude/`); as demais mantêm
+    a lista restrita de ferramentas."""
+
+    def test_writing_sessions_use_bypass(self) -> None:
+        for cmd in (implement_command(), fix_command(), review_fix_command()):
+            with self.subTest(cmd=cmd):
+                self.assertIn("--permission-mode bypassPermissions", cmd)
+                self.assertNotIn("--allowedTools", cmd)
+
+    def test_other_sessions_keep_allowed_tools(self) -> None:
+        commands = (
+            plan_command("ENG-12"),
+            analyze_command(),
+            review_lens_command("/home/user/p.md"),
+            review_triage_command(),
+        )
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertIn("--allowedTools", cmd)
+                self.assertNotIn("bypassPermissions", cmd)
+                self.assertNotIn("--permission-mode", cmd)
+
+    def test_writing_prompts_protect_claude_settings(self) -> None:
+        prompts = (
+            build_implement_prompt(ISSUE, "make test"),
+            build_fix_prompt(FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test"),
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt[:40]):
+                self.assertIn("`.claude/settings*.json`", prompt)
+                self.assertIn("hooks", prompt)
+
+
 class TestParseSessionResult(unittest.TestCase):
     def test_denial_with_success_subtype(self) -> None:
         result = parse_session_result(stream(INIT_EVENT, DENIED_RESULT_EVENT))
@@ -780,7 +823,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         (run,) = FakeSandbox.instance.commands.runs
         self.assertIn("cat /home/user/implement-prompt.md | claude -p", run["cmd"])
         self.assertIn("--output-format stream-json", run["cmd"])
-        self.assertIn("Bash", run["cmd"])
+        self.assertIn("--permission-mode bypassPermissions", run["cmd"])
         self.assertEqual(run["cwd"], REPO_DIR)
         self.assertTrue(self.heartbeats)
 

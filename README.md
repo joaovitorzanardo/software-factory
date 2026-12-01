@@ -362,7 +362,10 @@ Quando a issue entra em `In Progress` (movida pelo `PlanIssueWorkflow` ou por um
 3. cria um sandbox E2B e clona a branch `factory/<IDENTIFIER>` (últimos 50 commits) — o `origin` fica sem o token
    (o Claude roda com `Bash` liberado; isso dificulta, mas não impede, que ele chegue ao token,
    já que o push depois roda no mesmo sandbox);
-4. roda `claude -p` para implementar o plano (até 30 min, sem retry);
+4. roda `claude -p` para implementar o plano (até 30 min, sem retry), com
+   `--permission-mode bypassPermissions` para poder editar `.claude/` (as sessões que escrevem
+   código rodam assim; planejamento, análise de falha e lentes da review mantêm a lista restrita de
+   ferramentas);
 5. roda o `test_command` do `.factory.toml` no repo (o orquestrador não confia no relato do Claude); estourar o timeout
    de 10 min conta como vermelho;
 6. com verde, commita o que faltar e faz push na branch (o token só entra no ambiente desse
@@ -380,6 +383,13 @@ comentário na issue e espera; **responda com um reply na thread desse comentár
 7 dias o workflow falha). Para parar o loop, mova a issue para fora de `In Progress` (o status é
 conferido antes de cada tentativa e a cada hora durante a espera); nesse caso termina sem PR.
 Qualquer outra falha (sandbox, clone, push, a implementação inicial) deixa a issue em `In Progress`.
+
+Uma sessão **bloqueada** também vira pergunta: quando o Claude Code nega uma ferramenta
+(`permission_denials` do stream-json, mesmo com testes verdes) ou quando a correção termina sem mudar
+nenhum arquivo e os testes seguem vermelhos. O que a sessão mudou fica num checkpoint `wip` e o
+comentário diz a etapa, a ferramenta, o arquivo e como destravar: mude o que for preciso e responda
+(a fábrica roda **uma** nova sessão; se ela parar no mesmo ponto, pergunta de novo), ou mova a issue
+para fora do status e de volta para recomeçar.
 
 Quando a issue entra em `In Review` (movida pelo `ImplementIssueWorkflow` ou por uma pessoa), o
 `ReviewIssueWorkflow` (id `review-issue-<issue id>`) revisa a PR `factory/<IDENTIFIER>`:

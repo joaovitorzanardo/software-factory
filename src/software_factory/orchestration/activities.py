@@ -121,10 +121,17 @@ URL: {issue.url or "-"}
 """
 
 
+# Sessões que escrevem código: bypass, porque `--allowedTools` não libera caminhos protegidos do
+# Claude Code (`.claude/`, ...) e em `-p` a escrita neles é negada. Elas já têm Bash irrestrito
+# num sandbox descartável; o controle fica nos testes, na review e no merge. Em bypass o
+# `--allowedTools` não restringe nada: para tirar uma ferramenta, use `--disallowedTools`.
+BYPASS_PERMISSIONS = "--permission-mode bypassPermissions"
+
+
 def implement_command() -> str:
     return (
         f"cat {IMPLEMENT_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        ' --allowedTools "Read,Grep,Glob,Edit,Write,Bash"'
+        f" {BYPASS_PERMISSIONS}"
     )
 
 
@@ -139,6 +146,7 @@ def build_implement_prompt(
 - Os testes do repo rodam com `{test_command}`; rode até ficar verde antes de terminar.
 - Faça um commit local por tarefa concluída.
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
+- {PROTECTED_AGENT_CONFIG}
 - Pode haver trabalho parcial de uma tentativa anterior: confira `git log` e `git status`
   antes de começar e continue de onde parou.
 - Não faça perguntas; termine com um resumo do que foi implementado.
@@ -146,6 +154,11 @@ def build_implement_prompt(
 
 {_clarifications_section(clarifications)}{_issue_section(issue)}"""
 
+
+PROTECTED_AGENT_CONFIG = (
+    "Não edite `.claude/settings*.json` nem hooks (do Claude Code ou do git), a menos que a "
+    "issue peça explicitamente."
+)
 
 _NO_TEST_TAMPERING = (
     "Proibido apagar, pular ou afrouxar testes (nada de `skip`, `xfail`, remover asserts) "
@@ -186,7 +199,7 @@ def analyze_command() -> str:
 def fix_command() -> str:
     return (
         f"cat {FIX_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        ' --allowedTools "Read,Grep,Glob,Skill,Edit,Write,Bash"'
+        f" {BYPASS_PERMISSIONS}"
     )
 
 
@@ -244,6 +257,7 @@ def build_fix_prompt(request: FixRequest, test_command: str) -> str:
 - Faça um commit local por tarefa concluída.
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
 - {_NO_TEST_TAMPERING}
+- {PROTECTED_AGENT_CONFIG}
 - Respeite as decisões da pessoa listadas abaixo, se houver.
 - Não faça perguntas; termine com um resumo do que foi corrigido.
 

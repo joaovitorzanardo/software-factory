@@ -8,6 +8,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from software_factory.orchestration.activities import (
+    BYPASS_PERMISSIONS,
     GIT_COMMAND_TIMEOUT_S,
     IMPLEMENT_COMMAND_TIMEOUT_S,
     REPO_DIR,
@@ -43,7 +44,6 @@ REVIEW_FIX_PROMPT_PATH = "/home/user/review-fix-prompt.md"
 REVIEW_LENS_TIMEOUT_S = 12 * 60
 REVIEW_TRIAGE_TIMEOUT_S = 10 * 60
 REVIEW_TOOLS = "Read,Grep,Glob,Skill,Bash,Write"
-REVIEW_FIX_TOOLS = "Read,Grep,Glob,Skill,Edit,Write,Bash"
 # O SHA vai para comando shell e prompts: só hex.
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 
@@ -64,7 +64,11 @@ def review_triage_command() -> str:
 
 
 def review_fix_command() -> str:
-    return _claude_command(REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_TOOLS)
+    # Escreve código como a correção do loop: bypass (ver BYPASS_PERMISSIONS).
+    return (
+        f"cat {REVIEW_FIX_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
+        f" {BYPASS_PERMISSIONS}"
+    )
 
 
 class ReviewActivities:

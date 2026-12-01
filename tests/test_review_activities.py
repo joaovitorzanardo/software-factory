@@ -248,7 +248,8 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"{SKILLS_DEST_DIR}/receiving-code-review/SKILL.md", written)
         (run,) = FakeSandbox.instance.commands.runs
         self.assertIn(REVIEW_FIX_PROMPT_PATH, run["cmd"])
-        self.assertIn('--allowedTools "Read,Grep,Glob,Skill,Edit,Write,Bash"', run["cmd"])
+        self.assertIn("--permission-mode bypassPermissions", run["cmd"])
+        self.assertIn("`.claude/settings*.json`", written[REVIEW_FIX_PROMPT_PATH])
         self.assertEqual(run["timeout"], IMPLEMENT_COMMAND_TIMEOUT_S)
         self.assertIn("`npm test`", written[REVIEW_FIX_PROMPT_PATH])
 
