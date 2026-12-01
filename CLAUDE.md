@@ -39,7 +39,7 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   a instalação do App é a allowlist de repos. As activities pedem o token a um `TokenProvider`
   (repo → token; `GitHubApp.installation_token`) e a API a um `GitHubClients` (repo → `GitHubClient`,
   `github_clients`). API REST do GitHub (`https://api.github.com`) chamada com `httpx` puro
-  (`github/client.py`, sem SDK).
+  (`github/client.py`, sem SDK; além de `default_branch`/`get_file`/`find_open_pull`/`create_pull`, `close_pull`, `find_merged_pull` e `delete_branch` para o rollback do cancelamento).
 - **Testes do repo alvo:** `test_command` do `.factory.toml` na raiz do repo alvo (lido da branch
   default), rodado pelo orquestrador no sandbox depois da implementação; exit 0 = verde. A PR só
   abre com verde.
@@ -74,7 +74,7 @@ src/software_factory/
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
-    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, parse_issue,
+    events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, should_cancel (+ `CANCELED_STATE_TYPE`), parse_issue,
                       # CommentReply e parse_reply (reply de comentário → HumanAnswer)
     webhook.py        # POST /webhooks/linear; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow, o
                       # ReviewIssueWorkflow ou, em issue concluída, o UnblockDependentsWorkflow; handle_reply envia o signal human_answer aos workflows de implementação e review
@@ -90,7 +90,7 @@ src/software_factory/
                       # CommitImplementationRequest, PullRequestRequest, ImplementResult e, do loop de correção,
                       # FixAttempt, Clarification, SessionResult, Denial, AnalyzeRequest, FixAnalysis, FixRequest, CommentRequest,
                       # HumanAnswer, UsageAlert, UsageReportRequest, do repo por issue RepoTarget,
-                      # RepoResolution, CloneRepoRequest, RunTestsRequest, BranchRequest, AttachLinkRequest), STATE_* e OUTCOME_*
+                      # RepoResolution, CloneRepoRequest, RunTestsRequest, BranchRequest, AttachLinkRequest, do cancelamento RollbackResult e CancelResult), STATE_* e OUTCOME_*
     activities.py     # SandboxActivities: create_sandbox, clone_repo, generate_plan, commit_plan,
                       # clone_branch, implement_plan, analyze_failure, implement_fix, run_tests,
                       # commit_implementation, kill_sandbox; install_skills (copia orchestration/skills/);
@@ -115,7 +115,10 @@ src/software_factory/
     repo_activities.py    # RepoActivities(linear, clients).resolve_repo: pin > link do projeto, + .factory.toml
     repo_resolution.py    # resolve_target (helper dos workflows: resolve_repo; problema → post_comment e falha) e
                           # repo_problem_comment
-    github_activities.py  # GitHubActivities: plan_exists, pull_request_info, open_pull_request, merge_pull_request
+    github_activities.py  # GitHubActivities: plan_exists, pull_request_info, open_pull_request, merge_pull_request, rollback_branch (fecha a PR aberta de factory/<ID> e apaga a branch; idempotente)
+    cancellation.py   # CANCEL_WORKFLOW_PREFIX ("cancel-issue"), is_cancellation, raise_if_cancelled, render_cancel_comment
+    cancel_activities.py  # CancelActivities(temporal).stop_issue_workflows: cancela plan/implement/review da issue e espera fecharem
+    cancel_workflow.py    # CancelIssueWorkflow (id cancel-issue-<id>): parar → resolver repo → rollback → comentário
     workflow.py       # PlanIssueWorkflow: resolve o repo → In Planning → sandbox → clone → plano → commit → kill (finally) → In Progress
     implement_workflow.py # ImplementIssueWorkflow: resolve o repo → plano existe? → sandbox → clone da branch → implementa →
                       # testes → (verde: push → PR → In Review; vermelho: loop analisar → planejar → corrigir)
@@ -124,7 +127,8 @@ src/software_factory/
     dependencies.py   # regras puras de dependência entre issues: unfinished_blockers, blocker_completion_times,
                       # blocked_comment_id, render_blocked_comment, COMPLETED_STATE_TYPE
     unblock_workflow.py # UnblockDependentsWorkflow (id unblock-dependents-<id>): planeja os dependentes liberados
-    dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow, start_unblock_workflow
+    dispatch.py       # KIND_PLAN/IMPLEMENT/REVIEW, ISSUE_WORKFLOWS, issue_workflow_id, start_issue_workflow, start_unblock_workflow,
+                      # start_cancel_workflow
                       # (usado pelo webhook e pela reconciliação)
     reconcile.py      # regras puras: pending_issue (status → etapa) e trigger_time
     reconcile_activities.py # ReconcileActivities(linear, temporal, task_queue): list_pending_issues,
@@ -159,8 +163,33 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   "In Progress"` (case-insensitive), em issue com label de gatilho. Evento que adiciona a label
   **e** muda o status dispara só o planejamento.
 - Gatilho da review: `update` com `stateId` em `updatedFrom` e `data.state.name == "In Review"`
-  (case-insensitive), em issue com label de gatilho. Ordem de despacho: planejamento > implementação > review > desbloqueio.
+  (case-insensitive), em issue com label de gatilho. Ordem de despacho: **cancelamento** > planejamento > implementação > review > desbloqueio.
   Inicia o `ReviewIssueWorkflow` com id `review-issue-<issue.id>`.
+- **Cancelamento (PER-22):** `update` com `stateId` em `updatedFrom` e `data.state.type ==
+  "canceled"` (`should_cancel`), em issue com label de gatilho (inclusive se a label foi adicionada no
+  mesmo evento: o cancelamento vence). Inicia o `CancelIssueWorkflow` com id `cancel-issue-<issue.id>`
+  (rodando → `duplicate`; Temporal fora → 503). Sequência: `stop_issue_workflows` (cancela
+  `plan-/implement-/review-issue-<id>` rodando e espera todos fecharem, com heartbeat) →
+  `resolve_repo` (chamado direto, não `resolve_target`: sem repo resolvido não comenta "não sabe em
+  qual repo trabalhar" nem falha, só relata que não limpou o repo) → `rollback_branch` (fecha a PR
+  aberta de `factory/<ID>` e apaga a branch; sem force) → `post_comment` com `render_cancel_comment`
+  → `publish_token_usage` (só se algo foi parado). **PR já mergeada não é revertida:** o rollback só
+  a relata ("a branch default **não** foi revertida") e apaga a branch. **Sem comentário** quando nada
+  rodava e o rollback não desfez nada (`RollbackResult.changed` falso). Os workflows existentes
+  propagam o cancelamento: `is_cancellation` re-lança em `failure_message`, `publish_token_usage` e ao
+  redor de `attach_link`; o `kill_sandbox` do `finally` ainda roda. As activities que escrevem no
+  GitHub (`commit_plan`, `commit_implementation`, `open_pull_request`, `merge_pull_request`) usam
+  `ActivityCancellationType.WAIT_CANCELLATION_COMPLETED` e vão em `try/finally:
+  raise_if_cancelled()`: com WAIT, a activity que termina depois do pedido de cancelamento devolve o
+  resultado e o workflow seguiria adiante. Cancelamento durante um merge bem-sucedido deixa a PR
+  mergeada e a issue **não** vai para `Done`; o comentário diz que a PR já estava mergeada. Código de
+  workflow que importa `models` de módulo também importado fora do sandbox usa
+  `workflow.unsafe.imports_passed_through()` (como `cancellation.py`), senão `isinstance` em
+  dataclasses quebra e a workflow task repete para sempre. **Limitação:** o webhook perdido com o
+  servidor fora **não** é reconciliado (a reconciliação do startup não cobre cancelamento): o
+  workflow em andamento ainda para na próxima checagem de status, mas sem rollback. **Deploy:** a
+  mudança altera comandos dos workflows existentes; só com nenhum `plan-issue-*`,
+  `implement-issue-*` ou `review-issue-*` rodando.
 - Gatilho da resposta: `Comment` `create` com `parentId` (reply na thread) numa issue; `handle_reply`
   envia o signal `human_answer` aos workflows `implement-issue-<issue.id>` **e** `review-issue-<issue.id>`,
   ignorando `NOT_FOUND` em cada um (o que não tem pergunta pendente ignora o signal); algum aceitou →

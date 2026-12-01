@@ -9,11 +9,12 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from software_factory.api import create_app
 from software_factory.config import Settings
+from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import HumanAnswer
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
-from tests.payloads import BACKLOG, DOCS, DONE, FEATURE, TODO, comment_payload, issue_payload
+from tests.payloads import BACKLOG, CANCELED, DOCS, DONE, FEATURE, TODO, comment_payload, issue_payload
 from tests.test_signature import SECRET, sign
 
 
@@ -277,6 +278,52 @@ class TestLinearWebhook(unittest.TestCase):
             "/webhooks/linear", content=body, headers=self.headers(body)
         )
         self.assertEqual(response.status_code, 503)
+
+    def canceled_body(self, labels=None, updated_from=None) -> bytes:
+        payload = issue_payload(
+            "update",
+            [FEATURE] if labels is None else labels,
+            updated_from or {"stateId": "s-progress"},
+            state=CANCELED,
+            webhook_timestamp=now_ms(),
+        )
+        return json.dumps(payload).encode()
+
+    def post_to(self, temporal: FakeTemporalClient, body: bytes):
+        return self.make_client(temporal).post(
+            "/webhooks/linear", content=body, headers=self.headers(body)
+        )
+
+    def test_canceled_starts_cancel_workflow(self) -> None:
+        response = self.post(self.canceled_body())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "accepted"})
+        ((args, kwargs),) = self.temporal.started
+        self.assertIs(args[0], CancelIssueWorkflow.run)
+        self.assertEqual(args[1].issue_id, "issue-uuid")
+        self.assertEqual(kwargs["id"], "cancel-issue-issue-uuid")
+
+    def test_canceled_with_label_added_cancels(self) -> None:
+        body = self.canceled_body(updated_from={"stateId": "s-progress", "labelIds": []})
+        self.assertEqual(self.post(body).json(), {"status": "accepted"})
+        ((_, kwargs),) = self.temporal.started
+        self.assertEqual(kwargs["id"], "cancel-issue-issue-uuid")
+
+    def test_canceled_duplicate(self) -> None:
+        temporal = FakeTemporalClient(
+            WorkflowAlreadyStartedError("cancel-issue-issue-uuid", "CancelIssueWorkflow")
+        )
+        response = self.post_to(temporal, self.canceled_body())
+        self.assertEqual(response.json(), {"status": "duplicate"})
+
+    def test_canceled_temporal_down_is_503(self) -> None:
+        response = self.post_to(FakeTemporalClient(RuntimeError("down")), self.canceled_body())
+        self.assertEqual(response.status_code, 503)
+
+    def test_canceled_without_label_is_ignored(self) -> None:
+        response = self.post(self.canceled_body(labels=[]))
+        self.assertEqual(response.json(), {"status": "ignored"})
+        self.assertEqual(self.temporal.started, [])
 
 
 if __name__ == "__main__":
