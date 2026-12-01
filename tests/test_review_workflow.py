@@ -14,6 +14,7 @@ from software_factory.orchestration.models import (
     CommentRequest,
     CommitImplementationRequest,
     CreateIssueRequest,
+    Denial,
     FixAnalysis,
     FixRequest,
     FollowUpIssue,
@@ -31,6 +32,7 @@ from software_factory.orchestration.models import (
     RepoTarget,
     ReviewResult,
     RunTestsRequest,
+    SessionResult,
     TestRunResult,
     UsageReportRequest,
 )
@@ -86,8 +88,16 @@ class FakeReviewActivities:
         fixed_head: str | None = None,
         fail_upsert: bool = False,
         repo_problem: str = "",
+        review_fix_denials: list[tuple[Denial, ...]] | None = None,
+        fix_denials: list[tuple[Denial, ...]] | None = None,
+        unchanged_commits: set[int] | None = None,
     ) -> None:
         self.repo_problem = repo_problem
+        # Negativas de cada execução de implement_review_fix / implement_fix, em ordem.
+        self.review_fix_denials = list(review_fix_denials or [])
+        self.fix_denials = list(fix_denials or [])
+        # Commits (1 = o primeiro) em que a sessão não mudou nada: devolve o base_sha.
+        self.unchanged_commits = unchanged_commits or set()
         self.fail_upsert = fail_upsert
         # Head clonado sempre igual (ninguém empurrou entre as sessões).
         self.fixed_head = fixed_head
@@ -167,10 +177,11 @@ class FakeReviewActivities:
         return APPROVED
 
     @activity.defn(name="implement_review_fix")
-    async def implement_review_fix(self, request: ReviewFixRequest) -> str:
+    async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:
         self.calls.append("implement_review_fix")
         self.fix_requests.append(request)
-        return f"corrigi a rodada {request.round}"
+        denied = self.review_fix_denials.pop(0) if self.review_fix_denials else ()
+        return SessionResult(f"corrigi a rodada {request.round}", denied)
 
     @activity.defn(name="create_issue")
     async def create_issue(self, request: CreateIssueRequest) -> FollowUpIssue:
@@ -193,9 +204,10 @@ class FakeReviewActivities:
         return FixAnalysis("causa", plan="plano")
 
     @activity.defn(name="implement_fix")
-    async def implement_fix(self, request: FixRequest) -> str:
+    async def implement_fix(self, request: FixRequest) -> SessionResult:
         self.calls.append("implement_fix")
-        return "Corrigido."
+        denied = self.fix_denials.pop(0) if self.fix_denials else ()
+        return SessionResult("Corrigido.", denied)
 
     @activity.defn(name="post_comment")
     async def post_comment(self, request: CommentRequest) -> str:
@@ -226,7 +238,9 @@ class FakeReviewActivities:
     async def commit_implementation(self, request: CommitImplementationRequest) -> str:
         self.calls.append("commit_implementation")
         self.commits.append(request)
-        return f"factory/{request.identifier}"
+        if len(self.commits) in self.unchanged_commits:
+            return request.base_sha
+        return f"{request.base_sha}-new"
 
     @activity.defn(name="kill_sandbox")
     async def kill_sandbox(self, sandbox_id: str) -> None:
@@ -382,6 +396,50 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history[0].fix_notes, "corrigi a rodada 1")
         # O merge usa o sha da segunda review (sha-1 é a review, sha-2 a correção).
         self.assertEqual(fake.merge_requests[0].head_sha, "sha-3")
+
+    async def test_review_fix_denial_asks_and_next_round_runs_one_session(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[
+                ReviewReport("Um bug.", (finding("fix", "bug"),)),
+                ReviewReport("O bug segue.", (finding("fix", "bug"),)),
+            ],
+            review_fix_denials=[(DENIED,)],
+            answers=["liberei"],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        (question,) = fake.questions
+        self.assertIn("correção da review 1", question.body)
+        self.assertIn("`Edit` em `.claude/commands/x.md`", question.body)
+        self.assertIn("fora de In Review e de volta", question.body)
+        self.assertEqual(fake.commits[0].message, "wip: review 1 de ENG-12 (edição negada)")
+        self.assertEqual(len(fake.fix_requests), 2)
+        self.assertEqual(fake.fix_requests[1].clarifications[0].answer, "liberei")
+        self.assertNotIn("analyze_failure", fake.calls)
+
+    async def test_review_fix_red_without_changes_asks(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Um bug.", (finding("fix", "bug"),))],
+            red_test_runs=(2,),
+            unchanged_commits={1},
+            answers=["olhe de novo"],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        (question,) = fake.questions
+        self.assertIn("não mudou nenhum arquivo", question.body)
+        self.assertNotIn("analyze_failure", fake.calls)
+
+    async def test_fix_loop_denial_during_review_asks_once_per_answer(self) -> None:
+        fake = FakeReviewActivities(
+            red_test_runs=(1, 2), fix_denials=[(DENIED,)], answers=["liberei"]
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        (question,) = fake.questions
+        self.assertIn("correção (tentativa 1)", question.body)
+        self.assertEqual(self.count(fake, "analyze_failure"), 1)
+        self.assertEqual(self.count(fake, "implement_fix"), 2)
 
     async def test_red_tests_after_review_fix_enter_fix_loop(self) -> None:
         fake = FakeReviewActivities(
@@ -671,6 +729,9 @@ class TestFormatReviewSummary(unittest.TestCase):
         self.assertIn("correctness", body)
         self.assertIn("important", body)
         self.assertIn("[ENG-9](https://linear.app/x/ENG-9)", body)
+
+
+DENIED = Denial("Edit", ".claude/commands/x.md")
 
 
 if __name__ == "__main__":

@@ -14,11 +14,13 @@ from software_factory.orchestration.activities import (
     SandboxActivities,
 )
 from software_factory.orchestration.models import (
+    Denial,
     RepoTarget,
     ReviewFinding,
     ReviewFixRequest,
     ReviewReport,
     ReviewRequest,
+    SessionResult,
 )
 from software_factory.orchestration.review_activities import (
     CORRECTNESS_PROMPT_PATH,
@@ -35,6 +37,7 @@ from software_factory.orchestration.review_prompts import (
     REVIEW_JSON_PATH,
     SECURITY_PATH,
 )
+from tests.stream_samples import DENIED_RESULT_EVENT
 from tests.test_activities import (
     ISSUE,
     SETTINGS,
@@ -239,7 +242,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
             target=RepoTarget("acme/app", "npm test"),
         )
         notes = await self.env.run(self.activities.implement_review_fix, request)
-        self.assertEqual(notes, "Corrigi o achado 1.")
+        self.assertEqual(notes, SessionResult("Corrigi o achado 1."))
         written = FakeSandbox.instance.files.written
         self.assertIn("Entrada sem validação", written[REVIEW_FIX_PROMPT_PATH])
         self.assertIn(f"{SKILLS_DEST_DIR}/receiving-code-review/SKILL.md", written)
@@ -248,6 +251,18 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         self.assertIn('--allowedTools "Read,Grep,Glob,Skill,Edit,Write,Bash"', run["cmd"])
         self.assertEqual(run["timeout"], IMPLEMENT_COMMAND_TIMEOUT_S)
         self.assertIn("`npm test`", written[REVIEW_FIX_PROMPT_PATH])
+
+    async def test_implement_review_fix_reports_denial(self) -> None:
+        FakeSandbox.instance.commands.stdout = stream(DENIED_RESULT_EVENT)
+        request = ReviewFixRequest(
+            sandbox_id="sbx-1",
+            issue=ISSUE,
+            round=1,
+            findings=(ReviewFinding(**FINDING),),
+            target=RepoTarget("acme/app", "npm test"),
+        )
+        result = await self.env.run(self.activities.implement_review_fix, request)
+        self.assertEqual(result.denied, (Denial("Edit", ".claude/commands/research-week.md"),))
 
     async def test_install_skills_copies_review_skills(self) -> None:
         from software_factory.orchestration.activities import install_skills

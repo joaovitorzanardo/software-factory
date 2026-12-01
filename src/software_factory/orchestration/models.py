@@ -102,10 +102,44 @@ class BranchRequest:
 
 
 @dataclass(frozen=True)
+class Clarification:
+    question: str
+    answer: str
+
+
+@dataclass(frozen=True)
 class ImplementRequest:
     sandbox_id: str
     issue: PlanIssueInput
     target: RepoTarget
+    # Respostas da pessoa (ex.: depois de uma sessão bloqueada), levadas ao prompt.
+    clarifications: tuple[Clarification, ...] = ()
+
+
+@dataclass(frozen=True)
+class Denial:
+    """Ferramenta que o Claude Code negou na sessão (`permission_denials` do evento result)."""
+
+    tool: str
+    # Arquivo alvo, relativo ao repo quando dentro dele; None quando não há (ex.: Bash).
+    path: str | None = None
+
+
+def format_denials(denied: tuple[Denial, ...]) -> str:
+    return ", ".join(f"`{d.tool}` em `{d.path}`" if d.path else f"`{d.tool}`" for d in denied)
+
+
+@dataclass(frozen=True)
+class SessionResult:
+    """Resultado de uma sessão do Claude que escreve código: resumo (curto, sem segredos) e
+    negativas de permissão, que aparecem mesmo com o subtipo `success`."""
+
+    summary: str
+    denied: tuple[Denial, ...] = ()
+
+    @property
+    def permission_denied(self) -> bool:
+        return bool(self.denied)
 
 
 @dataclass(frozen=True)
@@ -134,12 +168,10 @@ class FixAttempt:
     analysis: str
     # Saída dos testes depois da correção.
     test_output: str
-
-
-@dataclass(frozen=True)
-class Clarification:
-    question: str
-    answer: str
+    # Diagnóstico da sessão de correção: resumo final, negativas e se mudou algum arquivo.
+    summary: str = ""
+    denied: tuple[Denial, ...] = ()
+    changed: bool = True
 
 
 @dataclass(frozen=True)

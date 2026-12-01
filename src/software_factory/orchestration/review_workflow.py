@@ -28,11 +28,18 @@ with workflow.unsafe.imports_passed_through():
         ReviewRequest,
         ReviewResult,
         ReviewRound,
+        SessionResult,
         TestRunResult,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
     from software_factory.orchestration.token_reporting import publish_token_usage
-    from software_factory.orchestration.sessions import SessionWorkflow, failure_message
+    from software_factory.orchestration.sessions import (
+        SessionOutcome,
+        SessionWorkflow,
+        blocked_label,
+        blocked_question,
+        failure_message,
+    )
 
 # Rodadas seguidas sem merge antes de perguntar no Linear: correção da review, review que falhou,
 # head vermelho antes da review e merge recusado por head_changed (alguém empurrou).
@@ -199,7 +206,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 # review e o merge só acontecem sobre um sha com os testes verdes.
                 rounds.append(ReviewRound(number, RED_BEFORE_REVIEW))
                 fix_rounds += 1
-                green = await self._fix_until_green(issue, reviewed, STATE_IN_REVIEW)
+                green = await self._fix_until_green(
+                    issue, SessionOutcome(reviewed), STATE_IN_REVIEW
+                )
                 if green is None:
                     return await self._stopped(issue, follow_ups)
                 continue
@@ -237,14 +246,29 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 rounds.append(review_round)
                 continue
             if fixes:
-                tests, notes = await self._review_fix_session(issue, number, fixes)
-                if not tests.passed:
-                    green = await self._fix_until_green(issue, tests, STATE_IN_REVIEW)
-                    if green is None:
-                        return await self._stopped(issue, follow_ups)
+                outcome = await self._review_fix_session(issue, number, fixes)
+                if outcome.session is not None:
+                    notes = outcome.session.summary
+                else:
+                    notes = outcome.tests.output
                 rounds.append(
                     ReviewRound(number, report.summary, report.findings, fix_notes=notes)
                 )
+                if outcome.blocked:
+                    # Negativa ou correção sem mudança com vermelho: pergunta. A resposta leva a
+                    # uma nova rodada, em que o achado `fix` vira uma sessão de correção só.
+                    question = blocked_question(issue, outcome, STATE_IN_REVIEW)
+                    label = blocked_label(outcome)
+                    if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+                        return await self._stopped(issue, follow_ups)
+                    fix_rounds = 0
+                    continue
+                if not outcome.tests.passed:
+                    green = await self._fix_until_green(
+                        issue, SessionOutcome(outcome.tests), STATE_IN_REVIEW
+                    )
+                    if green is None:
+                        return await self._stopped(issue, follow_ups)
                 fix_rounds += 1
                 continue
 
@@ -361,14 +385,15 @@ class ReviewIssueWorkflow(SessionWorkflow):
 
     async def _review_fix_session(
         self, issue: PlanIssueInput, round: int, findings: list[ReviewFinding]
-    ) -> tuple[TestRunResult, str]:
+    ) -> SessionOutcome:
         """Corrige os achados `fix` da rodada, roda os testes e empurra o resultado. Falha da
         sessão do Claude vira vermelho (alimenta o loop) com checkpoint de melhor esforço."""
+        stage = f"correção da review {round}"
         sandbox_id = await self._create_sandbox(issue)
         try:
             base_sha = await self._clone_branch(sandbox_id, issue)
             try:
-                notes: str = await workflow.execute_activity(
+                session: SessionResult = await workflow.execute_activity(
                     "implement_review_fix",
                     ReviewFixRequest(
                         sandbox_id=sandbox_id,
@@ -381,7 +406,7 @@ class ReviewIssueWorkflow(SessionWorkflow):
                     start_to_close_timeout=timedelta(minutes=35),
                     heartbeat_timeout=timedelta(minutes=2),
                     retry_policy=RetryPolicy(maximum_attempts=1),
-                    result_type=str,
+                    result_type=SessionResult,
                 )
             except ActivityError as error:
                 message = f"implement_review_fix falhou: {failure_message(error)}"
@@ -399,13 +424,17 @@ class ReviewIssueWorkflow(SessionWorkflow):
                         issue.identifier,
                         failure_message(commit_error),
                     )
-                return TestRunResult(passed=False, output=message), message
+                return SessionOutcome(TestRunResult(passed=False, output=message), stage)
             tests = await self._run_tests(sandbox_id)
-            if tests.passed:
+            if session.permission_denied:
+                message = f"wip: review {round} de {issue.identifier} (edição negada)"
+            elif tests.passed:
                 message = f"fix: review {round} de {issue.identifier}"
             else:
                 message = f"wip: review {round} de {issue.identifier} (testes vermelhos)"
-            await self._commit(sandbox_id, issue, base_sha, message, require_changes=False)
-            return tests, notes
+            head = await self._commit(
+                sandbox_id, issue, base_sha, message, require_changes=False
+            )
+            return SessionOutcome(tests, stage, session, changed=head != base_sha)
         finally:
             await self._kill_sandbox(sandbox_id)

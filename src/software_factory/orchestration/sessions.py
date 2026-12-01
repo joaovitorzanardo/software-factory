@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 from datetime import timedelta
 
 from temporalio import workflow
@@ -23,7 +24,9 @@ with workflow.unsafe.imports_passed_through():
         PlanIssueInput,
         RepoTarget,
         RunTestsRequest,
+        SessionResult,
         TestRunResult,
+        format_denials,
     )
 
 # Correções seguidas sem verde antes de perguntar no Linear como seguir (trava de custo).
@@ -41,6 +44,79 @@ ANALYSIS_CAP = 3000
 STUCK_QUESTION = (
     "Fiz {n} tentativas de correção e os testes continuam vermelhos. Como devo seguir?"
 )
+
+
+@dataclass(frozen=True)
+class SessionOutcome:
+    """Sessão que escreve código (implementação ou correção), já testada e empurrada."""
+
+    tests: TestRunResult
+    # Etapa para as mensagens ("implementação", "correção (tentativa 2)"...).
+    stage: str = ""
+    # None: sem resultado do Claude (sessão que falhou ou testes rodados sem sessão).
+    session: SessionResult | None = None
+    # HEAD empurrado != commit clonado.
+    changed: bool = True
+    attempt: int = 0
+    # Plano de correção da sessão; None = implementação do plano original.
+    fix: FixAnalysis | None = None
+
+    @property
+    def blocked(self) -> bool:
+        """Negativa de permissão (mesmo com testes verdes) ou testes vermelhos sem nenhuma
+        mudança: repetir a mesma sessão não adianta, pergunta no Linear."""
+        if self.session is None:
+            return False
+        return self.session.permission_denied or (not self.tests.passed and not self.changed)
+
+
+def blocked_label(outcome: SessionOutcome) -> str:
+    """Rótulo curto nas clarificações (o comentário leva o texto inteiro)."""
+    if outcome.session is not None and outcome.session.denied:
+        return f"Sessão de {outcome.stage} bloqueada: {format_denials(outcome.session.denied)}"
+    return f"Sessão de {outcome.stage} sem mudanças com os testes vermelhos"
+
+
+def blocked_question(issue: PlanIssueInput, outcome: SessionOutcome, state: str) -> str:
+    session = outcome.session
+    denied = session.denied if session is not None else ()
+    if denied:
+        text = (
+            f"A sessão de {outcome.stage} parou num bloqueio: o Claude Code negou "
+            f"{format_denials(denied)}, e a mudança não foi feita."
+        )
+    else:
+        text = (
+            f"A sessão de {outcome.stage} não mudou nenhum arquivo e os testes continuam "
+            "vermelhos; repetir a mesma sessão não adianta."
+        )
+    if session is not None and session.summary:
+        text += f"\n\n**Resumo da sessão:**\n{session.summary}"
+    if not outcome.tests.passed:
+        text += f"\n\n**Saída dos testes:**\n```\n{outcome.tests.output[-2000:]}\n```"
+    if outcome.changed:
+        text += (
+            "\n\nO que a sessão conseguiu mudar ficou num checkpoint em "
+            f"`factory/{issue.identifier}`."
+        )
+    return text + (
+        "\n\n**Para destravar:** mude o que for preciso no repo ou na issue e responda nesta "
+        "thread; eu rodo **uma** nova sessão com a sua resposta (se ela parar no mesmo ponto, "
+        f"pergunto de novo). Ou mova a issue para fora de {state} e de volta para recomeçar com "
+        "a configuração atual do worker."
+    )
+
+
+def fix_attempt(number: int, fix: FixAnalysis, outcome: SessionOutcome) -> FixAttempt:
+    session = outcome.session
+    return FixAttempt(
+        number,
+        fix.analysis[:ANALYSIS_CAP],
+        outcome.tests.output,
+        summary=session.summary if session is not None else "",
+        denied=session.denied if session is not None else (),
+        changed=outcome.changed,
+    )
 
 
 def failure_message(error: ActivityError) -> str:
@@ -66,7 +142,8 @@ def stuck_question(n: int, last: FixAttempt, output: str) -> str:
     return (
         f"Fiz {n} tentativas de correção e os testes continuam vermelhos.\n\n"
         f"**Última análise:**\n{last.analysis[:ANALYSIS_CAP]}\n\n"
-        f"**Saída dos testes:**\n```\n{output[-2000:]}\n```\n\n"
+        + (f"**Resumo da última correção:**\n{last.summary}\n\n" if last.summary else "")
+        + f"**Saída dos testes:**\n```\n{output[-2000:]}\n```\n\n"
         "Como devo seguir?"
     )
 
@@ -159,8 +236,9 @@ class SessionWorkflow:
         base_sha: str,
         message: str,
         require_changes: bool,
-    ) -> None:
-        await workflow.execute_activity(
+    ) -> str:
+        """Commit + push; devolve o HEAD empurrado (igual a `base_sha` = nada mudou)."""
+        return await workflow.execute_activity(
             "commit_implementation",
             CommitImplementationRequest(
                 sandbox_id=sandbox_id,
@@ -177,10 +255,11 @@ class SessionWorkflow:
 
     async def _implement_session(
         self, issue: PlanIssueInput, attempt: int, fix: FixAnalysis | None = None
-    ) -> TestRunResult:
+    ) -> SessionOutcome:
         """Implementa o plano (attempt 0) ou a correção, roda os testes e empurra o resultado:
-        commit final se verde, checkpoint `wip` se vermelho. Falha da sessão de correção vira
-        resultado vermelho (alimenta o loop); a da implementação inicial falha o workflow."""
+        commit final se verde, checkpoint `wip` se vermelho ou com negativa. Falha da sessão de
+        correção vira resultado vermelho (alimenta o loop); a da implementação inicial falha o
+        workflow."""
         sandbox_id = await self._create_sandbox(issue)
         try:
             base_sha = await self._clone_branch(sandbox_id, issue)
@@ -188,17 +267,24 @@ class SessionWorkflow:
                 self._plan_sha = base_sha
             # Uma tentativa só: um retry não caberia na vida do sandbox (~55 min).
             if fix is None:
-                await workflow.execute_activity(
+                stage = "implementação"
+                session: SessionResult = await workflow.execute_activity(
                     "implement_plan",
-                    ImplementRequest(sandbox_id=sandbox_id, issue=issue, target=self.target),
+                    ImplementRequest(
+                        sandbox_id=sandbox_id,
+                        issue=issue,
+                        target=self.target,
+                        clarifications=tuple(self._clarifications),
+                    ),
                     start_to_close_timeout=timedelta(minutes=35),
                     heartbeat_timeout=timedelta(minutes=2),
                     retry_policy=RetryPolicy(maximum_attempts=1),
-                    result_type=str,
+                    result_type=SessionResult,
                 )
             else:
+                stage = f"correção (tentativa {attempt})"
                 try:
-                    await workflow.execute_activity(
+                    session = await workflow.execute_activity(
                         "implement_fix",
                         FixRequest(
                             sandbox_id=sandbox_id,
@@ -211,7 +297,7 @@ class SessionWorkflow:
                         start_to_close_timeout=timedelta(minutes=35),
                         heartbeat_timeout=timedelta(minutes=2),
                         retry_policy=RetryPolicy(maximum_attempts=1),
-                        result_type=str,
+                        result_type=SessionResult,
                     )
                 except ActivityError as error:
                     failed = TestRunResult(
@@ -232,22 +318,27 @@ class SessionWorkflow:
                             issue.identifier,
                             failure_message(commit_error),
                         )
-                    return failed
+                    return SessionOutcome(failed, stage, attempt=attempt, fix=fix)
             tests = await self._run_tests(sandbox_id)
-            if tests.passed:
+            if session.permission_denied:
+                # Sem PR com trabalho bloqueado: o parcial vira checkpoint e a pessoa decide.
+                message = f"wip: tentativa {attempt} de {issue.identifier} (edição negada)"
+            elif tests.passed:
                 message = f"feat: implementa {issue.identifier}"
             else:
                 message = f"wip: tentativa {attempt} de {issue.identifier} (testes vermelhos)"
-            await self._commit(
+            head = await self._commit(
                 sandbox_id,
                 issue,
                 base_sha,
                 message,
-                # Exige mudança só no verde direto sobre o plano: depois de um checkpoint,
-                # uma correção sem mudança ainda vale.
-                require_changes=tests.passed and base_sha == self._plan_sha,
+                # Exige mudança só no verde direto sobre o plano e sem negativa: depois de um
+                # checkpoint, uma correção sem mudança ainda vale; com negativa, pergunta.
+                require_changes=(
+                    tests.passed and base_sha == self._plan_sha and not session.permission_denied
+                ),
             )
-            return tests
+            return SessionOutcome(tests, stage, session, head != base_sha, attempt, fix)
         finally:
             await self._kill_sandbox(sandbox_id)
 
@@ -321,13 +412,30 @@ class SessionWorkflow:
         return True
 
     async def _fix_until_green(
-        self, issue: PlanIssueInput, tests: TestRunResult, state: str
+        self, issue: PlanIssueInput, outcome: SessionOutcome, state: str
     ) -> TestRunResult | None:
         """Loop de testes vermelhos: analisar → planejar → corrigir → testar até ficar verde.
+        Sessão bloqueada (negativa ou vermelho sem mudança) vira pergunta, e a resposta roda
+        **uma** nova sessão igual; se ela bloquear de novo, pergunta de novo.
         Devolve o resultado verde, ou None se a issue saiu de `state` (parou)."""
         attempts: list[FixAttempt] = []
         round_start = 0
-        while not tests.passed:
+        while True:
+            if outcome.blocked:
+                question = blocked_question(issue, outcome, state)
+                if not await self._ask(issue, question, state, label=blocked_label(outcome)):
+                    return None
+                # A resposta zera a trava de MAX_FIX_ATTEMPTS, como a pergunta de travamento.
+                round_start = len(attempts)
+                fix = outcome.fix
+                attempt = 0 if fix is None else len(attempts) + 1
+                outcome = await self._implement_session(issue, attempt=attempt, fix=fix)
+                if fix is not None:
+                    attempts.append(fix_attempt(attempt, fix, outcome))
+                continue
+            tests = outcome.tests
+            if tests.passed:
+                return tests
             if not await self._still_in(issue, state):
                 workflow.logger.info("%s saiu de %s; para a correção", issue.identifier, state)
                 return None
@@ -351,8 +459,6 @@ class SessionWorkflow:
                     return None
                 # Reanalisa com a resposta; pergunta não conta tentativa.
                 continue
-            tests = await self._implement_session(issue, attempt=len(attempts) + 1, fix=analysis)
-            attempts.append(
-                FixAttempt(len(attempts) + 1, analysis.analysis[:ANALYSIS_CAP], tests.output)
-            )
-        return tests
+            attempt = len(attempts) + 1
+            outcome = await self._implement_session(issue, attempt=attempt, fix=analysis)
+            attempts.append(fix_attempt(attempt, analysis, outcome))

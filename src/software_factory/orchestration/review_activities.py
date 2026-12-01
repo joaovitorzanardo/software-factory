@@ -14,8 +14,14 @@ from software_factory.orchestration.activities import (
     SandboxActivities,
     install_skills,
     parse_result,
+    parse_session_result,
 )
-from software_factory.orchestration.models import ReviewFixRequest, ReviewReport, ReviewRequest
+from software_factory.orchestration.models import (
+    ReviewFixRequest,
+    ReviewReport,
+    ReviewRequest,
+    SessionResult,
+)
 from software_factory.orchestration.review_prompts import (
     CORRECTNESS_PATH,
     REVIEW_DIR,
@@ -126,8 +132,9 @@ class ReviewActivities:
         return dataclasses.replace(parse_review(text), sensitive_files=sensitive)
 
     @activity.defn
-    async def implement_review_fix(self, request: ReviewFixRequest) -> str:
-        """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes)."""
+    async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:
+        """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
+        negativas de permissão."""
         sandbox = await self.sandbox._connect(request.sandbox_id)
         await install_skills(sandbox)
         await sandbox.files.write(
@@ -137,4 +144,4 @@ class ReviewActivities:
         result = await self.sandbox._run_claude(
             sandbox, review_fix_command(), IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return parse_result(result.stdout)
+        return parse_session_result(result.stdout)
