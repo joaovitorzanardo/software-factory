@@ -7,6 +7,7 @@ from software_factory.linear.events import (
     parse_reply,
     should_cancel,
     should_implement,
+    should_pause,
     should_review,
     should_process,
     should_unblock,
@@ -19,6 +20,7 @@ from tests.payloads import (
     DONE,
     DOCS,
     FEATURE,
+    PAUSED,
     TODO,
     TRIAGE,
     comment_payload,
@@ -78,6 +80,29 @@ class TestShouldCancel(unittest.TestCase):
     def test_no_cancel_on_create(self) -> None:
         payload = issue_payload("create", [FEATURE], state=CANCELED)
         self.assertFalse(should_cancel(payload, ["feature"]))
+
+
+class TestShouldPause(unittest.TestCase):
+    def test_pause_on_entering_paused_with_label(self) -> None:
+        p = issue_payload("update", [FEATURE], {"stateId": "s-progress"}, state=PAUSED)
+        self.assertTrue(should_pause(p, ["feature"]))
+
+    def test_pause_is_case_insensitive(self) -> None:
+        state = {"id": "s-paused", "name": "paused", "type": "backlog"}
+        p = issue_payload("update", [FEATURE], {"stateId": "s-progress"}, state=state)
+        self.assertTrue(should_pause(p, ["feature"]))
+
+    def test_no_pause_without_label(self) -> None:
+        p = issue_payload("update", [DOCS], {"stateId": "s-progress"}, state=PAUSED)
+        self.assertFalse(should_pause(p, ["feature"]))
+
+    def test_no_pause_without_state_change(self) -> None:
+        p = issue_payload("update", [FEATURE], {"title": "x"}, state=PAUSED)
+        self.assertFalse(should_pause(p, ["feature"]))
+
+    def test_no_pause_on_other_state(self) -> None:
+        p = issue_payload("update", [FEATURE], {"stateId": "s-progress"}, state=TODO)
+        self.assertFalse(should_pause(p, ["feature"]))
 
 
 class TestShouldProcess(unittest.TestCase):

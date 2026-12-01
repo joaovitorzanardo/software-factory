@@ -6,6 +6,7 @@ from software_factory.orchestration.dependencies import COMPLETED_STATE_TYPE
 from software_factory.orchestration.models import (
     STATE_IN_PROGRESS,
     STATE_IN_REVIEW,
+    STATE_PAUSED,
     STATE_TODO,
     HumanAnswer,
 )
@@ -91,6 +92,11 @@ def should_implement(payload: dict[str, Any], trigger_labels: Iterable[str]) -> 
 def should_review(payload: dict[str, Any], trigger_labels: Iterable[str]) -> bool:
     """Issue com label de gatilho cujo status acabou de mudar para In Review."""
     return _entered_state(payload, trigger_labels, STATE_IN_REVIEW)
+
+
+def should_pause(payload: dict[str, Any], trigger_labels: Iterable[str]) -> bool:
+    """Issue com label de gatilho cujo status acabou de mudar para Paused."""
+    return _entered_state(payload, trigger_labels, STATE_PAUSED)
 
 
 def should_unblock(payload: dict[str, Any]) -> bool:

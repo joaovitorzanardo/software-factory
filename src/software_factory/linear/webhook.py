@@ -15,6 +15,7 @@ from software_factory.linear.events import (
     parse_reply,
     should_cancel,
     should_implement,
+    should_pause,
     should_process,
     should_review,
     should_unblock,
@@ -26,6 +27,7 @@ from software_factory.orchestration.dispatch import (
     KIND_REVIEW,
     start_cancel_workflow,
     start_issue_workflow,
+    start_pause_workflow,
     start_unblock_workflow,
 )
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
@@ -114,17 +116,23 @@ async def linear_webhook(request: Request) -> dict[str, str]:
             raise HTTPException(status_code=503, detail="orquestrador indisponível")
         return {"status": "accepted" if delivered else "ignored"}
 
-    # Cancelamento vence tudo: issue cancelada não planeja, implementa nem revisa.
-    if should_cancel(payload, settings.trigger_labels):
+    # Cancelamento vence tudo (issue cancelada não planeja, implementa nem revisa); depois, a
+    # pausa.
+    for should_stop, start_stop, name in (
+        (should_cancel, start_cancel_workflow, "cancelamento"),
+        (should_pause, start_pause_workflow, "pausa"),
+    ):
+        if not should_stop(payload, settings.trigger_labels):
+            continue
         try:
-            started = await start_cancel_workflow(
+            started = await start_stop(
                 request.app.state.temporal,
                 settings.task_queue,
                 _plan_input(parse_issue(payload)),
                 f"delivery={delivery_id}",
             )
         except Exception:
-            logger.exception("falha ao iniciar cancelamento; delivery=%s", delivery_id)
+            logger.exception("falha ao iniciar %s; delivery=%s", name, delivery_id)
             raise HTTPException(status_code=503, detail="orquestrador indisponível")
         return {"status": "accepted" if started else "duplicate"}
 

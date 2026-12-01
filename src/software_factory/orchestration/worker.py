@@ -17,6 +17,7 @@ from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
 from software_factory.orchestration.github_activities import GitHubActivities
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.linear_activities import LinearActivities
+from software_factory.orchestration.pause_workflow import PauseIssueWorkflow
 from software_factory.orchestration.notify_activities import NotifyActivities, UsageAlertNotifier
 from software_factory.orchestration.reconcile_activities import ReconcileActivities
 from software_factory.orchestration.reconcile_workflow import ReconcileIssuesWorkflow
@@ -38,6 +39,7 @@ async def run_worker(settings: FactorySettings) -> None:
         ReconcileIssuesWorkflow,
         UnblockDependentsWorkflow,
         CancelIssueWorkflow,
+        PauseIssueWorkflow,
     ]
     alert_activities: list = []
     notifier = None
@@ -80,6 +82,7 @@ async def run_worker(settings: FactorySettings) -> None:
             activities.implement_fix,
             activities.run_tests,
             activities.commit_implementation,
+            activities.resolve_conflicts,
             activities.kill_sandbox,
             review.review_pull,
             review.implement_review_fix,
@@ -95,6 +98,8 @@ async def run_worker(settings: FactorySettings) -> None:
             github.pull_request_info,
             github.merge_pull_request,
             github.rollback_branch,
+            github.merged_pull,
+            github.sync_branch,
             cancel.stop_issue_workflows,
             reconcile.list_pending_issues,
             reconcile.start_missed_workflow,

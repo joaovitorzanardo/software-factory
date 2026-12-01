@@ -23,6 +23,14 @@ follow-up no Linear.
 
 Mover a issue (com label `Feature`/`Bug`) para um status do tipo `Canceled` interrompe a fábrica: cancela as etapas em andamento, fecha a PR aberta e apaga a branch `factory/<ID>` (uma PR já mergeada não é revertida).
 
+Para **pausar** sem perder o trabalho, mova a issue para `Paused` (o status precisa existir no
+time; use um tipo `started` ou `backlog`, nunca `canceled`/`completed`): a etapa em andamento para
+na hora, e `factory/<ID>` e a PR ficam. Para **retomar**, mova para `To Do`: issue com PR aberta
+vai para `In Review`, com plano commitado vai para `In Progress` (sem replanejar). Antes de
+implementar e no início de cada rodada de review, `factory/<ID>` recebe um merge da branch default
+(feito pelo GitHub; conflito é resolvido por uma sessão do Claude e, se ela não conseguir, vira
+pergunta na issue).
+
 Além disso, ao subir, o servidor de webhooks **reconcilia** as issues cujos eventos se perderam
 enquanto ele estava fora, e o worker pode mandar um **email** quando a sessão do Claude passa de
 80% da janela de uso. Cada etapa publica na issue um comentário com os tokens e o custo
@@ -50,6 +58,7 @@ issue no Linear é o que move a fábrica de uma etapa para a outra:
 | `ImplementIssueWorkflow` | `implement-issue-<issue id>` | issue entra em `In Progress` | testes verdes, PR aberta; issue em `In Review` |
 | `ReviewIssueWorkflow` | `review-issue-<issue id>` | issue entra em `In Review` | PR mergeada (squash); issue em `Done` |
 | `CancelIssueWorkflow` | `cancel-issue-<issue id>` | issue (com label) entra em status do tipo `canceled` | etapas paradas, PR fechada e `factory/<ID>` apagada |
+| `PauseIssueWorkflow` | `pause-issue-<issue id>` | issue (com label) entra em `Paused` | etapas paradas; `factory/<ID>` e PR mantidas |
 | `UnblockDependentsWorkflow` | `unblock-dependents-<issue id>` | issue (com ou sem label) entra em status do tipo `completed` | planejamento iniciado nos dependentes liberados |
 | `ReconcileIssuesWorkflow` | `reconcile-issues` | startup do servidor de webhooks | workflows perdidos iniciados |
 | `UsageAlertWorkflow` | `usage-alert-five-hour-<resetsAt>` | sessão do Claude passa de 80% da janela de 5h | email enviado |
@@ -351,6 +360,8 @@ software-factory-worker
 Para cada issue aceita pelo webhook, o `PlanIssueWorkflow` (id `plan-issue-<issue id>`):
 
 1. resolve o repo da issue (sem repo, comenta o motivo na issue e falha sem mover a issue);
+   se `factory/<ID>` já tem PR aberta ou plano (retomada depois de uma pausa), move a issue de
+   `To Do` para `In Review` ou `In Progress` e para por aqui; PR já mergeada só vira comentário;
 2. move a issue de `To Do` para `In Planning` no Linear (se ela não estiver em `To Do`, não move
    e segue planejando);
 3. cria um sandbox E2B (template `claude`);
@@ -488,7 +499,8 @@ O endpoint valida a assinatura (`Linear-Signature`, 401 se inválida) e o
 **mudou para `To Do`**, ou **criadas** ou **atualizadas** recebendo uma dessas labels fora de um status
 do tipo Backlog/Triage, iniciam o planejamento (issue criada em Backlog espera até entrar em `To Do`), e issues cujo status
 **mudou para `In Progress`** iniciam a implementação e para **`In Review`** iniciam a review (se o mesmo evento adiciona a label e muda
-o status, vale só o planejamento). Issue que muda para um status `completed` inicia o desbloqueio dos dependentes (sem exigir label). Comentários criados como **reply** numa thread viram o signal `human_answer` do workflow de
+o status, vale só o planejamento). Status do tipo `canceled` inicia o cancelamento e `Paused`,
+a pausa (nessa ordem, antes de tudo). Issue que muda para um status `completed` inicia o desbloqueio dos dependentes (sem exigir label). Comentários criados como **reply** numa thread viram o signal `human_answer` do workflow de
 implementação ou de review da issue (`accepted`, ou `ignored` se não houver um rodando). Os demais eventos
 retornam 200 `{"status": "ignored"}`.
 Issues aceitas iniciam o workflow (`{"status": "accepted"}`, ou `"duplicate"` se já houver um

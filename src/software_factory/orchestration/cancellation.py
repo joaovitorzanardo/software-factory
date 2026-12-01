@@ -1,5 +1,5 @@
 """Cancelamento de workflow: reconhecer o erro, não seguir depois de uma activity que terminou e
-o comentário do cancelamento da issue.
+os comentários do cancelamento e da pausa da issue.
 
 Importado por `sessions.py`, `workflow.py` e `token_reporting.py`, então não importa nenhum
 deles. Seus únicos imports do projeto (`models.py` e `token_usage.py`) passam pelo sandbox com
@@ -16,6 +16,7 @@ with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.token_usage import STAGE_LABELS, stage_for_workflow
 
 CANCEL_WORKFLOW_PREFIX = "cancel-issue"
+PAUSE_WORKFLOW_PREFIX = "pause-issue"
 
 
 def is_cancellation(error: BaseException) -> bool:
@@ -68,3 +69,18 @@ def render_cancel_comment(
     if problem:
         lines.append(f"- Não limpei o repo: {problem}")
     return "\n".join(lines)
+
+
+def render_pause_comment(identifier: str, stopped: Sequence[str]) -> str:
+    """Comentário da pausa; só é postado quando alguma etapa foi interrompida."""
+    return "\n".join(
+        [
+            f"**software-factory pausou a execução de {identifier}.**",
+            "",
+            f"- Etapas interrompidas: {', '.join(map(_stage_label, stopped))}",
+            f"- `factory/{identifier}` e a PR (se havia) foram mantidas; vale o último "
+            "checkpoint empurrado.",
+            "- Pergunta pendente, se havia, foi descartada.",
+            "- Para retomar, mova a issue para To Do: ela segue da etapa em que parou.",
+        ]
+    )
