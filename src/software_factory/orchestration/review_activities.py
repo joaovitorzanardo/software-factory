@@ -95,8 +95,9 @@ class ReviewActivities:
             timeout=GIT_COMMAND_TIMEOUT_S,
         )
         # Portão do orquestrador, antes de qualquer Claude: o código revisado não o controla.
+        # --no-renames: mover um arquivo sensível lista os dois lados (remoção e criação).
         diff = await sandbox.commands.run(
-            f"git diff --name-only {request.base_sha} HEAD",
+            f"git diff --name-only --no-renames {request.base_sha} HEAD",
             cwd=REPO_DIR,
             timeout=GIT_COMMAND_TIMEOUT_S,
         )

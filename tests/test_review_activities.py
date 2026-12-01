@@ -196,8 +196,17 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         first_claude = next(i for i, c in enumerate(cmds) if "claude -p" in c)
         self.assertLess(fetch, diff)
         self.assertLess(diff, first_claude)
-        self.assertIn(f"git diff --name-only {BASE_SHA} HEAD", cmds[diff])
+        self.assertIn(f"git diff --name-only --no-renames {BASE_SHA} HEAD", cmds[diff])
         self.assertEqual(runs[diff]["cwd"], REPO_DIR)
+
+    async def test_review_pull_flags_renamed_sensitive_file(self) -> None:
+        # Com --no-renames, mover `.factory.toml` lista a remoção e a criação.
+        self.claude_reviews()
+        FakeSandbox.instance.commands.responses = {
+            "git diff --name-only --no-renames": ".factory.toml\nconfig/factory.toml\n"
+        }
+        report = await self.env.run(self.activities.review_pull, self.request)
+        self.assertEqual(report.sensitive_files, (".factory.toml",))
 
     async def test_review_pull_without_sensitive_files(self) -> None:
         self.claude_reviews()

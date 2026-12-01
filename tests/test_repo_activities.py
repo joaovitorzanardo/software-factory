@@ -48,6 +48,7 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
         config: str | None = 'test_command = "pytest"',
         client_error: ApplicationError | None = None,
         clients_error: ApplicationError | None = None,
+        confirm_sensitive_files: bool = True,
     ) -> RepoResolution:
         self.client = FakeClient(config, client_error)
         self.requested: list[str] = []
@@ -62,8 +63,23 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
             "project": proj,
             "attachments": {"nodes": [{"url": u} for u in (pins or [])]},
         }
-        activities = RepoActivities(FakeLinear(issue), clients)  # type: ignore[arg-type]
+        activities = RepoActivities(
+            FakeLinear(issue), clients, confirm_sensitive_files  # type: ignore[arg-type]
+        )
         return await ActivityEnvironment().run(activities.resolve_repo, ISSUE)
+
+    async def test_confirm_sensitive_files_comes_from_worker(self):
+        on = await self.resolve(project("https://github.com/acme/app"))
+        self.assertTrue(on.target.confirm_sensitive_files)
+        off = await self.resolve(project("https://github.com/acme/app"), confirm_sensitive_files=False)
+        self.assertEqual(
+            off, RepoResolution(target=RepoTarget("acme/app", "pytest", confirm_sensitive_files=False))
+        )
+
+    async def test_factory_toml_cannot_turn_off_confirmation(self):
+        config = 'test_command = "pytest"\nconfirm_sensitive_files = false\n'
+        result = await self.resolve(project("https://github.com/acme/app"), config=config)
+        self.assertTrue(result.target.confirm_sensitive_files)
 
     async def test_resolves_from_project_link(self):
         result = await self.resolve(project("https://github.com/acme/app"))

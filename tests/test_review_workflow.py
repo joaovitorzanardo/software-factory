@@ -53,6 +53,7 @@ ISSUE = PlanIssueInput(
 )
 PR_URL = "https://github.com/acme/app/pull/7"
 TARGET = RepoTarget("acme/app", "pytest")
+NO_CONFIRM = RepoTarget("acme/app", "pytest", confirm_sensitive_files=False)
 PULL = PullInfo(
     number=7, url=PR_URL, head_sha="head-1", base_ref="main", base_sha="a" * 40
 )
@@ -91,6 +92,7 @@ class FakeReviewActivities:
         review_fix_denials: list[tuple[Denial, ...]] | None = None,
         fix_denials: list[tuple[Denial, ...]] | None = None,
         unchanged_commits: set[int] | None = None,
+        target: RepoTarget = None,  # type: ignore[assignment]
     ) -> None:
         self.repo_problem = repo_problem
         # Negativas de cada execução de implement_review_fix / implement_fix, em ordem.
@@ -98,6 +100,7 @@ class FakeReviewActivities:
         self.fix_denials = list(fix_denials or [])
         # Commits (1 = o primeiro) em que a sessão não mudou nada: devolve o base_sha.
         self.unchanged_commits = unchanged_commits or set()
+        self.target = target or TARGET
         self.fail_upsert = fail_upsert
         # Head clonado sempre igual (ninguém empurrou entre as sessões).
         self.fixed_head = fixed_head
@@ -146,7 +149,7 @@ class FakeReviewActivities:
         self.calls.append("resolve_repo")
         if self.repo_problem:
             return RepoResolution(problem=self.repo_problem)
-        return RepoResolution(target=TARGET)
+        return RepoResolution(target=self.target)
 
     @activity.defn(name="pull_request_info")
     async def pull_request_info(self, request: BranchRequest) -> PullInfo | None:
@@ -674,6 +677,57 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, "stopped")
         self.assertEqual(len(fake.questions), 1)
         self.assertNotIn("merge_pull_request", fake.calls)
+
+    async def test_sensitive_files_merge_without_confirmation_when_off(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Tudo certo.", (), sensitive_files=("CLAUDE.md", "Makefile"))],
+            target=NO_CONFIRM,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(fake.questions, [])
+        (summary,) = fake.comments
+        self.assertIn("`CLAUDE.md`", summary.body)
+        self.assertIn("`Makefile`", summary.body)
+        self.assertIn("sem confirmação", summary.body)
+        self.assertEqual(
+            fake.merge_requests, [MergeRequest("ENG-12", ISSUE.title, 7, "sha-1", NO_CONFIRM)]
+        )
+
+    async def test_summary_lists_sensitive_files_when_confirming(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Tudo certo.", (), sensitive_files=("CLAUDE.md",))],
+            answers=["pode"],
+        )
+        await self.run_workflow(fake)
+        summary = next(c for c in fake.comments if "review 1" in c.body)
+        self.assertIn("`CLAUDE.md`", summary.body)
+        self.assertNotIn("sem confirmação", summary.body)
+
+    async def test_sensitive_off_head_changed_still_rereviews(self) -> None:
+        sensitive = ReviewReport("Tudo certo.", (), sensitive_files=("CLAUDE.md",))
+        fake = FakeReviewActivities(
+            reports=[sensitive, sensitive],
+            merges=[MergeResult(False, head_changed=True)],
+            target=NO_CONFIRM,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "review_pull"), 2)
+        self.assertEqual(fake.questions, [])
+        self.assertEqual([m.head_sha for m in fake.merge_requests], ["sha-1", "sha-2"])
+
+    async def test_sensitive_off_red_head_is_fixed_before_review(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Tudo certo.", (), sensitive_files=("CLAUDE.md",))],
+            red_test_runs=(1,),
+            target=NO_CONFIRM,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        reviews = [i for i, c in enumerate(fake.calls) if c == "review_pull"]
+        self.assertLess(fake.calls.index("implement_fix"), reviews[0])
+        self.assertEqual(fake.questions, [])
 
     async def test_head_changed_since_review_rereviews(self) -> None:
         fake = FakeReviewActivities(merges=[MergeResult(False, head_changed=True)])
