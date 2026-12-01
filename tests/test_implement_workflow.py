@@ -1,9 +1,10 @@
+import asyncio
 import unittest
 import uuid
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -31,6 +32,7 @@ from software_factory.orchestration.models import (
     TestRunResult,
     UsageReportRequest,
 )
+from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
     issue_id="issue-1",
@@ -64,8 +66,11 @@ class FakeActivities:
         implement_denials: list[tuple[Denial, ...]] | None = None,
         fix_denials: list[tuple[Denial, ...]] | None = None,
         unchanged_commits: set[int] | None = None,
+        skip_review_move: bool = False,
     ) -> None:
         self.repo_problem = repo_problem
+        # move_issue para In Review pulado pela guarda de from_state (issue saiu de In Progress).
+        self.skip_review_move = skip_review_move
         # Negativas devolvidas por cada execução de implement_plan / implement_fix, em ordem.
         self.implement_denials = list(implement_denials or [])
         self.fix_denials = list(fix_denials or [])
@@ -112,6 +117,8 @@ class FakeActivities:
     async def move_issue(self, request: MoveIssueRequest) -> bool:
         self.calls.append(f"move_issue:{request.to_state}")
         self.moves.append(request)
+        if request.to_state == "In Review":
+            return not self.skip_review_move
         if request.from_state != "In Progress":
             return True
         if self.not_in_progress:
@@ -245,6 +252,26 @@ class FakeActivities:
         return request.comment_id
 
 
+def activities(fake: FakeActivities) -> list:
+    return [
+        fake.resolve_repo,
+        fake.move_issue,
+        fake.plan_exists,
+        fake.create_sandbox,
+        fake.clone_branch,
+        fake.implement_plan,
+        fake.analyze_failure,
+        fake.implement_fix,
+        fake.post_comment,
+        fake.run_tests,
+        fake.commit_implementation,
+        fake.kill_sandbox,
+        fake.open_pull_request,
+        fake.token_usage_report,
+        fake.upsert_comment,
+    ]
+
+
 class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
     async def run_workflow(self, fake: FakeActivities) -> ImplementResult:
         task_queue = f"test-{uuid.uuid4()}"
@@ -254,23 +281,7 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 env.client,
                 task_queue=task_queue,
                 workflows=[ImplementIssueWorkflow],
-                activities=[
-                    fake.resolve_repo,
-                    fake.move_issue,
-                    fake.plan_exists,
-                    fake.create_sandbox,
-                    fake.clone_branch,
-                    fake.implement_plan,
-                    fake.analyze_failure,
-                    fake.implement_fix,
-                    fake.post_comment,
-                    fake.run_tests,
-                    fake.commit_implementation,
-                    fake.kill_sandbox,
-                    fake.open_pull_request,
-                    fake.token_usage_report,
-                    fake.upsert_comment,
-                ],
+                activities=activities(fake),
             ):
                 return await env.client.execute_workflow(
                     ImplementIssueWorkflow.run,
@@ -310,12 +321,25 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 require_states=("In Review", "In Planning"),
             ),
         )
-        self.assertEqual(fake.moves[-1], MoveIssueRequest("issue-1", to_state="In Review"))
+        self.assertEqual(
+            fake.moves[-1],
+            MoveIssueRequest("issue-1", to_state="In Review", from_state="In Progress"),
+        )
         self.assertEqual(fake.commits[0].base_sha, "sha-1")
         self.assertEqual(fake.commits[0].message, "feat: implementa ENG-12")
         self.assertIs(fake.commits[0].require_changes, True)
         self.assertEqual(
             fake.pulls, [PullRequestRequest("ENG-12", "Adicionar login", ISSUE.url, TARGET)]
+        )
+
+    async def test_in_review_move_skipped_by_guard_is_not_an_error(self) -> None:
+        # Issue cancelada (ou movida à mão) depois da PR: a guarda não sobrescreve o status.
+        fake = FakeActivities(skip_review_move=True)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "pr_opened", PR_URL))
+        self.assertEqual(
+            fake.moves[-1],
+            MoveIssueRequest("issue-1", to_state="In Review", from_state="In Progress"),
         )
 
     async def test_publishes_before_in_review(self) -> None:
@@ -733,6 +757,112 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, ImplementResult("ENG-12", "stopped"))
         self.assertEqual(len(fake.comments), 1)
         self.assertEqual(fake.calls.count("implement_plan"), 1)
+        self.assertNotIn("open_pull_request", fake.calls)
+
+
+    async def cancel_workflow(
+        self, fake: FakeActivities, started: asyncio.Event
+    ) -> WorkflowFailureError:
+        task_queue = f"test-{uuid.uuid4()}"
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            fake.client = env.client
+            async with Worker(
+                env.client,
+                task_queue=task_queue,
+                workflows=[ImplementIssueWorkflow],
+                activities=activities(fake),
+            ):
+                return await cancel_after(
+                    env.client,
+                    ImplementIssueWorkflow.run,
+                    ISSUE,
+                    f"implement-issue-{uuid.uuid4()}",
+                    task_queue,
+                    started,
+                )
+
+    async def test_cancel_during_session_kills_sandbox(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="implement_plan")
+            async def implement_plan(self, request: ImplementRequest) -> SessionResult:
+                self.calls.append("implement_plan")
+                await heartbeat_until_cancelled(started)
+                return SessionResult("Implementado.")
+
+        fake = Fake()
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(fake.calls[-2:], ["implement_plan", "kill_sandbox"])
+        self.assertNotIn("commit_implementation", fake.calls)
+        self.assertNotIn("open_pull_request", fake.calls)
+        self.assertNotIn("move_issue:In Review", fake.calls)
+
+    async def test_cancel_while_waiting_answer(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="post_comment")
+            async def post_comment(self, request: CommentRequest) -> str:
+                self.calls.append("post_comment")
+                started.set()
+                return request.comment_id
+
+        fake = Fake(red_runs=1, analyses=[FixAnalysis("causa", question="Qual banco?")])
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(fake.calls[-1], "post_comment")
+        self.assertEqual(fake.calls.count("analyze_failure"), 1)
+        self.assertNotIn("implement_fix", fake.calls)
+
+    async def test_cancel_waits_for_commit_to_finish(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            finished = False
+
+            @activity.defn(name="commit_implementation")
+            async def commit_implementation(self, request: CommitImplementationRequest) -> str:
+                self.calls.append("commit_implementation")
+                started.set()
+                # Sem heartbeat: a activity não fica sabendo do cancelamento e termina o push.
+                await asyncio.sleep(0.5)
+                self.finished = True
+                return f"{request.base_sha}-new"
+
+        fake = Fake()
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertTrue(fake.finished)
+        self.assertEqual(fake.calls[-2:], ["commit_implementation", "kill_sandbox"])
+        self.assertNotIn("open_pull_request", fake.calls)
+        self.assertNotIn("move_issue:In Review", fake.calls)
+
+
+    async def test_cancel_during_failing_checkpoint_commit_is_not_lost(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="commit_implementation")
+            async def commit_implementation(self, request: CommitImplementationRequest) -> str:
+                if len(self.commits) == 1:
+                    # Checkpoint da correção que falhou: cancelado no meio, depois falha o push.
+                    self.calls.append("commit_implementation")
+                    self.commits.append(request)
+                    started.set()
+                    await asyncio.sleep(0.5)
+                    raise ApplicationError("push falhou", non_retryable=True)
+                return await super().commit_implementation(request)
+
+        fake = Fake(red_runs=1, fail_fix_times=1)
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual(
+            fake.calls[-3:], ["implement_fix", "commit_implementation", "kill_sandbox"]
+        )
+        self.assertEqual(fake.calls.count("analyze_failure"), 1)
+        self.assertEqual(fake.calls.count("implement_fix"), 1)
         self.assertNotIn("open_pull_request", fake.calls)
 
 

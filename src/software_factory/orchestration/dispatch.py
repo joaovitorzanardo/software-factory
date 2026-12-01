@@ -6,6 +6,8 @@ from typing import Any
 
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
+from software_factory.orchestration.cancellation import CANCEL_WORKFLOW_PREFIX
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import PlanIssueInput, UnblockInput
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
@@ -37,6 +39,24 @@ async def start_issue_workflow(
     workflow_id = issue_workflow_id(kind, issue.issue_id)
     try:
         await client.start_workflow(workflow_run, issue, id=workflow_id, task_queue=task_queue)
+    except WorkflowAlreadyStartedError:
+        logger.info("workflow %s já em execução; %s", workflow_id, context)
+        return False
+    logger.info(
+        "workflow %s iniciado: %s %r; %s", workflow_id, issue.identifier, issue.title, context
+    )
+    return True
+
+
+async def start_cancel_workflow(
+    client: Any, task_queue: str, issue: PlanIssueInput, context: str = ""
+) -> bool:
+    """Inicia o cancelamento da issue; False se já há um rodando para ela."""
+    workflow_id = f"{CANCEL_WORKFLOW_PREFIX}-{issue.issue_id}"
+    try:
+        await client.start_workflow(
+            CancelIssueWorkflow.run, issue, id=workflow_id, task_queue=task_queue
+        )
     except WorkflowAlreadyStartedError:
         logger.info("workflow %s já em execução; %s", workflow_id, context)
         return False

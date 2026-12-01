@@ -13,6 +13,7 @@ from software_factory.linear.events import (
     LinearIssue,
     parse_issue,
     parse_reply,
+    should_cancel,
     should_implement,
     should_process,
     should_review,
@@ -23,6 +24,7 @@ from software_factory.orchestration.dispatch import (
     KIND_IMPLEMENT,
     KIND_PLAN,
     KIND_REVIEW,
+    start_cancel_workflow,
     start_issue_workflow,
     start_unblock_workflow,
 )
@@ -35,6 +37,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _plan_input(issue: LinearIssue) -> PlanIssueInput:
+    return PlanIssueInput(
+        issue_id=issue.id,
+        identifier=issue.identifier,
+        title=issue.title,
+        description=issue.description,
+        url=issue.url,
+    )
+
+
 async def handle_issue(
     client: Any,
     task_queue: str,
@@ -44,17 +56,7 @@ async def handle_issue(
 ) -> bool:
     """Inicia o workflow `kind` da issue; retorna False se já há um rodando para ela."""
     return await start_issue_workflow(
-        client,
-        task_queue,
-        kind,
-        PlanIssueInput(
-            issue_id=issue.id,
-            identifier=issue.identifier,
-            title=issue.title,
-            description=issue.description,
-            url=issue.url,
-        ),
-        f"delivery={delivery_id}",
+        client, task_queue, kind, _plan_input(issue), f"delivery={delivery_id}"
     )
 
 
@@ -111,6 +113,20 @@ async def linear_webhook(request: Request) -> dict[str, str]:
             logger.exception("falha ao enviar resposta; delivery=%s", delivery_id)
             raise HTTPException(status_code=503, detail="orquestrador indisponível")
         return {"status": "accepted" if delivered else "ignored"}
+
+    # Cancelamento vence tudo: issue cancelada não planeja, implementa nem revisa.
+    if should_cancel(payload, settings.trigger_labels):
+        try:
+            started = await start_cancel_workflow(
+                request.app.state.temporal,
+                settings.task_queue,
+                _plan_input(parse_issue(payload)),
+                f"delivery={delivery_id}",
+            )
+        except Exception:
+            logger.exception("falha ao iniciar cancelamento; delivery=%s", delivery_id)
+            raise HTTPException(status_code=503, detail="orquestrador indisponível")
+        return {"status": "accepted" if started else "duplicate"}
 
     # Label adicionada e status mudado no mesmo evento: o planejamento vence.
     if should_process(payload, settings.trigger_labels):

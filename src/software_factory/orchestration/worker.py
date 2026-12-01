@@ -12,6 +12,8 @@ from software_factory.linear.client import LinearClient
 from software_factory.orchestration.activities import SandboxActivities
 from software_factory.orchestration.token_activities import TokenUsageActivities
 from software_factory.orchestration.token_store import TokenStore
+from software_factory.orchestration.cancel_activities import CancelActivities
+from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
 from software_factory.orchestration.github_activities import GitHubActivities
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.linear_activities import LinearActivities
@@ -35,6 +37,7 @@ async def run_worker(settings: FactorySettings) -> None:
         ReviewIssueWorkflow,
         ReconcileIssuesWorkflow,
         UnblockDependentsWorkflow,
+        CancelIssueWorkflow,
     ]
     alert_activities: list = []
     notifier = None
@@ -60,6 +63,7 @@ async def run_worker(settings: FactorySettings) -> None:
     linear = LinearActivities(linear_client)
     reconcile = ReconcileActivities(linear_client, client, settings.task_queue)
     github = GitHubActivities(clients)
+    cancel = CancelActivities(client)
     repo = RepoActivities(linear_client, clients, settings.confirm_sensitive_files)
     worker = Worker(
         client,
@@ -90,6 +94,8 @@ async def run_worker(settings: FactorySettings) -> None:
             github.open_pull_request,
             github.pull_request_info,
             github.merge_pull_request,
+            github.rollback_branch,
+            cancel.stop_issue_workflows,
             reconcile.list_pending_issues,
             reconcile.start_missed_workflow,
             reconcile.list_unblocked_dependents,

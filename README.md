@@ -21,6 +21,8 @@ confirmação enquanto `FACTORY_CONFIRM_SENSITIVE_FILES` não for `false`) e mov
 um reply nesse comentário. Achados da review que não bloqueiam o merge podem virar issues de
 follow-up no Linear.
 
+Mover a issue (com label `Feature`/`Bug`) para um status do tipo `Canceled` interrompe a fábrica: cancela as etapas em andamento, fecha a PR aberta e apaga a branch `factory/<ID>` (uma PR já mergeada não é revertida).
+
 Além disso, ao subir, o servidor de webhooks **reconcilia** as issues cujos eventos se perderam
 enquanto ele estava fora, e o worker pode mandar um **email** quando a sessão do Claude passa de
 80% da janela de uso. Cada etapa publica na issue um comentário com os tokens e o custo
@@ -47,6 +49,7 @@ issue no Linear é o que move a fábrica de uma etapa para a outra:
 | `PlanIssueWorkflow` | `plan-issue-<issue id>` | issue com label `Feature`/`Bug` entra em `To Do`, ou é criada com a label / recebe uma fora de Backlog/Triage | plano commitado; issue em `In Progress` |
 | `ImplementIssueWorkflow` | `implement-issue-<issue id>` | issue entra em `In Progress` | testes verdes, PR aberta; issue em `In Review` |
 | `ReviewIssueWorkflow` | `review-issue-<issue id>` | issue entra em `In Review` | PR mergeada (squash); issue em `Done` |
+| `CancelIssueWorkflow` | `cancel-issue-<issue id>` | issue (com label) entra em status do tipo `canceled` | etapas paradas, PR fechada e `factory/<ID>` apagada |
 | `UnblockDependentsWorkflow` | `unblock-dependents-<issue id>` | issue (com ou sem label) entra em status do tipo `completed` | planejamento iniciado nos dependentes liberados |
 | `ReconcileIssuesWorkflow` | `reconcile-issues` | startup do servidor de webhooks | workflows perdidos iniciados |
 | `UsageAlertWorkflow` | `usage-alert-five-hour-<resetsAt>` | sessão do Claude passa de 80% da janela de 5h | email enviado |

@@ -13,6 +13,9 @@ from software_factory.orchestration.models import (
 # Tipos de status do Linear em que a issue ainda não está pronta: só é planejada ao entrar em To Do.
 NOT_READY_STATE_TYPES = ("backlog", "triage")
 
+# Tipo de status do Linear para issue cancelada.
+CANCELED_STATE_TYPE = "canceled"
+
 
 @dataclass(frozen=True)
 class LinearIssue:
@@ -99,6 +102,19 @@ def should_unblock(payload: dict[str, Any]) -> bool:
         return False
     state = (payload.get("data") or {}).get("state") or {}
     return str(state.get("type", "")).lower() == COMPLETED_STATE_TYPE
+
+
+def should_cancel(payload: dict[str, Any], trigger_labels: Iterable[str]) -> bool:
+    """Issue com label de gatilho cujo status acabou de mudar para um tipo `canceled`."""
+    if payload.get("type") != "Issue" or payload.get("action") != "update":
+        return False
+    if "stateId" not in (payload.get("updatedFrom") or {}):
+        return False
+    data = payload.get("data") or {}
+    state = data.get("state") or {}
+    if str(state.get("type", "")).lower() != CANCELED_STATE_TYPE:
+        return False
+    return bool(_trigger_label_ids(data, trigger_labels))
 
 
 def parse_issue(payload: dict[str, Any]) -> LinearIssue:

@@ -159,5 +159,62 @@ class TestGitHubClient(unittest.IsolatedAsyncioTestCase):
         self.assertIn("422", str(error))
 
 
+class TestGitHubClientRollback(unittest.IsolatedAsyncioTestCase):
+    async def test_close_pull(self) -> None:
+        requests: list[httpx.Request] = []
+        client = make_client(httpx.Response(200, json={"number": 7}), requests)
+        await client.close_pull(7)
+        request = requests[0]
+        self.assertEqual(request.method, "PATCH")
+        self.assertEqual(request.url.path, "/repos/acme/app/pulls/7")
+        self.assertEqual(json.loads(request.content), {"state": "closed"})
+
+    async def test_find_merged_pull_skips_closed_unmerged(self) -> None:
+        requests: list[httpx.Request] = []
+        pulls = [
+            {"number": 1, "merged_at": None},
+            {"number": 2, "merged_at": "2026-12-01T00:00:00Z"},
+        ]
+        client = make_client(httpx.Response(200, json=pulls), requests)
+        pull = await client.find_merged_pull("factory/ENG-12")
+        self.assertEqual(pull["number"], 2)
+        request = requests[0]
+        self.assertEqual(request.url.path, "/repos/acme/app/pulls")
+        self.assertEqual(request.url.params["head"], "acme:factory/ENG-12")
+        self.assertEqual(request.url.params["state"], "closed")
+
+    async def test_find_merged_pull_none(self) -> None:
+        client = make_client(httpx.Response(200, json=[]), [])
+        self.assertIsNone(await client.find_merged_pull("factory/ENG-12"))
+
+    async def test_delete_branch(self) -> None:
+        requests: list[httpx.Request] = []
+        client = make_client(httpx.Response(204), requests)
+        self.assertTrue(await client.delete_branch("factory/ENG-12"))
+        request = requests[0]
+        self.assertEqual(request.method, "DELETE")
+        self.assertEqual(request.url.path, "/repos/acme/app/git/refs/heads/factory/ENG-12")
+
+    async def test_delete_branch_missing(self) -> None:
+        for response in (
+            httpx.Response(422, json={"message": "Reference does not exist"}),
+            httpx.Response(404, json={"message": "Not Found"}),
+        ):
+            with self.subTest(status=response.status_code):
+                client = make_client(response, [])
+                self.assertFalse(await client.delete_branch("factory/ENG-12"))
+
+    async def test_delete_branch_other_422_raises(self) -> None:
+        client = make_client(httpx.Response(422, json={"message": "Validation Failed"}), [])
+        with self.assertRaises(ApplicationError):
+            await client.delete_branch("factory/ENG-12")
+
+    async def test_delete_branch_forbidden(self) -> None:
+        client = make_client(httpx.Response(403, json={"message": "nope"}), [])
+        with self.assertRaises(ApplicationError) as ctx:
+            await client.delete_branch("factory/ENG-12")
+        self.assertTrue(ctx.exception.non_retryable)
+
+
 if __name__ == "__main__":
     unittest.main()

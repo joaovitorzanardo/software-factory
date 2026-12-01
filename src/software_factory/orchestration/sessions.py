@@ -4,8 +4,13 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError, CancelledError
+from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.workflow import ActivityCancellationType
 
+from software_factory.orchestration.cancellation import (  # noqa: F401 (reexportado)
+    is_cancellation,
+    raise_if_cancelled,
+)
 from software_factory.orchestration.workflow import MOVE_ISSUE_RETRY, MOVE_ISSUE_TIMEOUT
 
 with workflow.unsafe.imports_passed_through():
@@ -122,7 +127,7 @@ def fix_attempt(number: int, fix: FixAnalysis, outcome: SessionOutcome) -> FixAt
 def failure_message(error: ActivityError) -> str:
     """Mensagem da causa (ApplicationError, timeout...) de uma activity que falhou.
     Cancelamento não vira tentativa: propaga."""
-    if isinstance(error.cause, CancelledError):
+    if is_cancellation(error):
         raise error
     return str(error.cause or error)[:2000]
 
@@ -238,20 +243,27 @@ class SessionWorkflow:
         require_changes: bool,
     ) -> str:
         """Commit + push; devolve o HEAD empurrado (igual a `base_sha` = nada mudou)."""
-        return await workflow.execute_activity(
-            "commit_implementation",
-            CommitImplementationRequest(
-                sandbox_id=sandbox_id,
-                identifier=issue.identifier,
-                base_sha=base_sha,
-                target=self.target,
-                message=message,
-                require_changes=require_changes,
-            ),
-            start_to_close_timeout=timedelta(minutes=3),
-            retry_policy=RetryPolicy(maximum_attempts=3),
-            result_type=str,
-        )
+        # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+        try:
+            head: str = await workflow.execute_activity(
+                "commit_implementation",
+                CommitImplementationRequest(
+                    sandbox_id=sandbox_id,
+                    identifier=issue.identifier,
+                    base_sha=base_sha,
+                    target=self.target,
+                    message=message,
+                    require_changes=require_changes,
+                ),
+                start_to_close_timeout=timedelta(minutes=3),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+                result_type=str,
+                # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
+                cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            )
+        finally:
+            raise_if_cancelled()
+        return head
 
     async def _implement_session(
         self, issue: PlanIssueInput, attempt: int, fix: FixAnalysis | None = None

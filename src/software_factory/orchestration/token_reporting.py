@@ -6,6 +6,8 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
+from software_factory.orchestration.cancellation import is_cancellation
+
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import CommentRequest, UsageReportRequest
     from software_factory.orchestration.token_usage import token_usage_comment_id
@@ -17,7 +19,8 @@ UPSERT_RETRY = RetryPolicy(maximum_attempts=5)
 
 
 async def publish_token_usage(issue_id: str, final: bool = False) -> None:
-    """Cria ou atualiza o comentário de tokens da issue; falha vira warning, nunca derruba o workflow."""
+    """Cria ou atualiza o comentário de tokens da issue; falha vira warning, nunca derruba o
+    workflow. Cancelamento do workflow propaga."""
     try:
         body: str = await workflow.execute_activity(
             "token_usage_report",
@@ -34,6 +37,8 @@ async def publish_token_usage(issue_id: str, final: bool = False) -> None:
             retry_policy=UPSERT_RETRY,
         )
     except ActivityError as error:
+        if is_cancellation(error):
+            raise
         workflow.logger.warning(
             "relatório de tokens da issue %s não publicado: %s", issue_id, error.cause or error
         )

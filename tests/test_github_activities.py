@@ -13,6 +13,7 @@ from software_factory.orchestration.models import (
     PullInfo,
     PullRequestRequest,
     RepoTarget,
+    RollbackResult,
 )
 
 PLAN = "docs/superpowers/plans/ENG-12.md"
@@ -29,7 +30,11 @@ class FakeGitHubClient:
         branch_error: Exception | None = None,
         pull: dict[str, Any] | None = None,
         merge_result: tuple[bool, str] = (True, ""),
+        merged_pull: dict[str, Any] | None = None,
+        branch_exists: bool = True,
     ) -> None:
+        self.merged_pull = merged_pull
+        self.branch_exists = branch_exists
         self.pull = pull or {}
         self.pull_after_merge_attempt: dict[str, Any] | None = None
         self.merge_result = merge_result
@@ -51,6 +56,17 @@ class FakeGitHubClient:
     async def find_open_pull(self, head: str) -> dict[str, Any] | None:
         self.calls.append(("find_open_pull", head))
         return self.open_pull
+
+    async def close_pull(self, number: int) -> None:
+        self.calls.append(("close_pull", number))
+
+    async def find_merged_pull(self, head: str) -> dict[str, Any] | None:
+        self.calls.append(("find_merged_pull", head))
+        return self.merged_pull
+
+    async def delete_branch(self, branch: str) -> bool:
+        self.calls.append(("delete_branch", branch))
+        return self.branch_exists
 
     async def get_pull(self, number: int) -> dict[str, Any]:
         self.calls.append(("get_pull", number))
@@ -264,6 +280,38 @@ class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
             activities.merge_pull_request, MergeRequest("ENG-12", "T", 7, "head123", target)
         )
         self.assertEqual(repos, ["acme/api"] * 3)
+
+
+class TestRollbackBranch(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.env = ActivityEnvironment()
+
+    async def test_rollback_closes_open_pull_and_deletes_branch(self) -> None:
+        url = "https://github.com/acme/app/pull/7"
+        client = FakeGitHubClient(open_pull={"number": 7, "html_url": url})
+        result = await self.env.run(github(client).rollback_branch, BRANCH)
+        self.assertEqual(result, RollbackResult(closed_pull=url, branch_deleted=True))
+        self.assertEqual(
+            client.calls,
+            [
+                ("find_open_pull", "factory/ENG-12"),
+                ("close_pull", 7),
+                ("delete_branch", "factory/ENG-12"),
+            ],
+        )
+
+    async def test_rollback_reports_merged_pull(self) -> None:
+        url = "https://github.com/acme/app/pull/5"
+        client = FakeGitHubClient(merged_pull={"number": 5, "html_url": url})
+        result = await self.env.run(github(client).rollback_branch, BRANCH)
+        self.assertEqual(result, RollbackResult(merged_pull=url, branch_deleted=True))
+        self.assertNotIn("close_pull", [name for name, _ in client.calls])
+
+    async def test_rollback_nothing_to_undo(self) -> None:
+        client = FakeGitHubClient(branch_exists=False)
+        result = await self.env.run(github(client).rollback_branch, BRANCH)
+        self.assertEqual(result, RollbackResult())
+        self.assertFalse(result.changed)
 
 
 class TestGitHubClients(unittest.IsolatedAsyncioTestCase):

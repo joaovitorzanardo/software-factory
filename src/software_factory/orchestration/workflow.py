@@ -3,6 +3,9 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
+from temporalio.workflow import ActivityCancellationType
+
+from software_factory.orchestration.cancellation import is_cancellation, raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
@@ -108,15 +111,21 @@ class PlanIssueWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=2),
                 result_type=str,
             )
-            branch: str = await workflow.execute_activity(
-                "commit_plan",
-                CommitPlanRequest(
-                    sandbox_id=sandbox_id, identifier=issue.identifier, target=target
-                ),
-                start_to_close_timeout=timedelta(minutes=3),
-                retry_policy=RetryPolicy(maximum_attempts=3),
-                result_type=str,
-            )
+            # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+            try:
+                branch: str = await workflow.execute_activity(
+                    "commit_plan",
+                    CommitPlanRequest(
+                        sandbox_id=sandbox_id, identifier=issue.identifier, target=target
+                    ),
+                    start_to_close_timeout=timedelta(minutes=3),
+                    retry_policy=RetryPolicy(maximum_attempts=3),
+                    result_type=str,
+                    # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
+                    cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
+            finally:
+                raise_if_cancelled()
         finally:
             await workflow.execute_activity(
                 "kill_sandbox",
@@ -138,17 +147,29 @@ class PlanIssueWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=5),
             )
         except ActivityError as error:
+            if is_cancellation(error):
+                raise
             workflow.logger.warning(
                 "não fixou o repo de %s na issue: %s", issue.identifier, error
             )
         await publish_token_usage(issue.issue_id)
-        await workflow.execute_activity(
+        # Se moveu para In Planning, só sai de In Planning: não sobrescreve Canceled (nem outro
+        # status posto à mão) nem dispara a implementação. Sem saber o status inicial, move sem
+        # guarda.
+        if not await workflow.execute_activity(
             "move_issue",
-            MoveIssueRequest(issue.issue_id, to_state=STATE_IN_PROGRESS),
+            MoveIssueRequest(
+                issue.issue_id,
+                to_state=STATE_IN_PROGRESS,
+                from_state=STATE_IN_PLANNING if moved else None,
+            ),
             start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
             retry_policy=MOVE_ISSUE_RETRY,
             result_type=bool,
-        )
+        ):
+            workflow.logger.info(
+                "%s saiu de %s; plano commitado sem mover", issue.identifier, STATE_IN_PLANNING
+            )
         return PlanResult(
             identifier=issue.identifier, plan=plan, sandbox_id=sandbox_id, branch=branch
         )

@@ -8,9 +8,11 @@ from software_factory.orchestration.dispatch import (
     KIND_PLAN,
     KIND_REVIEW,
     issue_workflow_id,
+    start_cancel_workflow,
     start_issue_workflow,
     start_unblock_workflow,
 )
+from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import PlanIssueInput, UnblockInput
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
@@ -51,6 +53,21 @@ class TestStartUnblockWorkflow(unittest.IsolatedAsyncioTestCase):
             WorkflowAlreadyStartedError("unblock-dependents-issue-1", "UnblockDependentsWorkflow")
         )
         self.assertFalse(await start_unblock_workflow(client, "q", "issue-1", ("Bug",)))
+
+
+class TestStartCancelWorkflow(unittest.IsolatedAsyncioTestCase):
+    async def test_start_cancel_workflow(self) -> None:
+        client = FakeClient()
+        self.assertTrue(await start_cancel_workflow(client, "q", ISSUE))
+        ((args, kwargs),) = client.started
+        self.assertIs(args[0], CancelIssueWorkflow.run)
+        self.assertEqual(args[1], ISSUE)
+        self.assertEqual(kwargs["id"], "cancel-issue-issue-1")
+        self.assertEqual(kwargs["task_queue"], "q")
+
+    async def test_already_started_returns_false(self) -> None:
+        client = FakeClient(WorkflowAlreadyStartedError("cancel-issue-issue-1", "CancelIssueWorkflow"))
+        self.assertFalse(await start_cancel_workflow(client, "q", ISSUE))
 
 
 class TestStartIssueWorkflow(unittest.IsolatedAsyncioTestCase):
