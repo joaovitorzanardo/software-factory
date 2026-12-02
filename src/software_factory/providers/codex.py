@@ -1,0 +1,128 @@
+"""Codex CLI como provedor de IA: `codex exec --json` headless no sandbox."""
+
+import logging
+import posixpath
+from typing import Any
+
+from software_factory.orchestration.models import SessionResult
+from software_factory.providers import codex_stream
+from software_factory.providers.base import (
+    Access,
+    SessionMeter,
+    Tool,
+    usage_limit_error,
+    write_vendored_skills,
+)
+from software_factory.providers.codex_auth import CodexAuthFile
+
+logger = logging.getLogger(__name__)
+
+CODEX_VERSION = "0.173.0"
+CODEX_HOME = "/home/user/.codex-factory"
+SKILLS_DIR = f"{CODEX_HOME}/skills"
+PLAN_OUT_DIR = "/home/user/plan-out"
+_AUTH_PATH = f"{CODEX_HOME}/auth.json"
+_INSTALL_COMMAND = (
+    f"~/.local/bin/codex --version 2>/dev/null | grep -qx 'codex-cli {CODEX_VERSION}' "
+    f"|| npm i -g --prefix ~/.local @openai/codex@{CODEX_VERSION}"
+)
+_INSTALL_TIMEOUT_S = 180
+_ROLLOUT_TIMEOUT_S = 60
+# `[c]` impede o padrão de casar com o próprio shell que roda o pkill.
+_STOP_COMMAND = "pkill -TERM -f '[c]odex exec' || true"
+_STOP_TIMEOUT_S = 60
+_NETWORK = "-c sandbox_workspace_write.network_access=true"
+
+
+class CodexProvider:
+    name = "codex"
+    skills_dir = SKILLS_DIR
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        repo_dir: str,
+        api_key: str | None = None,
+        auth: CodexAuthFile | None = None,
+    ) -> None:
+        if (api_key is None) == (auth is None):
+            raise ValueError("Codex precisa de exatamente um de api_key ou auth")
+        self.model = model
+        self.repo_dir = repo_dir
+        self._api_key = api_key
+        self._auth = auth
+
+    def sandbox_env(self) -> dict[str, str]:
+        env = {"CODEX_HOME": CODEX_HOME}
+        if self._api_key is not None:
+            env["CODEX_API_KEY"] = self._api_key
+        return env
+
+    def command(self, prompt_path: str, access: Access) -> str:
+        cmd = f"cat {prompt_path} | codex exec --json --disable plugins -m {self.model}"
+        if access.writes_code:
+            if access.disallowed_tools:
+                raise ValueError("Codex não tira ferramentas")
+            return cmd + " --dangerously-bypass-approvals-and-sandbox -"
+        if access.editable_file:
+            workdir = posixpath.dirname(self.output_path(access.editable_file))
+            return cmd + f" --skip-git-repo-check -C {workdir} --sandbox workspace-write -"
+        if access.output_dir:
+            cmd += f" --skip-git-repo-check -C {access.output_dir} --sandbox workspace-write"
+            if Tool.SHELL in access.extra_tools:
+                cmd += f" {_NETWORK}"
+            return cmd + " -"
+        return cmd + " --sandbox read-only -"
+
+    def output_path(self, editable_file: str) -> str:
+        return f"{PLAN_OUT_DIR}/{posixpath.basename(editable_file)}"
+
+    async def prepare_sandbox(self, sandbox: Any) -> None:
+        await sandbox.commands.run(_INSTALL_COMMAND, timeout=_INSTALL_TIMEOUT_S)
+        await write_vendored_skills(sandbox, SKILLS_DIR)
+        if self._auth is not None:
+            await sandbox.files.write(_AUTH_PATH, await self._auth.current_text())
+            await sandbox.commands.run(f"chmod 600 {_AUTH_PATH}")
+
+    async def finish_session(self, sandbox: Any, meter: SessionMeter) -> str:
+        thread_id = getattr(meter, "thread_id", None)
+        if not thread_id:
+            return ""
+        stdout = ""
+        try:
+            result = await sandbox.commands.run(
+                f"f=$(find {CODEX_HOME}/sessions -name 'rollout-*{thread_id}.jsonl' | head -1); "
+                f"""[ -n "$f" ] && grep -hE '"(token_count|turn_context)"' "$f" || true""",
+                timeout=_ROLLOUT_TIMEOUT_S,
+            )
+            stdout = result.stdout
+        except Exception as exc:  # noqa: BLE001 - nunca derruba a sessão; sem conteúdo no log
+            logger.warning("leitura do rollout do Codex falhou (%s)", type(exc).__name__)
+        if self._auth is not None:
+            try:
+                await self._auth.write_back(await sandbox.files.read(_AUTH_PATH))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("write-back do auth.json do Codex falhou (%s)", type(exc).__name__)
+        return stdout
+
+    def check_usage_limit(self, stdout: str, log: str) -> None:
+        found = codex_stream.usage_limit(stdout, log)
+        if found is not None:
+            message, resets_at = found
+            raise usage_limit_error("codex", resets_at, message)
+
+    def token_meter(self) -> codex_stream.TokenMeter:
+        return codex_stream.TokenMeter(self.model)
+
+    def usage_monitor(self, source: str) -> codex_stream.UsageWatcher:
+        return codex_stream.UsageWatcher(source)
+
+    def parse_result(self, stdout: str) -> str:
+        return codex_stream.parse_result(stdout)
+
+    def parse_session_result(self, stdout: str) -> SessionResult:
+        return codex_stream.parse_session_result(stdout)
+
+    async def stop_session(self, sandbox: Any) -> None:
+        await sandbox.commands.run(_STOP_COMMAND, timeout=_STOP_TIMEOUT_S)
