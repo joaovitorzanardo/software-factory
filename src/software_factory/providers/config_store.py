@@ -1,0 +1,125 @@
+"""Config de provedores e credenciais cifradas no SQLite (mesmo arquivo do `TokenStore`).
+
+As chamadas são síncronas: em código async, use `asyncio.to_thread`.
+"""
+
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from software_factory.config import PROVIDERS
+from software_factory.providers.credentials import CredentialKind
+from software_factory.providers.secrets import SecretBox
+from software_factory.storage import connect
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS provider_config(
+    id INTEGER PRIMARY KEY CHECK (id = 1), primary_provider TEXT NOT NULL,
+    fallback_provider TEXT, failover INTEGER NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_credentials(
+    provider TEXT PRIMARY KEY, kind TEXT NOT NULL, ciphertext TEXT NOT NULL,
+    updated_at TEXT NOT NULL);
+"""
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    primary: str
+    fallback: str | None = None
+    failover: bool = False
+
+    def __post_init__(self) -> None:
+        if self.primary not in PROVIDERS:
+            raise ValueError(f"provedor primário inválido: {self.primary!r}")
+        if self.fallback is not None and self.fallback not in PROVIDERS:
+            raise ValueError(f"provedor de fallback inválido: {self.fallback!r}")
+        if self.fallback == self.primary:
+            raise ValueError("o fallback não pode ser igual ao primário")
+        if self.failover and self.fallback is None:
+            raise ValueError("failover exige um provedor de fallback")
+
+
+DEFAULT_PROVIDER_CONFIG = ProviderConfig("claude")
+
+
+@dataclass(frozen=True)
+class StoredCredential:
+    provider: str
+    kind: CredentialKind
+    value: str = field(repr=False)
+    updated_at: str
+
+
+class MasterKeyMissing(Exception):
+    """Há credencial no banco (ou gravação pedida), mas `FACTORY_CREDENTIALS_KEY` não está definida."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class ProviderStore:
+    def __init__(self, path: str, box: SecretBox | None) -> None:
+        self._path = path
+        self._box = box
+        with closing(connect(path)) as conn, conn:
+            conn.executescript(_SCHEMA)
+
+    def get_config(self) -> ProviderConfig:
+        with closing(connect(self._path)) as conn:
+            row = conn.execute(
+                "SELECT primary_provider, fallback_provider, failover FROM provider_config WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return DEFAULT_PROVIDER_CONFIG
+        return ProviderConfig(row[0], row[1], bool(row[2]))
+
+    def save_config(self, config: ProviderConfig) -> None:
+        with closing(connect(self._path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO provider_config(id, primary_provider, fallback_provider, failover, updated_at) "
+                "VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "primary_provider=excluded.primary_provider, fallback_provider=excluded.fallback_provider, "
+                "failover=excluded.failover, updated_at=excluded.updated_at",
+                (config.primary, config.fallback, int(config.failover), _now()),
+            )
+
+    def get_credential(self, provider: str) -> StoredCredential | None:
+        with closing(connect(self._path)) as conn:
+            row = conn.execute(
+                "SELECT kind, ciphertext, updated_at FROM provider_credentials WHERE provider = ?",
+                (provider,),
+            ).fetchone()
+        if row is None:
+            return None
+        if self._box is None:
+            raise MasterKeyMissing("FACTORY_CREDENTIALS_KEY não está definida")
+        return StoredCredential(provider, CredentialKind(row[0]), self._box.decrypt(row[1]), row[2])
+
+    def has_credential(self, provider: str) -> bool:
+        with closing(connect(self._path)) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM provider_credentials WHERE provider = ?", (provider,)
+            ).fetchone()
+        return row is not None
+
+    def set_credential(self, provider: str, kind: CredentialKind, value: str) -> None:
+        if provider not in PROVIDERS:
+            raise ValueError(f"provedor inválido: {provider!r}")
+        if not value:
+            raise ValueError("valor da credencial vazio")
+        if self._box is None:
+            raise MasterKeyMissing("FACTORY_CREDENTIALS_KEY não está definida")
+        ciphertext = self._box.encrypt(value)
+        with closing(connect(self._path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO provider_credentials(provider, kind, ciphertext, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET "
+                "kind=excluded.kind, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at",
+                (provider, str(kind), ciphertext, _now()),
+            )
+
+    def delete_credential(self, provider: str) -> bool:
+        with closing(connect(self._path)) as conn, conn:
+            cur = conn.execute("DELETE FROM provider_credentials WHERE provider = ?", (provider,))
+            return cur.rowcount > 0
