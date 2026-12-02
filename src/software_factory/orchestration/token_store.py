@@ -11,19 +11,22 @@ from software_factory.orchestration.token_usage import (
     StageUsage,
     TokenCounts,
     WindowSample,
+    order_providers,
     session_share,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
     key TEXT PRIMARY KEY, issue_id TEXT NOT NULL, stage TEXT NOT NULL,
     workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, recorded_at TEXT,
     model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
-    cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL);
+    cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL,
+    provider TEXT NOT NULL DEFAULT 'claude');
 CREATE TABLE IF NOT EXISTS session_windows(
     session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
+    provider TEXT NOT NULL DEFAULT 'claude',
     PRIMARY KEY (session_key, resets_at));
 CREATE INDEX IF NOT EXISTS sessions_issue ON sessions(issue_id);
 """
@@ -40,6 +43,7 @@ class SessionRecord:
     attempt: int
     recorded_at: str
     usage: SessionUsage
+    provider: str
 
 
 @dataclass
@@ -48,16 +52,25 @@ class _Row:
     cost_usd: float | None
     complete: bool
     windows: list[WindowSample]
+    provider: str
 
 
 def _aggregate(rows: list[_Row]) -> StageUsage:
     tokens = sum((row.tokens for row in rows), TokenCounts())
     costs = [row.cost_usd for row in rows if row.cost_usd is not None]
-    samples = [window for row in rows for window in row.windows]
+    by_provider: dict[str, list[WindowSample]] = {}
+    for row in rows:
+        by_provider.setdefault(row.provider, []).extend(row.windows)
+    shares = []
+    for provider in order_providers(by_provider):
+        share = session_share(by_provider[provider])
+        if share is not None:
+            shares.append((provider, share))
     return StageUsage(
         tokens=tokens,
         cost_usd=sum(costs) if costs else None,
-        share=session_share(samples),
+        providers=order_providers(row.provider for row in rows),
+        shares=tuple(shares),
         sessions=len(rows),
         partial=any(not row.complete for row in rows),
     )
@@ -70,6 +83,12 @@ class TokenStore:
         self._path = path
         with closing(sqlite3.connect(path)) as conn, conn:
             conn.executescript(_SCHEMA)
+            for table in ("sessions", "session_windows"):
+                columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+                if "provider" not in columns:
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude'"
+                    )
             # Gancho para migrações futuras; PRAGMA não aceita parâmetros.
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -80,27 +99,31 @@ class TokenStore:
             inserted = conn.execute(
                 "INSERT OR IGNORE INTO sessions(key, issue_id, stage, workflow_id, run_id, activity,"
                 " attempt, recorded_at, model, complete, input_tokens, output_tokens,"
-                " cache_creation_tokens, cache_read_tokens, cost_usd)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " cache_creation_tokens, cache_read_tokens, cost_usd, provider)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     record.key, record.issue_id, record.stage, record.workflow_id,
                     record.run_id, record.activity, record.attempt, record.recorded_at,
                     usage.model, int(usage.complete), usage.tokens.input_tokens,
                     usage.tokens.output_tokens, usage.tokens.cache_creation_tokens,
-                    usage.tokens.cache_read_tokens, usage.cost_usd,
+                    usage.tokens.cache_read_tokens, usage.cost_usd, record.provider,
                 ),
             ).rowcount  # fmt: skip
             if inserted:
                 conn.executemany(
-                    "INSERT OR IGNORE INTO session_windows VALUES (?,?,?,?)",
-                    [(record.key, w.resets_at, w.first, w.last) for w in usage.windows],
+                    "INSERT OR IGNORE INTO session_windows(session_key, resets_at, util_first,"
+                    " util_last, provider) VALUES (?,?,?,?,?)",
+                    [
+                        (record.key, w.resets_at, w.first, w.last, record.provider)
+                        for w in usage.windows
+                    ],
                 )
 
     def issue_usage(self, issue_id: str) -> IssueUsage:
         with closing(sqlite3.connect(self._path)) as conn:
             sessions = conn.execute(
                 "SELECT key, stage, complete, input_tokens, output_tokens,"
-                " cache_creation_tokens, cache_read_tokens, cost_usd"
+                " cache_creation_tokens, cache_read_tokens, cost_usd, provider"
                 " FROM sessions WHERE issue_id = ?",
                 (issue_id,),
             ).fetchall()
@@ -114,12 +137,13 @@ class TokenStore:
         for key, resets_at, first, last in windows:
             by_key.setdefault(key, []).append(WindowSample(resets_at, first, last))
         by_stage: dict[str, list[_Row]] = {}
-        for key, stage, complete, inp, out, cache_creation, cache_read, cost in sessions:
+        for key, stage, complete, inp, out, cache_creation, cache_read, cost, provider in sessions:
             row = _Row(
                 TokenCounts(inp, out, cache_creation, cache_read),
                 cost,
                 bool(complete),
                 by_key.get(key, []),
+                provider,
             )
             by_stage.setdefault(stage, []).append(row)
         stages = {

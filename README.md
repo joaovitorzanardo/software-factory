@@ -220,6 +220,12 @@ túnel ngrok com domínio fixo: defina `NGROK_AUTHTOKEN` e `NGROK_DOMAIN` (o dom
 do ngrok) no `.env` e cadastre `https://<NGROK_DOMAIN>/webhooks/linear` no Linear uma vez só; a URL
 não muda entre subidas. As requisições recebidas aparecem em http://localhost:4040.
 
+Para usar o Codex com a conta ChatGPT (`FACTORY_PROVIDER=codex`), copie o `~/.codex/auth.json` para
+`secrets/codex/auth.json` (o diretório `./secrets/codex` é montado gravável em `/codex` no worker) e
+defina `CODEX_AUTH_FILE=/codex/auth.json` no `.env`. Monta-se o diretório, não o arquivo, porque o
+worker grava o token renovado com `os.replace`, que não funciona sobre um arquivo montado. O diretório
+precisa ser gravável pelo usuário do container; `secrets/` já está no `.gitignore`.
+
 ## Temporal (servidor local)
 
 Em um terminal separado:
@@ -252,6 +258,10 @@ temporal operator namespace update --namespace default --retention 30d
 | `E2B_TEMPLATE` | worker | template do sandbox (default `claude`) |
 | `ANTHROPIC_API_KEY` | worker | auth do Claude Code via API (cobrança por token) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | worker | alternativa: token da assinatura Claude (`claude setup-token`); defina só uma das duas |
+| `FACTORY_PROVIDER` | worker | provedor de IA: `claude` (default) ou `codex`; valor inválido impede o worker de subir. Com `codex`, as variáveis do Claude acima são ignoradas |
+| `CODEX_API_KEY` | worker | auth do Codex via API; com `FACTORY_PROVIDER=codex`, defina só uma entre esta e `CODEX_AUTH_FILE` |
+| `CODEX_AUTH_FILE` | worker | auth do Codex pela conta ChatGPT: caminho de uma cópia do `~/.codex/auth.json` (fora do repo; o worker renova o token e grava de volta o que o Codex renovar). No compose, use `/codex/auth.json` (ver "Docker") |
+| `CODEX_MODEL` | worker | modelo do Codex (default `gpt-6.2-sol`) |
 | `GITHUB_APP_ID` | worker | id do GitHub App (ver "GitHub App") |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | worker | caminho do arquivo `.pem` com a private key do GitHub App |
 | `LINEAR_API_KEY` | worker | personal API key do Linear, com escrita em issues (muda o status) |
@@ -316,25 +326,31 @@ review, tire a issue do status (`In Progress` / `In Review`) e volte para ele. O
 um arquivo sensível na review: PR que o muda só é mergeada com confirmação de uma pessoa (com
 `FACTORY_CONFIRM_SENSITIVE_FILES=true`, o default).
 
-### Aviso de uso da sessão do Claude
+### Aviso de uso da sessão
 
 Com `CLAUDE_CODE_OAUTH_TOKEN` e `SMTP_HOST` configurados, o worker lê os eventos `rate_limit_event`
 que o Claude Code emite no stream-json de toda sessão (planejamento, implementação, análise, correção
 e review). Quando a janela de 5 horas da assinatura passa de 80%, ele manda um email com o percentual
 e o horário em que o limite reseta. Sai um email por janela, mesmo com várias sessões em paralelo:
 o `UsageAlertWorkflow` tem id `usage-alert-five-hour-<resetsAt>` e o Temporal recusa o segundo.
+Com `FACTORY_PROVIDER=codex` e `CODEX_AUTH_FILE` (conta ChatGPT), vale o mesmo para a janela de 5 horas
+do Codex, com id `usage-alert-codex-five-hour-<resets_at>`, mas o worker só lê o uso no **fim** da
+sessão (do rollout do Codex), então o email sai depois dela, não durante. Com `CODEX_API_KEY` não há
+sessão e o aviso não dispara.
 Limitações: com `ANTHROPIC_API_KEY` não há sessão e o aviso não dispara; a saída do comando de
 testes não é monitorada; um retry do envio depois de um SMTP que deu certo pode duplicar o email.
 
 ### Relatório de tokens
 
-Toda sessão do Claude (menos `run_tests`) grava no SQLite (`TOKEN_USAGE_DB`) os tokens de input,
+Toda sessão de IA (Claude ou Codex, menos `run_tests`) grava no SQLite (`TOKEN_USAGE_DB`) os tokens de input,
 output, cache write e cache read, o custo estimado e o modelo. No fim do planejamento, da implementação
 e da review o worker cria ou edita **um comentário por issue** no Linear com os totais por etapa; no
 merge (issue em `Done`) o comentário ganha a linha `Total:`. Workflow que falha não publica, mas os
 registros entram no próximo comentário; falha ao publicar só gera um warning.
 
-Com `CLAUDE_CODE_OAUTH_TOKEN` o relatório também mostra a parcela da janela de 5 horas usada pela sessão
+Cada registro guarda o `provider` (coluna adicionada no schema v2; bancos antigos são migrados no
+primeiro uso, e o comentário rotula "(Codex)" e "% da sessão do Codex"). Com `CLAUDE_CODE_OAUTH_TOKEN`
+(ou `CODEX_AUTH_FILE`) o relatório também mostra a parcela da janela de 5 horas usada pela sessão
 (`max(last) - min(first)` por `resetsAt`). É uma estimativa: inclui outro uso da mesma conta no intervalo
 e tem granularidade de 1%. Sem o evento `result` do stream, os tokens vêm da soma das mensagens
 `assistant` (subconta output) e o registro aparece como `(parcial)`. O arquivo assume um único worker.

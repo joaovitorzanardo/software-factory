@@ -13,6 +13,7 @@ from software_factory.orchestration.activities import (
     REPO_DIR,
     WRITE_ACCESS,
     SandboxActivities,
+    prepare_with_heartbeat,
 )
 from software_factory.orchestration.models import (
     ReviewFixRequest,
@@ -42,7 +43,7 @@ REVIEW_FIX_PROMPT_PATH = "/home/user/review-fix-prompt.md"
 REVIEW_LENS_TIMEOUT_S = 12 * 60
 REVIEW_TRIAGE_TIMEOUT_S = 10 * 60
 # Lentes e triagem: só leitura, com Bash (git diff) e Write (arquivos em REVIEW_DIR).
-REVIEW_ACCESS = read_only(Tool.SHELL, Tool.WRITE)
+REVIEW_ACCESS = read_only(Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR)
 # O SHA vai para comando shell e prompts: só hex.
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 
@@ -57,7 +58,7 @@ class ReviewActivities:
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await self.sandbox.provider.install_skills(sandbox)
+        await prepare_with_heartbeat(self.sandbox.provider, sandbox)
         # Retry e rodadas novas não herdam relatórios velhos.
         await sandbox.commands.run(
             f"rm -rf {REVIEW_DIR} && mkdir -p {REVIEW_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -78,7 +79,10 @@ class ReviewActivities:
             timeout=GIT_COMMAND_TIMEOUT_S,
         )
         sensitive = sensitive_files([p for p in diff.stdout.splitlines() if p.strip()])
-        await sandbox.files.write(CORRECTNESS_PROMPT_PATH, build_correctness_prompt(request))
+        await sandbox.files.write(
+            CORRECTNESS_PROMPT_PATH,
+            build_correctness_prompt(request, self.sandbox.provider.skills_dir),
+        )
         await sandbox.files.write(SECURITY_PROMPT_PATH, build_security_prompt(request))
         await sandbox.files.write(TRIAGE_PROMPT_PATH, build_triage_prompt(request))
 
@@ -98,7 +102,7 @@ class ReviewActivities:
             self.sandbox.provider.parse_result(result.stdout)
         for path in (CORRECTNESS_PATH, SECURITY_PATH):
             if not await sandbox.files.exists(path):
-                raise ApplicationError(f"Claude Code não salvou o relatório em {path}")
+                raise ApplicationError(f"o agente não salvou o relatório em {path}")
 
         result = await self.sandbox._run_session(
             sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
@@ -108,7 +112,7 @@ class ReviewActivities:
             text = await sandbox.files.read(REVIEW_JSON_PATH)
         except FileNotFoundException:
             raise ApplicationError(
-                f"Claude Code não salvou a triagem em {REVIEW_JSON_PATH}"
+                f"o agente não salvou a triagem em {REVIEW_JSON_PATH}"
             ) from None
         return dataclasses.replace(parse_review(text), sensitive_files=sensitive)
 
@@ -117,7 +121,7 @@ class ReviewActivities:
         """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
         negativas de permissão."""
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await self.sandbox.provider.install_skills(sandbox)
+        await prepare_with_heartbeat(self.sandbox.provider, sandbox)
         await sandbox.files.write(
             REVIEW_FIX_PROMPT_PATH,
             build_review_fix_prompt(request, request.target.test_command),

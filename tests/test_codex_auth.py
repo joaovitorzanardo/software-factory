@@ -1,0 +1,160 @@
+import asyncio
+import base64
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx
+from temporalio.exceptions import ApplicationError
+
+from software_factory.providers.codex_auth import CLIENT_ID, REFRESH_URL, CodexAuthFile
+
+NOW = 1_800_000_000.0
+
+
+def jwt(exp: int | None) -> str:
+    def b64(data: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+    payload = {} if exp is None else {"exp": exp}
+    return f"{b64({'alg': 'none'})}.{b64(payload)}.assinatura"
+
+
+def auth_text(exp: int | None, refresh: str = "rt-old", last_refresh: str = "2026-12-01T00:00:00Z"):
+    return json.dumps(
+        {
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "id_token": "id-old",
+                "access_token": jwt(exp),
+                "refresh_token": refresh,
+                "account_id": "acc",
+            },
+            "last_refresh": last_refresh,
+        }
+    )
+
+
+class CodexAuthFileTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "auth.json"
+        self.requests: list[httpx.Request] = []
+        self.status = 200
+
+    async def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        # Cede o loop: sem isso a primeira chamada termina antes da segunda começar.
+        await asyncio.sleep(0.01)
+        if self.status != 200:
+            return httpx.Response(self.status, json={"error": "x"})
+        return httpx.Response(
+            200,
+            json={
+                "id_token": "id-new",
+                "access_token": jwt(int(NOW) + 36000),
+                "refresh_token": "rt-new",
+            },
+        )
+
+    def auth(self, text: str) -> CodexAuthFile:
+        self.path.write_text(text)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
+        self.addAsyncCleanup(http.aclose)
+        return CodexAuthFile(self.path, http=http, now=lambda: NOW)
+
+    async def test_fresh_token_is_not_refreshed(self):
+        text = auth_text(int(NOW) + 7200)
+        auth = self.auth(text)
+        self.assertEqual(await auth.current_text(), text)
+        self.assertEqual(self.requests, [])
+
+    async def test_token_without_exp_is_not_refreshed(self):
+        text = auth_text(None)
+        auth = self.auth(text)
+        self.assertEqual(await auth.current_text(), text)
+        self.assertEqual(self.requests, [])
+
+    async def test_near_expiry_refreshes_and_persists(self):
+        auth = self.auth(auth_text(int(NOW) + 1800))
+        text = await auth.current_text()
+        self.assertEqual(len(self.requests), 1)
+        request = self.requests[0]
+        self.assertEqual(str(request.url), REFRESH_URL)
+        self.assertEqual(
+            json.loads(request.content),
+            {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": "rt-old"},
+        )
+        saved = json.loads(self.path.read_text())
+        self.assertEqual(json.loads(text), saved)
+        self.assertEqual(saved["tokens"]["refresh_token"], "rt-new")
+        self.assertEqual(saved["tokens"]["id_token"], "id-new")
+        self.assertEqual(saved["tokens"]["account_id"], "acc")
+        self.assertEqual(saved["auth_mode"], "chatgpt")
+        self.assertRegex(saved["last_refresh"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$")
+        self.assertNotEqual(saved["last_refresh"], "2026-12-01T00:00:00Z")
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+
+    async def test_concurrent_current_text_refreshes_once(self):
+        auth = self.auth(auth_text(int(NOW) + 1800))
+        first, second = await asyncio.gather(auth.current_text(), auth.current_text())
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(first, second)
+
+    async def test_refresh_4xx_is_non_retryable(self):
+        text = auth_text(int(NOW) + 1800)
+        auth = self.auth(text)
+        self.status = 400
+        with self.assertRaises(ApplicationError) as ctx:
+            await auth.current_text()
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertIn("HTTP 400", str(ctx.exception))
+        self.assertIn("codex login", str(ctx.exception))
+        self.assertEqual(self.path.read_text(), text)
+
+    async def test_refresh_5xx_is_retryable(self):
+        auth = self.auth(auth_text(int(NOW) + 1800))
+        self.status = 503
+        with self.assertRaises(ApplicationError) as ctx:
+            await auth.current_text()
+        self.assertFalse(ctx.exception.non_retryable)
+
+    async def test_network_error_is_retryable(self):
+        def boom(request):
+            raise httpx.ConnectError("sem rede")
+
+        self.path.write_text(auth_text(int(NOW) + 1800))
+        http = httpx.AsyncClient(transport=httpx.MockTransport(boom))
+        self.addAsyncCleanup(http.aclose)
+        auth = CodexAuthFile(self.path, http=http, now=lambda: NOW)
+        with self.assertRaises(ApplicationError) as ctx:
+            await auth.current_text()
+        self.assertFalse(ctx.exception.non_retryable)
+
+    async def test_write_back_newer_file(self):
+        auth = self.auth(auth_text(int(NOW) + 7200, last_refresh="2026-12-01T00:00:00Z"))
+        newer = auth_text(int(NOW) + 9000, refresh="rt-sessao", last_refresh="2026-12-02T00:00:00Z")
+        await auth.write_back(newer)
+        self.assertEqual(self.path.read_text(), newer)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+
+    async def test_write_back_ignores_older_file(self):
+        current = auth_text(int(NOW) + 7200, last_refresh="2026-12-02T00:00:00Z")
+        auth = self.auth(current)
+        await auth.write_back(auth_text(int(NOW), last_refresh="2026-12-01T00:00:00Z"))
+        self.assertEqual(self.path.read_text(), current)
+
+    async def test_write_back_ignores_garbage(self):
+        current = auth_text(int(NOW) + 7200)
+        auth = self.auth(current)
+        await auth.write_back("não é json")
+        await auth.write_back(json.dumps({"tokens": {}, "last_refresh": "2027-01-01T00:00:00Z"}))
+        self.assertEqual(self.path.read_text(), current)
+
+
+if __name__ == "__main__":
+    unittest.main()

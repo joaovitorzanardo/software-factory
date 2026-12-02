@@ -1,6 +1,14 @@
 import unittest
 
-from software_factory.providers.base import Access, Tool, read_only, write
+from software_factory.providers.base import (
+    PROVIDER_USAGE_LIMIT,
+    SESSION_SUMMARY_CAP,
+    Access,
+    Tool,
+    read_only,
+    usage_limit_error,
+    write,
+)
 from software_factory.providers.claude_code import SKILLS_DIR, ClaudeCodeProvider
 from tests.test_activities import SETTINGS, FakeSandbox
 
@@ -78,14 +86,43 @@ class TestStopSession(unittest.IsolatedAsyncioTestCase):
         await PROVIDER.stop_session(FakeSandbox.instance)
 
 
-class TestInstallSkills(unittest.IsolatedAsyncioTestCase):
+class TestPrepareSandbox(unittest.IsolatedAsyncioTestCase):
     async def test_copies_vendored_skills(self) -> None:
         FakeSandbox.reset()
-        await PROVIDER.install_skills(FakeSandbox.instance)
+        await PROVIDER.prepare_sandbox(FakeSandbox.instance)
         written = FakeSandbox.instance.files.written
         self.assertIn(f"{SKILLS_DIR}/writing-plans/SKILL.md", written)
         self.assertIn(f"{SKILLS_DIR}/systematic-debugging/SKILL.md", written)
         self.assertFalse(any("__pycache__" in path for path in written))
+
+
+class TestSessionHooks(unittest.IsolatedAsyncioTestCase):
+    def test_output_dir_does_not_change_command(self) -> None:
+        plain = PROVIDER.command("/p.md", read_only(Tool.SHELL, Tool.WRITE))
+        with_dir = PROVIDER.command(
+            "/p.md", read_only(Tool.SHELL, Tool.WRITE, output_dir="/home/user/review")
+        )
+        self.assertEqual(plain, with_dir)
+
+    def test_write_rejects_output_dir(self) -> None:
+        with self.assertRaises(ValueError):
+            Access(writes_code=True, output_dir="/home/user/out")
+
+    async def test_finish_session_and_limit_are_noops(self) -> None:
+        FakeSandbox.reset()
+        self.assertEqual(PROVIDER.name, "claude")
+        self.assertEqual(PROVIDER.output_path("/home/user/repo/a.md"), "/home/user/repo/a.md")
+        self.assertEqual(await PROVIDER.finish_session(FakeSandbox.instance, PROVIDER.token_meter()), "")
+        PROVIDER.check_usage_limit("qualquer", "log")
+
+
+class TestUsageLimitError(unittest.TestCase):
+    def test_error_shape(self) -> None:
+        error = usage_limit_error("codex", 1796241185, "limite " + "x" * 5000)
+        self.assertEqual(error.type, PROVIDER_USAGE_LIMIT)
+        self.assertTrue(error.non_retryable)
+        self.assertEqual(error.details, ({"provider": "codex", "resets_at": 1796241185},))
+        self.assertLessEqual(len(error.message), SESSION_SUMMARY_CAP)
 
 
 class TestMeters(unittest.TestCase):

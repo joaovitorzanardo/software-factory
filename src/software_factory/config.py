@@ -16,6 +16,7 @@ def _required(name: str) -> str:
     return value
 
 
+PROVIDERS = frozenset({"claude", "codex"})
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 
@@ -83,12 +84,36 @@ class FactorySettings:
     # Review aprovada com arquivo sensível pergunta no Linear antes do merge. Vem só do ambiente
     # do worker (nunca do repo alvo), para uma PR não conseguir desligar.
     confirm_sensitive_files: bool = True
+    # Provedor de IA do worker: "claude" (Claude Code) ou "codex" (Codex CLI).
+    provider: str = "claude"
+    # Auth do Codex: exatamente uma das duas (API key ou auth.json da conta ChatGPT).
+    codex_api_key: str | None = field(default=None, repr=False)
+    codex_auth_file: str | None = None
+    codex_model: str = "gpt-6.2-sol"
 
     def __post_init__(self) -> None:
-        if bool(self.anthropic_api_key) == bool(self.claude_code_oauth_token):
+        if self.provider not in PROVIDERS:
             raise RuntimeError(
-                "defina exatamente uma de ANTHROPIC_API_KEY ou CLAUDE_CODE_OAUTH_TOKEN"
+                f"FACTORY_PROVIDER inválida: {self.provider!r} (use {' ou '.join(sorted(PROVIDERS))})"
             )
+        if self.provider == "claude":
+            if bool(self.anthropic_api_key) == bool(self.claude_code_oauth_token):
+                raise RuntimeError(
+                    "defina exatamente uma de ANTHROPIC_API_KEY ou CLAUDE_CODE_OAUTH_TOKEN"
+                )
+            return
+        if bool(self.codex_api_key) == bool(self.codex_auth_file):
+            raise RuntimeError("defina exatamente uma de CODEX_API_KEY ou CODEX_AUTH_FILE")
+        if self.codex_auth_file and not Path(self.codex_auth_file).is_file():
+            raise RuntimeError(f"CODEX_AUTH_FILE não encontrado: {self.codex_auth_file}")
+        if self.codex_auth_file:
+            # O refresh token é de uso único: se a renovação der certo na OpenAI e a gravação
+            # local falhar, a conta fica sem login. Falha cedo, antes de qualquer sessão.
+            auth = Path(self.codex_auth_file)
+            if not (os.access(auth, os.R_OK | os.W_OK) and os.access(auth.parent, os.W_OK)):
+                raise RuntimeError(
+                    f"CODEX_AUTH_FILE e o diretório dele precisam ser graváveis: {self.codex_auth_file}"
+                )
 
     @property
     def claude_auth_env(self) -> dict[str, str]:
@@ -111,4 +136,8 @@ class FactorySettings:
             alert_email=EmailSettings.from_env(),
             token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
             confirm_sensitive_files=_bool_env("FACTORY_CONFIRM_SENSITIVE_FILES", True),
+            provider=os.environ.get("FACTORY_PROVIDER", "claude"),
+            codex_api_key=os.environ.get("CODEX_API_KEY") or None,
+            codex_auth_file=os.environ.get("CODEX_AUTH_FILE") or None,
+            codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
         )

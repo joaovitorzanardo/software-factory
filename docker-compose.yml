@@ -40,10 +40,16 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app_key
       TOKEN_USAGE_DB: /data/token_usage.db
+      # CODEX_AUTH_FILE: /codex/auth.json
     secrets:
       - github_app_key
     volumes:
       - token-data:/data
+      # Codex com conta ChatGPT (FACTORY_PROVIDER=codex): monta o DIRETÓRIO, gravável, não o arquivo.
+      # O worker renova o auth.json com os.replace, que não funciona sobre um arquivo montado.
+      # O worker exige arquivo e diretório graváveis pelo usuário do container (senão falha ao subir).
+      # Crie ./secrets/codex/auth.json (cópia do ~/.codex/auth.json) antes do `up`.
+      - ./secrets/codex:/codex
     depends_on:
       temporal:
         condition: service_healthy

@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from software_factory.orchestration.models import UsageAlert
+from software_factory.orchestration.token_usage import provider_label
 
 DEFAULT_SMTP_PORT = 587
 DEFAULT_ALERT_TIMEZONE = "America/Sao_Paulo"
@@ -59,13 +60,18 @@ class EmailSettings:
 def build_usage_alert_email(alert: UsageAlert, timezone: str) -> tuple[str, str]:
     reset = datetime.fromtimestamp(alert.resets_at, ZoneInfo(timezone))
     lines = [
-        "A sessão atual do Claude Code (janela de 5 horas da assinatura) chegou a "
+        f"A sessão atual do {provider_label(alert.provider)} (janela de 5 horas da assinatura) chegou a "
         f"{round(alert.utilization * 100)}% de uso.",
         f"O limite será resetado em {reset:%d/%m/%Y} às {reset:%H:%M} ({timezone}).",
     ]
     if alert.source:
         lines += ["", f"Detectado em: {alert.source}"]
-    return USAGE_ALERT_SUBJECT, "\n".join(lines) + "\n"
+    subject = (
+        USAGE_ALERT_SUBJECT
+        if alert.provider == "claude"
+        else f"[software-factory] 80% da sessão do {provider_label(alert.provider)} usada"
+    )
+    return subject, "\n".join(lines) + "\n"
 
 
 def send_email(

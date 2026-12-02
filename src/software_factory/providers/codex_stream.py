@@ -1,0 +1,256 @@
+"""Leitura do JSONL do Codex CLI (`codex exec --json` e rollout): resumo, tokens, custo, janela e limite."""
+
+import json
+import math
+from typing import Any
+
+from temporalio.exceptions import ApplicationError
+
+from software_factory.orchestration.models import SessionResult, UsageAlert
+from software_factory.orchestration.token_usage import SessionUsage, TokenCounts, WindowSample
+from software_factory.providers.base import SESSION_SUMMARY_CAP, redact
+
+# (entrada, entrada em cache, saída) em USD por 1M de tokens. Modelo fora da tabela: sem custo.
+PRICES_USD_PER_MTOK: dict[str, tuple[float, float, float]] = {"gpt-6.2-sol": (2.00, 0.10, 10.00)}
+
+SESSION_WINDOW = "five_hour"
+SESSION_ALERT_THRESHOLD = 0.8
+LIMIT_PREFIXES = ("You’ve hit your usage limit", "You've hit your usage limit")
+LIMIT_MARKERS = ("Quota exceeded", "has reached its spend limit")
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _events(text: str) -> list[dict[str, Any]]:
+    events = []
+    for line in text.split("\n"):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def _token_count(event: dict[str, Any]) -> dict[str, Any] | None:
+    """O payload de um `token_count` do rollout (`event_msg`); None para outros eventos."""
+    payload = event.get("payload")
+    if event.get("type") != "event_msg" or not isinstance(payload, dict):
+        return None
+    return payload if payload.get("type") == "token_count" else None
+
+
+def _primary(payload: dict[str, Any]) -> tuple[float, int] | None:
+    """`(utilização 0-1, resets_at)` da janela `primary`; None se faltar ou for inválida."""
+    limits = payload.get("rate_limits")
+    primary = limits.get("primary") if isinstance(limits, dict) else None
+    if not isinstance(primary, dict):
+        return None
+    used, resets_at = primary.get("used_percent"), primary.get("resets_at")
+    if not _number(used) or not _number(resets_at):
+        return None
+    return used / 100, int(resets_at)
+
+
+def _counts(usage: Any) -> TokenCounts | None:
+    if not isinstance(usage, dict):
+        return None
+
+    def field(name: str) -> int:
+        value = usage.get(name)
+        return int(value) if _number(value) else 0
+
+    cached = field("cached_input_tokens")
+    return TokenCounts(
+        max(field("input_tokens") - cached, 0),
+        field("output_tokens"),
+        field("cache_write_input_tokens"),
+        cached,
+    )
+
+
+def _cost(model: str, tokens: TokenCounts) -> float | None:
+    prices = PRICES_USD_PER_MTOK.get(model)
+    if prices is None:
+        return None
+    price_in, price_cached, price_out = prices
+    return (
+        tokens.input_tokens * price_in
+        + tokens.cache_read_tokens * price_cached
+        + tokens.output_tokens * price_out
+    ) / 1_000_000
+
+
+class UsageWatcher:
+    """Remonta as linhas em chunks e emite no máximo um alerta por janela."""
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+        self._pending = ""
+        self._seen: set[int] = set()
+
+    def feed(self, chunk: str) -> list[UsageAlert]:
+        *lines, self._pending = (self._pending + chunk).split("\n")
+        alerts: list[UsageAlert] = []
+        for event in _events("\n".join(lines)):
+            payload = _token_count(event)
+            window = _primary(payload) if payload is not None else None
+            if window is None or window[0] < SESSION_ALERT_THRESHOLD or window[1] in self._seen:
+                continue
+            self._seen.add(window[1])
+            alerts.append(UsageAlert(SESSION_WINDOW, window[0], window[1], self.source, provider="codex"))
+        return alerts
+
+
+class TokenMeter:
+    """Remonta as linhas (stdout e rollout) em chunks e acumula tokens, custo e utilização da janela."""
+
+    def __init__(self, model: str) -> None:
+        self._model = model
+        self._pending = ""
+        self._thread_id: str | None = None
+        self._completed: TokenCounts | None = None
+        self._rollout: TokenCounts | None = None
+        self._windows: dict[int, WindowSample] = {}
+
+    @property
+    def thread_id(self) -> str | None:
+        return self._thread_id
+
+    def feed(self, chunk: str) -> None:
+        *lines, self._pending = (self._pending + chunk).split("\n")
+        for line in lines:
+            self._parse(line)
+
+    def _parse(self, line: str) -> bool:
+        """False se a linha não é JSON válido (pode estar incompleta)."""
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        if isinstance(event, dict):
+            self._handle(event)
+        return True
+
+    def _handle(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "thread.started":
+            thread_id = event.get("thread_id")
+            self._thread_id = thread_id if isinstance(thread_id, str) else self._thread_id
+        elif kind == "turn.completed":
+            self._completed = _counts(event.get("usage")) or self._completed
+        payload = _token_count(event)
+        if payload is None:
+            return
+        info = payload.get("info")
+        if isinstance(info, dict):
+            self._rollout = _counts(info.get("total_token_usage")) or self._rollout
+        window = _primary(payload)
+        if window is not None:
+            utilization, resets_at = window
+            seen = self._windows.get(resets_at)
+            first = seen.first if seen else utilization
+            self._windows[resets_at] = WindowSample(resets_at, first, utilization)
+
+    def usage(self) -> SessionUsage | None:
+        if self._pending and self._parse(self._pending):
+            self._pending = ""
+        if self._completed is None and self._rollout is None and not self._windows:
+            return None
+        if self._completed is not None:
+            tokens, complete = self._completed, True
+        else:
+            tokens, complete = self._rollout or TokenCounts(), False
+        return SessionUsage(
+            tokens=tokens,
+            cost_usd=_cost(self._model, tokens),
+            model=self._model,
+            complete=complete,
+            windows=tuple(self._windows.values()),
+        )
+
+
+def _failures(events: list[dict[str, Any]]) -> list[str]:
+    """Mensagens de falha, em ordem: todo `turn.failed` e os `error` sem `turn.completed` depois.
+
+    O exec emite `error` não fatal (ex.: "stream disconnected, retrying") e segue; esses
+    não derrubam uma sessão que terminou."""
+    found: list[tuple[str, bool]] = []  # (mensagem, fatal)
+    for event in events:
+        kind = event.get("type")
+        if kind == "turn.completed":
+            found = [item for item in found if item[1]]
+            continue
+        if kind not in ("error", "turn.failed"):
+            continue
+        raw = event.get("message")
+        if raw is None and isinstance(event.get("error"), dict):
+            raw = event["error"].get("message")
+        found.append((raw if isinstance(raw, str) else "erro desconhecido", kind == "turn.failed"))
+    return [message for message, _ in found]
+
+
+def _failure(events: list[dict[str, Any]]) -> str | None:
+    """Mensagem da última falha; None se não houve falha."""
+    failures = _failures(events)
+    return failures[-1] if failures else None
+
+
+def parse_result(stdout: str) -> str:
+    """Texto do último `agent_message`; ApplicationError se a sessão falhou ou não terminou."""
+    events = _events(stdout)
+    failure = _failure(events)
+    if failure is not None:
+        raise ApplicationError(f"Codex falhou: {failure}")
+    if not any(event.get("type") == "turn.completed" for event in events):
+        raise ApplicationError("Codex terminou sem turn.completed")
+    text: str | None = None
+    for event in events:
+        item = event.get("item")
+        if (
+            event.get("type") == "item.completed"
+            and isinstance(item, dict)
+            and item.get("type") == "agent_message"
+            and isinstance(item.get("text"), str)
+        ):
+            text = item["text"]
+    if text is None:
+        raise ApplicationError("Codex terminou sem agent_message")
+    return text
+
+
+def parse_session_result(stdout: str) -> SessionResult:
+    """Resumo (sem segredos, limitado) da sessão; o Codex não informa negativas de permissão."""
+    return SessionResult(redact(parse_result(stdout))[:SESSION_SUMMARY_CAP], ())
+
+
+def usage_limit(stdout: str, log: str) -> tuple[str, int | None] | None:
+    """`(mensagem, resets_at)` se a sessão parou no limite de uso da conta; senão None."""
+    message = next(
+        (
+            m
+            for m in _failures(_events(stdout))
+            if (m.startswith(LIMIT_PREFIXES) or any(k in m for k in LIMIT_MARKERS))
+        ),
+        None,
+    )
+    if message is None:
+        return None
+    limits = None
+    for event in _events(log):
+        payload = _token_count(event)
+        if payload is not None and isinstance(payload.get("rate_limits"), dict):
+            limits = payload["rate_limits"]
+    resets = [
+        int(window["resets_at"])
+        for name in ("primary", "secondary")
+        if limits is not None
+        and isinstance(window := limits.get(name), dict)
+        and _number(window.get("used_percent"))
+        and window["used_percent"] >= 100
+        and _number(window.get("resets_at"))
+    ]
+    return message, max(resets) if resets else None
