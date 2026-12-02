@@ -1,0 +1,56 @@
+# Agent Instructions
+
+Software factory experimental: issue do Linear → plano → implementação → review → PR, orquestrado
+pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
+
+## Package Manager
+- Use **uv** (Python 3.12+): `uv venv .venv && source .venv/bin/activate && uv pip install -e ".[dev]"`
+
+## Commands
+| Task | Command |
+|------|---------|
+| Teste de um módulo | `PYTHONPATH=src python3 -m unittest tests.test_<modulo>` |
+| Todos os testes | `PYTHONPATH=src python3 -m unittest discover -s tests` |
+| Temporal local | `temporal server start-dev --db-filename temporal.db` |
+| Worker | `software-factory-worker` |
+| Servidor de webhooks | `software-factory` |
+| Provedores/credenciais | `software-factory-providers show` |
+| Tudo em containers | `docker compose up --build` |
+
+## External References
+| Need | File |
+|------|------|
+| Stack, estrutura de `src/` e comportamento dos workflows | `docs/architecture.md` |
+| Setup, variáveis de ambiente, Docker, GitHub App | `README.md` |
+| Spike do Codex CLI | `docs/codex-cli-spike.md` |
+| Planos e specs | `docs/superpowers/plans/`, `docs/superpowers/specs/` |
+
+## Temporal
+- Workflows determinísticos: sem I/O, rede, `datetime.now()`, `random` ou threads; use `workflow.now()`/`workflow.random()`.
+- Todo efeito externo (Linear, GitHub, E2B, Claude/Codex) fica em activity, com timeout e retry policy explícitos.
+- Activities longas usam heartbeat.
+- Activities são idempotentes: cheque se branch/PR/comentário já existe antes de criar.
+- Entradas e saídas de workflows e activities são `dataclass`es (`orchestration/models.py`).
+- Módulo de workflow que importa `models` também usado fora do sandbox: importe com `workflow.unsafe.imports_passed_through()`, senão `isinstance` quebra e a workflow task repete para sempre.
+- Activities que escrevem no GitHub usam `WAIT_CANCELLATION_COMPLETED` e `try/finally: raise_if_cancelled()`.
+- Mudança de assinatura de activity ou da sequência de um workflow só pode ir a deploy sem `plan-`, `implement-` ou `review-issue-*` rodando; registre isso em `docs/architecture.md`.
+
+## Key Conventions
+- GitHub e Linear são chamados com `httpx` puro (`github/client.py`, `linear/client.py`); não adicione SDK.
+- Toda sessão de IA passa por `AIProvider` (`providers/base.py`); não monte comando `claude`/`codex` fora dos provedores.
+- Pergunte antes de introduzir tecnologia nova; deploy ainda não está definido.
+- Testes: `unittest`; workflows com `WorkflowEnvironment` (time-skipping) e activities mockadas; fixtures do Linear em `tests/payloads.py`.
+- Segredos só em env/`.env`; nunca commitar `.env`, `secrets/` ou `token_usage.db`.
+- Rodar a CLI de provedores contra o compose: `docker compose run --rm -T worker software-factory-providers ...` (o host usa outro banco).
+- Ao mudar comandos, stack ou comportamento, atualize `README.md` e `docs/architecture.md`.
+- Docs, comentários de issue e commits em português.
+
+## Git
+- Branch principal: `main`; branches `feat/per-<n>-<slug>`.
+- Commits: `<tipo>: <descrição> (PER-<n>)`, tipos `feat`, `fix`, `docs`.
+
+## Commit Attribution
+AI commits MUST include:
+```
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+```
