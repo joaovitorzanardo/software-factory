@@ -31,6 +31,10 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   proíbem editar `.claude/settings*.json` e hooks, salvo se a issue pedir. Auth: exatamente uma de
   `ANTHROPIC_API_KEY` (API) ou `CLAUDE_CODE_OAUTH_TOKEN` (assinatura, `claude setup-token`;
   zona cinzenta nos termos para automação em sandbox de terceiro).
+  Toda sessão passa pela interface `AIProvider` (`providers/base.py`): a activity escolhe o perfil
+  `Access` (só leitura + ferramentas extras, ou escrita) e o provedor monta o comando, instala as
+  skills, mede tokens/uso e faz o parse do resultado. O Claude Code (`providers/claude_code.py`,
+  `ClaudeCodeProvider`) é a única implementação, fixa (sem configuração).
 - **Git/PR:** GitHub; o repo alvo é **resolvido por issue** (activity `resolve_repo`, ver "Repo de
   cada issue"), clonado no sandbox com um token de instalação de um **GitHub App**
   (`GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PATH`; JWT RS256 com `pyjwt[crypto]`, permissões
@@ -84,6 +88,11 @@ src/software_factory/
     app.py            # GitHubApp: JWT RS256 + token de instalação por repo, em cache com 10 min de margem
     client.py         # GitHubClient: REST com httpx (default_branch, get_file, find_open_pull, create_pull, merge_branches...);
                       # TokenProvider e GitHubClients/github_clients (um client por repo)
+  providers/
+    base.py           # AIProvider (Protocol), Access/Tool (read_only, write), SessionMeter, UsageMonitor, redact
+    claude_code.py    # ClaudeCodeProvider: comando `claude -p`, install_skills, parse_result/parse_session_result,
+                      # stop_session (pkill); SKILLS_DIR, BYPASS_PERMISSIONS
+    claude_stream.py  # stream-json do Claude: TokenMeter (tokens, custo, modelo, janela) e UsageWatcher (rate_limit_event → UsageAlert)
   orchestration/
     models.py         # dataclasses de entrada/saída (PlanIssueInput, Blocker, UnblockInput, UnblockResult, PlanRequest, CommitPlanRequest,
                       # MoveIssueRequest, PlanResult, CloneBranchRequest, ImplementRequest, TestRunResult,
@@ -94,12 +103,12 @@ src/software_factory/
                       # da pausa PauseResult, SyncResult (+ SYNC_*), ResolveConflictsRequest e ConflictResolution), STATE_* e OUTCOME_*
     activities.py     # SandboxActivities: create_sandbox, clone_repo, generate_plan, commit_plan,
                       # clone_branch, implement_plan, analyze_failure, implement_fix, run_tests,
-                      # commit_implementation (commit de merge se há MERGE_HEAD), resolve_conflicts, kill_sandbox; install_skills (copia orchestration/skills/);
-                      # _run_claude (sessão do Claude + aviso de uso + registro de tokens)
-    usage.py          # session_usage, UsageWatcher (rate_limit_event → UsageAlert), usage_alert_workflow_id
+                      # commit_implementation (commit de merge se há MERGE_HEAD), resolve_conflicts, kill_sandbox;
+                      # perfis plan_access/ANALYZE_ACCESS/WRITE_ACCESS; _run_session (sessão do provedor + aviso de uso + registro de tokens)
+    usage.py          # usage_alert_workflow_id
     notify_activities.py  # NotifyActivities.send_usage_alert; UsageAlertNotifier (inicia o workflow, dedup)
     usage_alert_workflow.py  # UsageAlertWorkflow: envia o email de 80% da sessão (retry do Temporal)
-    token_usage.py    # TokenMeter (stream-json → tokens, custo, modelo, amostras da janela), session_share,
+    token_usage.py    # TokenCounts, WindowSample, SessionUsage, session_share,
                       # StageUsage/IssueUsage, render_usage_comment, stage_for_workflow, token_usage_comment_id
     token_store.py    # TokenStore (SQLite), SessionRecord; tabelas `sessions` e `session_windows`
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
