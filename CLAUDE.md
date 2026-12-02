@@ -33,8 +33,26 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   zona cinzenta nos termos para automação em sandbox de terceiro).
   Toda sessão passa pela interface `AIProvider` (`providers/base.py`): a activity escolhe o perfil
   `Access` (só leitura + ferramentas extras, ou escrita) e o provedor monta o comando, instala as
-  skills, mede tokens/uso e faz o parse do resultado. O Claude Code (`providers/claude_code.py`,
-  `ClaudeCodeProvider`) é a única implementação, fixa (sem configuração).
+  skills, mede tokens/uso e faz o parse do resultado. Há duas implementações, escolhidas por worker
+  em `FACTORY_PROVIDER` (`claude`, default, ou `codex`; valor inválido falha na inicialização;
+  `providers/registry.py`, `build_provider`): `ClaudeCodeProvider` (`providers/claude_code.py`) e
+  `CodexProvider` (`providers/codex.py`). Ambas as auths do provedor escolhido são validadas na
+  inicialização (`FactorySettings`); as do outro são ignoradas.
+- **Codex CLI (PER-39, segundo provedor):** `codex exec --json --disable plugins -m <CODEX_MODEL>`
+  (default `gpt-6.2-sol`), versão fixa `0.173.0` instalada no sandbox por `npm i -g` (no template
+  `claude`), com `CODEX_HOME=/home/user/.codex-factory`. Permissão por perfil `Access`: escrita =
+  `--dangerously-bypass-approvals-and-sandbox` (e `disallowed_tools` não existe: levanta
+  `ValueError`); só leitura = `--sandbox read-only`; plano (`editable_file`/`output_dir`) =
+  `--sandbox workspace-write` com `-C` num diretório fora do repo (o Codex escreve em
+  `/home/user/plan-out` e o orquestrador copia), com rede só se o perfil tem `Tool.SHELL`. Auth:
+  exatamente uma de `CODEX_API_KEY` (API) ou `CODEX_AUTH_FILE` (cópia do `~/.codex/auth.json` da
+  conta ChatGPT, fora do repo). Com `CODEX_AUTH_FILE`, `CodexAuthFile` (`providers/codex_auth.py`)
+  é único por worker e renova o token centralmente sob lock (antes de entrar no sandbox), e o
+  `finish_session` grava de volta o `auth.json` que o Codex renovou dentro do sandbox (`os.replace`
+  atômico). No compose o arquivo vem de um bind mount do **diretório** (ver README). Sessão que bate
+  o limite da conta falha com `ApplicationError` não retentável de tipo `ProviderUsageLimit`
+  (`usage_limit_error`, `PROVIDER_USAGE_LIMIT` em `base.py`; `check_usage_limit` do provedor); a
+  espera/failover é da PER-20/PER-41, ainda não existe. Spike: `docs/codex-cli-spike.md`.
 - **Git/PR:** GitHub; o repo alvo é **resolvido por issue** (activity `resolve_repo`, ver "Repo de
   cada issue"), clonado no sandbox com um token de instalação de um **GitHub App**
   (`GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PATH`; JWT RS256 com `pyjwt[crypto]`, permissões
@@ -56,13 +74,20 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
 - **Correção de testes vermelhos:** skill `systematic-debugging` do superpowers 7.0.2, vendorizada
   ao lado (MIT); `prepare_sandbox` (`write_vendored_skills`) copia tudo que está em `orchestration/skills/`.
 - **Aviso de uso da sessão:** email por SMTP com `smtplib` (stdlib, STARTTLS; ex.: Gmail com senha
-  de app), opcional (sem `SMTP_HOST` fica desligado). Só com `CLAUDE_CODE_OAUTH_TOKEN`: toda sessão do
-  Claude (menos `run_tests`) lê os `rate_limit_event` do stream-json e, com a janela `five_hour` em
-  ≥ 80%, inicia o `UsageAlertWorkflow` com id `usage-alert-five-hour-<resetsAt>` e
-  `ALLOW_DUPLICATE_FAILED_ONLY` (um email por janela, sem persistência; um run que falhou deixa a
-  próxima travessia tentar de novo). Erro no aviso nunca derruba a sessão.
-- **Persistência:** SQLite (`sqlite3`, stdlib), só para o uso de tokens das sessões do Claude; arquivo em
+  de app), opcional (sem `SMTP_HOST` fica desligado). Só com assinatura (`CLAUDE_CODE_OAUTH_TOKEN` ou
+  `CODEX_AUTH_FILE`): toda sessão (menos `run_tests`) com a janela de 5h em ≥ 80% inicia o
+  `UsageAlertWorkflow` com id `usage-alert-five-hour-<resetsAt>` (Claude) ou
+  `usage-alert-codex-five-hour-<resets_at>` (Codex) e `ALLOW_DUPLICATE_FAILED_ONLY` (um email por
+  janela, sem persistência; um run que falhou deixa a próxima travessia tentar de novo). O Claude lê
+  os `rate_limit_event` do stream-json durante a sessão; o Codex só lê o rollout
+  (`$CODEX_HOME/sessions/.../rollout-*<thread_id>.jsonl`, eventos `token_count`/`turn_context`)
+  **no fim da sessão** (`finish_session`), então o aviso do Codex sai depois dela. Erro no aviso
+  nunca derruba a sessão.
+- **Persistência:** SQLite (`sqlite3`, stdlib), só para o uso de tokens das sessões de IA (Claude ou Codex); arquivo em
   `TOKEN_USAGE_DB` (default `token_usage.db`, no `.gitignore`). Assume um único worker gravando.
+  Schema v2 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
+  `session_windows`, adicionada por `ALTER TABLE` em banco antigo. O comentário de tokens rotula o
+  provedor "(Codex)" e a parcela "% da sessão do Codex".
 
 Ainda **não definidos** (não assumir sem confirmar com o usuário): deploy. Ao introduzir qualquer tecnologia nova,
 pergunte antes e atualize esta seção.
@@ -93,6 +118,10 @@ src/software_factory/
     claude_code.py    # ClaudeCodeProvider: comando `claude -p`, prepare_sandbox, parse_result/parse_session_result,
                       # stop_session (pkill); SKILLS_DIR, BYPASS_PERMISSIONS
     claude_stream.py  # stream-json do Claude: TokenMeter (tokens, custo, modelo, janela) e UsageWatcher (rate_limit_event → UsageAlert)
+    codex.py          # CodexProvider: comando `codex exec --json` por perfil Access, instalação, finish_session (rollout + write-back do auth.json), check_usage_limit
+    codex_stream.py   # JSONL do Codex: TokenMeter, UsageWatcher (token_count do rollout → UsageAlert), parse_result/parse_session_result, usage_limit
+    codex_auth.py     # CodexAuthFile: cópia do auth.json da conta ChatGPT, renovação central sob lock e write-back
+    registry.py       # build_provider(settings, repo_dir): escolhe Claude ou Codex por FACTORY_PROVIDER
   orchestration/
     models.py         # dataclasses de entrada/saída (PlanIssueInput, Blocker, UnblockInput, UnblockResult, PlanRequest, CommitPlanRequest,
                       # MoveIssueRequest, PlanResult, CloneBranchRequest, ImplementRequest, TestRunResult,
