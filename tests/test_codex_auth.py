@@ -46,8 +46,10 @@ class CodexAuthFileTest(unittest.IsolatedAsyncioTestCase):
         self.requests: list[httpx.Request] = []
         self.status = 200
 
-    def handler(self, request: httpx.Request) -> httpx.Response:
+    async def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        # Cede o loop: sem isso a primeira chamada termina antes da segunda começar.
+        await asyncio.sleep(0.01)
         if self.status != 200:
             return httpx.Response(self.status, json={"error": "x"})
         return httpx.Response(
