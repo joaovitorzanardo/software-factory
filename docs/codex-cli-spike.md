@@ -450,3 +450,57 @@ se um dia precisarem ir embutidos). Se o cabeçalho `### Task N:` importar para 
 plano pede o cabeçalho em inglês.
 
 ## Comando de referência
+
+Preparação do sandbox (uma vez, antes da sessão):
+
+```bash
+npm i -g --prefix ~/.local @openai/codex@0.173.0          # ~12 s (p50); codex fica no PATH
+mkdir -p /home/user/.codex-factory/skills                    # CODEX_HOME
+# install_skills: orchestration/skills/* → $CODEX_HOME/skills/<nome>/...
+# conta ChatGPT: upload de auth.json → $CODEX_HOME/auth.json && chmod 600
+```
+
+`sandbox_env()` por modo de auth (exatamente um):
+
+| Modo | Env do worker | No sandbox |
+|---|---|---|
+| API key | `CODEX_API_KEY` | `envs={"CODEX_HOME": "/home/user/.codex-factory", "CODEX_API_KEY": ...}` (não testado ao vivo) |
+| Conta ChatGPT | caminho do `auth.json` do worker (onde guardar: PER-40) | `envs={"CODEX_HOME": "/home/user/.codex-factory"}` + arquivo `$CODEX_HOME/auth.json`, baixado de volta depois da sessão |
+
+Comando por perfil, no formato do `ClaudeCodeProvider.command` (`BASE` = `codex exec --json
+--disable plugins -m <modelo>`; o `-m` não foi testado, todas as sessões usaram o default da conta; o `-o` é opcional, o último `agent_message` é o mesmo texto):
+
+| Perfil | Comando |
+|---|---|
+| `read_only()` | `cat <prompt> \| BASE --sandbox read-only -` |
+| `read_only(Tool.SHELL)` | `cat <prompt> \| BASE --sandbox read-only -` |
+| `read_only(editable_file=...)` | `cat <prompt> \| BASE --skip-git-repo-check -C <dir fora do repo> --sandbox workspace-write -` (o orquestrador copia `<dir>/<ID>.md` para o repo) |
+| `read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)` / `read_only(Tool.SHELL, Tool.WRITE)` | `cat <prompt> \| BASE --skip-git-repo-check -C <dir de saída> --sandbox workspace-write -` |
+| `write()` | `cat <prompt> \| BASE --dangerously-bypass-approvals-and-sandbox -` (cwd = repo) |
+
+`stop_session`: `pkill -TERM -f '[c]odex exec' || true`. Depois da sessão (também em timeout):
+baixar o rollout mais recente de `$CODEX_HOME/sessions/**/rollout-*.jsonl` (tokens de fallback e
+janela) e, na conta ChatGPT, o `auth.json`.
+
+### Diferenças que a PER-39 precisa tratar
+
+1. **Sem custo no stream**: estimar com a tabela de preços do modelo (seção Saída). `input_tokens`
+   inclui o cache: `input = input_tokens - cached_input_tokens`.
+2. **Sem modelo no stdout**: passar `-m` sempre e gravar esse valor (ou ler o `turn_context` do
+   rollout).
+3. **Sessão morta sem tokens no stdout**: fallback no último `token_count` do rollout, registro
+   parcial.
+4. **Uso da janela só no rollout** (`rate_limits.primary`, `used_percent` em passos de 1%): o aviso
+   de 80% lê o rollout; só existe na conta ChatGPT.
+5. **Limite esgotado**: `turn.failed`/`error` com "You’ve hit your usage limit" (ou "Quota exceeded",
+   "has reached its spend limit") e exit 1; `resets_at` só no rollout.
+6. **Negativa sem campo próprio**: `denials=()`; escrita bloqueada é exit 1 com `Read-only file
+   system`, às vezes ausente do `--json`. O `--json` não lista todos os comandos.
+7. **Plano fora do repo**: `-C` num diretório de saída e cópia pelo `commit_plan`; o
+   `build_plan_prompt` passa a citar o repo em `/home/user/repo` e o caminho de saída.
+8. **Auth em arquivo com refresh token de uso único**: gravar de volta o `auth.json` depois de
+   cada sessão e serializar as sessões que podem renovar. API key é `CODEX_API_KEY`, não
+   `OPENAI_API_KEY`.
+9. **`--disable plugins`** em toda sessão, senão os plugins da conta entram no sandbox.
+10. **Instalação por sessão** (~8 a 26 s), com versão fixada.
+11. **Sem `--disallowedTools`**: `write(disallowed=...)` não tem equivalente.
