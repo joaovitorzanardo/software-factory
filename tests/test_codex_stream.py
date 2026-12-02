@@ -123,6 +123,27 @@ class CodexStreamTest(unittest.TestCase):
         log = token_count(100.0) + "\n" + token_count(100.0, 1796241185, secondary=100.0) + "\n"
         self.assertEqual(usage_limit(error_stdout("Quota exceeded"), log)[1], 1796241186)
 
+    def test_retried_error_before_turn_completed_is_not_failure(self):
+        stdout = (
+            json.dumps({"type": "error", "message": "stream disconnected, retrying"})
+            + "\n"
+            + sample("session_ok.jsonl")
+        )
+        self.assertTrue(parse_result(stdout).startswith("## Resumo do projeto"))
+
+    def test_retried_limit_error_before_turn_completed_is_not_limit(self):
+        stdout = (
+            json.dumps({"type": "error", "message": "Quota exceeded"})
+            + "\n"
+            + sample("session_ok.jsonl")
+        )
+        self.assertIsNone(usage_limit(stdout, ""))
+
+    def test_error_without_turn_completed_still_fails(self):
+        stdout = json.dumps({"type": "error", "message": "boom"}) + "\n"
+        with self.assertRaisesRegex(ApplicationError, "Codex falhou: boom"):
+            parse_result(stdout)
+
     def test_other_error_is_not_limit(self):
         self.assertIsNone(usage_limit(error_stdout("stream disconnected"), ""))
 

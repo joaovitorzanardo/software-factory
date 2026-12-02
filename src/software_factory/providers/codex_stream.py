@@ -173,18 +173,30 @@ class TokenMeter:
         )
 
 
-def _failure(events: list[dict[str, Any]]) -> str | None:
-    """Mensagem do último `error`/`turn.failed`; None se não houve falha."""
-    message: str | None = None
+def _failures(events: list[dict[str, Any]]) -> list[str]:
+    """Mensagens de falha, em ordem: todo `turn.failed` e os `error` sem `turn.completed` depois.
+
+    O exec emite `error` não fatal (ex.: "stream disconnected, retrying") e segue; esses
+    não derrubam uma sessão que terminou."""
+    found: list[tuple[str, bool]] = []  # (mensagem, fatal)
     for event in events:
         kind = event.get("type")
+        if kind == "turn.completed":
+            found = [item for item in found if item[1]]
+            continue
         if kind not in ("error", "turn.failed"):
             continue
         raw = event.get("message")
         if raw is None and isinstance(event.get("error"), dict):
             raw = event["error"].get("message")
-        message = raw if isinstance(raw, str) else (message or "erro desconhecido")
-    return message
+        found.append((raw if isinstance(raw, str) else "erro desconhecido", kind == "turn.failed"))
+    return [message for message, _ in found]
+
+
+def _failure(events: list[dict[str, Any]]) -> str | None:
+    """Mensagem da última falha; None se não houve falha."""
+    failures = _failures(events)
+    return failures[-1] if failures else None
 
 
 def parse_result(stdout: str) -> str:
@@ -220,8 +232,8 @@ def usage_limit(stdout: str, log: str) -> tuple[str, int | None] | None:
     message = next(
         (
             m
-            for m in (_failure([e]) for e in _events(stdout))
-            if m is not None and (m.startswith(LIMIT_PREFIXES) or any(k in m for k in LIMIT_MARKERS))
+            for m in _failures(_events(stdout))
+            if (m.startswith(LIMIT_PREFIXES) or any(k in m for k in LIMIT_MARKERS))
         ),
         None,
     )
