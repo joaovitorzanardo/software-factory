@@ -141,6 +141,11 @@ class CodexStreamTest(unittest.TestCase):
 
     def test_redact_openai_key(self):
         self.assertEqual(base.redact("sk-proj-" + "a" * 30), "[redigido]")
+        self.assertEqual(base.redact("key sk-ant-" + "a" * 30), "key [redigido]")
+
+    def test_redact_keeps_words_containing_sk(self):
+        for text in ("risk-assessment-of-the-thing", "disk-usage-report-for-the-node", "task-" + "a" * 30):
+            self.assertEqual(base.redact(text), text)
 
 
 if __name__ == "__main__":
