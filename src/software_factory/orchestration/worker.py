@@ -9,7 +9,7 @@ from software_factory.config import FactorySettings
 from software_factory.github.app import GitHubApp
 from software_factory.github.client import github_clients
 from software_factory.linear.client import LinearClient
-from software_factory.orchestration.activities import SandboxActivities
+from software_factory.orchestration.activities import REPO_DIR, SandboxActivities
 from software_factory.orchestration.token_activities import TokenUsageActivities
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.cancel_activities import CancelActivities
@@ -27,6 +27,24 @@ from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
 from software_factory.orchestration.unblock_workflow import UnblockDependentsWorkflow
 from software_factory.orchestration.usage_alert_workflow import UsageAlertWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
+from software_factory.providers.config_store import MasterKeyMissing, ProviderStore
+from software_factory.providers.registry import ProviderRegistry
+from software_factory.providers.secrets import SecretDecryptError
+
+
+def warn_missing_credential(registry: ProviderRegistry, logger: logging.Logger) -> None:
+    """Avisa (sem impedir a subida) se o primário salvo não tem credencial; nunca loga o valor."""
+    primary = registry.config().primary
+    try:
+        missing = registry.credential(primary) is None
+    except (MasterKeyMissing, SecretDecryptError):
+        missing = True
+    if missing:
+        logger.warning(
+            "provedor primário %s sem credencial: as sessões vão falhar até configurá-la "
+            "(variável de ambiente ou software-factory-providers set-credential)",
+            primary,
+        )
 
 
 async def run_worker(settings: FactorySettings) -> None:
@@ -53,11 +71,15 @@ async def run_worker(settings: FactorySettings) -> None:
     github_app = GitHubApp(settings.github_app_id, settings.github_app_private_key)
     github_tokens = github_app.installation_token
     clients = github_clients(github_tokens)
+    store = ProviderStore(settings.token_usage_db, settings.secret_box())
+    registry = ProviderRegistry(settings.credentials, store, REPO_DIR, settings.codex_model)
+    warn_missing_credential(registry, logger)
     activities = SandboxActivities(
         settings,
         github_tokens,
         usage_notifier=notifier,
         token_store=token_store,
+        registry=registry,
     )
     tokens = TokenUsageActivities(token_store)
     review = ReviewActivities(activities)

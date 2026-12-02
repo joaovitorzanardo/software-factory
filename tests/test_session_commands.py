@@ -13,7 +13,6 @@ from software_factory.orchestration.activities import (
     PROMPT_PATH,
     REPO_DIR,
     WRITE_ACCESS,
-    SandboxActivities,
     plan_access,
 )
 from software_factory.orchestration.review_activities import (
@@ -24,7 +23,6 @@ from software_factory.orchestration.review_activities import (
     TRIAGE_PROMPT_PATH,
 )
 from software_factory.providers.claude_code import ClaudeCodeProvider
-from tests.test_activities import SETTINGS, tokens
 
 PROVIDER = ClaudeCodeProvider({}, REPO_DIR)
 
@@ -70,11 +68,6 @@ class TestNoClaudeCommandInActivities(unittest.TestCase):
         for module in (activities, review_activities):
             with self.subTest(module=module.__name__):
                 self.assertNotIn("claude -p", inspect.getsource(module))
-
-
-class TestDefaultProvider(unittest.TestCase):
-    def test_sandbox_activities_default_to_claude(self) -> None:
-        self.assertIsInstance(SandboxActivities(SETTINGS, tokens).provider, ClaudeCodeProvider)
 
 
 if __name__ == "__main__":

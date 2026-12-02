@@ -22,6 +22,8 @@ SECRET_RE = re.compile(
 )
 # Tipo do ApplicationError que o provedor levanta quando a sessão bate o limite de uso da conta.
 PROVIDER_USAGE_LIMIT = "ProviderUsageLimit"
+# Tipo do ApplicationError quando o provedor escolhido não tem credencial utilizável.
+PROVIDER_NOT_CONFIGURED = "ProviderNotConfigured"
 # Skills do superpowers (writing-plans, systematic-debugging, ...) vendorizadas, sem instalar
 # plugin via rede.
 SKILLS_SOURCE_DIR = Path(orchestration.__file__).parent / "skills"
@@ -124,6 +126,16 @@ async def write_vendored_skills(sandbox: Any, dest_dir: str) -> None:
             continue
         relative = source.relative_to(SKILLS_SOURCE_DIR).as_posix()
         await sandbox.files.write(f"{dest_dir}/{relative}", source.read_text())
+
+
+def not_configured_error(provider: str, reason: str) -> ApplicationError:
+    """Sessão sem credencial utilizável: não adianta tentar de novo. `reason` nunca leva o valor."""
+    return ApplicationError(
+        f"provedor {provider} não configurado: {reason}",
+        {"provider": provider},
+        type=PROVIDER_NOT_CONFIGURED,
+        non_retryable=True,
+    )
 
 
 def usage_limit_error(provider: str, resets_at: int | None, message: str) -> ApplicationError:

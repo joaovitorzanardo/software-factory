@@ -214,13 +214,14 @@ docker compose up --build
 
 Sobe o Temporal (dev server com SQLite em volume; Web UI em http://localhost:8233), ajusta a
 retenção do namespace `default` para 30 dias, o worker e o servidor de webhooks (porta `8000`).
-O compose sobrescreve `TEMPORAL_ADDRESS`, `GITHUB_APP_PRIVATE_KEY_PATH` e `TOKEN_USAGE_DB`; o resto
+O compose sobrescreve `TEMPORAL_ADDRESS`, `GITHUB_APP_PRIVATE_KEY_PATH` e `TOKEN_USAGE_DB` (o worker e a `api` compartilham o volume `token-data` e o mesmo SQLite; a CLI de provedores roda no
+container do worker, ver "Provedores de IA"); o resto
 vem do `.env`. Para expor o webhook ao Linear, `docker compose --profile tunnel up` sobe também um
 túnel ngrok com domínio fixo: defina `NGROK_AUTHTOKEN` e `NGROK_DOMAIN` (o domínio estático do painel
 do ngrok) no `.env` e cadastre `https://<NGROK_DOMAIN>/webhooks/linear` no Linear uma vez só; a URL
 não muda entre subidas. As requisições recebidas aparecem em http://localhost:4040.
 
-Para usar o Codex com a conta ChatGPT (`FACTORY_PROVIDER=codex`), copie o `~/.codex/auth.json` para
+Para usar o Codex com a conta ChatGPT por `CODEX_AUTH_FILE`, copie o `~/.codex/auth.json` para
 `secrets/codex/auth.json` (o diretório `./secrets/codex` é montado gravável em `/codex` no worker) e
 defina `CODEX_AUTH_FILE=/codex/auth.json` no `.env`. Monta-se o diretório, não o arquivo, porque o
 worker grava o token renovado com `os.replace`, que não funciona sobre um arquivo montado. O diretório
@@ -256,11 +257,12 @@ temporal operator namespace update --namespace default --retention 30d
 | `TASK_QUEUE` | ambos | default `software-factory` |
 | `E2B_API_KEY` | worker | chave da API do E2B |
 | `E2B_TEMPLATE` | worker | template do sandbox (default `claude`) |
-| `ANTHROPIC_API_KEY` | worker | auth do Claude Code via API (cobrança por token) |
-| `CLAUDE_CODE_OAUTH_TOKEN` | worker | alternativa: token da assinatura Claude (`claude setup-token`); defina só uma das duas |
-| `FACTORY_PROVIDER` | worker | provedor de IA: `claude` (default) ou `codex`; valor inválido impede o worker de subir. Com `codex`, as variáveis do Claude acima são ignoradas |
-| `CODEX_API_KEY` | worker | auth do Codex via API; com `FACTORY_PROVIDER=codex`, defina só uma entre esta e `CODEX_AUTH_FILE` |
-| `CODEX_AUTH_FILE` | worker | auth do Codex pela conta ChatGPT: caminho de uma cópia do `~/.codex/auth.json` (fora do repo; o worker renova o token e grava de volta o que o Codex renovar). No compose, use `/codex/auth.json` (ver "Docker") |
+| `ANTHROPIC_API_KEY` | worker | opcional: auth do Claude Code via API (cobrança por token). Vence a credencial do banco; veja "Provedores de IA" |
+| `CLAUDE_CODE_OAUTH_TOKEN` | worker | opcional: alternativa, token da assinatura Claude (`claude setup-token`); defina só uma das duas |
+| `FACTORY_CREDENTIALS_KEY` | worker, CLI | opcional: chave mestra Fernet que cifra as credenciais guardadas no banco (gere com `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Sem ela só valem as credenciais do ambiente; chave inválida impede o worker de subir |
+| `FACTORY_PROVIDER` | worker | **removida**: se ainda estiver definida, o worker não sobe. Escolha o provedor com `software-factory-providers set-config --primary ...` |
+| `CODEX_API_KEY` | worker | opcional: auth do Codex via API; defina só uma entre esta e `CODEX_AUTH_FILE` |
+| `CODEX_AUTH_FILE` | worker | opcional: auth do Codex pela conta ChatGPT: caminho de uma cópia do `~/.codex/auth.json` (fora do repo; o worker renova o token e grava de volta o que o Codex renovar). No compose, use `/codex/auth.json` (ver "Docker") |
 | `CODEX_MODEL` | worker | modelo do Codex (default `gpt-6.2-sol`) |
 | `GITHUB_APP_ID` | worker | id do GitHub App (ver "GitHub App") |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | worker | caminho do arquivo `.pem` com a private key do GitHub App |
@@ -272,7 +274,7 @@ temporal operator namespace update --namespace default --retention 30d
 | `ALERT_EMAIL_TO` | worker | destinatário do aviso; obrigatória com `SMTP_HOST` |
 | `ALERT_TIMEZONE` | worker | fuso do horário do reset no email (default `America/Sao_Paulo`) |
 | `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
-| `TOKEN_USAGE_DB` | worker | opcional: arquivo SQLite do uso de tokens (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
+| `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens e da config/credenciais de provedores (WAL; o worker e a CLI gravam, a `api` passará a gravar na PER-42; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
 ### GitHub App
 
@@ -326,6 +328,42 @@ review, tire a issue do status (`In Progress` / `In Review`) e volte para ele. O
 um arquivo sensível na review: PR que o muda só é mergeada com confirmação de uma pessoa (com
 `FACTORY_CONFIRM_SENSITIVE_FILES=true`, o default).
 
+### Provedores de IA
+
+O provedor primário (`claude` ou `codex`) e as credenciais ficam no SQLite (`TOKEN_USAGE_DB`),
+geridos pela CLI `software-factory-providers` (lê o `.env`; não exige E2B, GitHub nem Linear):
+
+```bash
+software-factory-providers show                                    # config e origem das credenciais (nunca os valores)
+software-factory-providers set-config --primary codex [--fallback claude] [--failover]
+echo "$VALOR" | software-factory-providers set-credential claude --kind api_key   # ou: --kind account
+software-factory-providers delete-credential claude
+```
+
+O valor da credencial vem por stdin ou prompt, nunca por argumento. `--kind` é `api_key`
+(`ANTHROPIC_API_KEY` / `CODEX_API_KEY`) ou `account` (token da assinatura Claude, ou o conteúdo do
+`auth.json` da conta ChatGPT). As credenciais ficam cifradas (Fernet) e exigem `FACTORY_CREDENTIALS_KEY`
+para gravar e para o worker lê-las. Sem config salva, o primário é `claude`. O worker resolve provedor
+e credencial no início de **cada sessão**, então mudar a config vale na sessão seguinte, sem reiniciar.
+
+Credencial definida no ambiente (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`,
+`CODEX_AUTH_FILE`) vence a do banco para aquele provedor e é somente leitura: `set-credential` e
+`delete-credential` recusam. Sessão sem credencial utilizável (nenhuma, chave mestra ausente ou errada)
+falha sem retry com `ProviderNotConfigured`, dizendo o que fazer. O worker só avisa no log, sem o
+valor, se o primário salvo não tem credencial, e sobe mesmo assim. `FACTORY_PROVIDER` não existe mais:
+quem a usava deve removê-la do `.env` e rodar `set-config --primary codex` antes de subir o worker.
+
+**Com Docker**, rode a CLI no container do worker, que usa o banco do compose (`/data/token_usage.db`,
+volume `token-data`); `-T` deixa o stdin ser redirecionado:
+
+```bash
+docker compose run --rm -T worker software-factory-providers show
+docker compose run --rm -T worker software-factory-providers set-credential codex --kind account < ~/.codex/auth.json
+```
+
+Rodar a CLI no host grava um `./token_usage.db` diferente, que o worker não lê (e o
+`CODEX_AUTH_FILE=/codex/auth.json` do `.env` do compose não vale fora do container).
+
 ### Aviso de uso da sessão
 
 Com `CLAUDE_CODE_OAUTH_TOKEN` e `SMTP_HOST` configurados, o worker lê os eventos `rate_limit_event`
@@ -333,7 +371,7 @@ que o Claude Code emite no stream-json de toda sessão (planejamento, implementa
 e review). Quando a janela de 5 horas da assinatura passa de 80%, ele manda um email com o percentual
 e o horário em que o limite reseta. Sai um email por janela, mesmo com várias sessões em paralelo:
 o `UsageAlertWorkflow` tem id `usage-alert-five-hour-<resetsAt>` e o Temporal recusa o segundo.
-Com `FACTORY_PROVIDER=codex` e `CODEX_AUTH_FILE` (conta ChatGPT), vale o mesmo para a janela de 5 horas
+Com o Codex como provedor e uma credencial de conta ChatGPT (`CODEX_AUTH_FILE` ou a do banco), vale o mesmo para a janela de 5 horas
 do Codex, com id `usage-alert-codex-five-hour-<resets_at>`, mas o worker só lê o uso no **fim** da
 sessão (do rollout do Codex), então o email sai depois dela, não durante. Com `CODEX_API_KEY` não há
 sessão e o aviso não dispara.

@@ -14,7 +14,7 @@ from software_factory.providers.base import (
     usage_limit_error,
     write_vendored_skills,
 )
-from software_factory.providers.codex_auth import CodexAuthFile
+from software_factory.providers.codex_auth import CodexAuth
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ class CodexProvider:
         model: str,
         repo_dir: str,
         api_key: str | None = None,
-        auth: CodexAuthFile | None = None,
+        auth: CodexAuth | None = None,
     ) -> None:
         if (api_key is None) == (auth is None):
             raise ValueError("Codex precisa de exatamente um de api_key ou auth")

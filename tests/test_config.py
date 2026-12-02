@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from cryptography.fernet import Fernet
+
 from software_factory.config import FactorySettings
 
 BASE = {
@@ -27,33 +29,28 @@ class TestProviderSettings(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             return FactorySettings.from_env()
 
-    def test_default_provider_is_claude(self) -> None:
-        settings = self.load(ANTHROPIC_API_KEY="k")
-        self.assertEqual(settings.provider, "claude")
-        self.assertEqual(settings.codex_model, "gpt-6.2-sol")
+    def test_codex_model_default(self) -> None:
+        self.assertEqual(self.load(ANTHROPIC_API_KEY="k").codex_model, "gpt-6.2-sol")
+        self.assertEqual(self.load(CODEX_MODEL="m").codex_model, "m")
 
-    def test_claude_still_requires_one_credential(self) -> None:
-        with self.assertRaises(RuntimeError):
-            self.load()
+    def test_no_credentials_is_allowed(self) -> None:
+        settings = self.load()
+        self.assertIsNone(settings.credentials.for_provider("claude"))
+        self.assertIsNone(settings.credentials.for_provider("codex"))
 
-    def test_invalid_provider_fails(self) -> None:
+    def test_factory_provider_is_rejected(self) -> None:
         with self.assertRaises(RuntimeError) as ctx:
-            self.load(FACTORY_PROVIDER="gemini", ANTHROPIC_API_KEY="k")
+            self.load(FACTORY_PROVIDER="codex", CODEX_API_KEY="ck")
         self.assertIn("FACTORY_PROVIDER", str(ctx.exception))
+        self.assertIn("software-factory-providers", str(ctx.exception))
 
-    def test_codex_without_claude_credentials(self) -> None:
-        settings = self.load(FACTORY_PROVIDER="codex", CODEX_API_KEY="ck", CODEX_MODEL="m")
-        self.assertEqual(settings.provider, "codex")
-        self.assertEqual(settings.codex_api_key, "ck")
-        self.assertEqual(settings.codex_model, "m")
+    def test_two_claude_credentials_fail(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self.load(ANTHROPIC_API_KEY="k", CLAUDE_CODE_OAUTH_TOKEN="t")
 
-    def test_codex_requires_exactly_one_credential(self) -> None:
+    def test_two_codex_credentials_fail(self) -> None:
         with self.assertRaises(RuntimeError):
-            self.load(FACTORY_PROVIDER="codex")
-        with self.assertRaises(RuntimeError):
-            self.load(
-                FACTORY_PROVIDER="codex", CODEX_API_KEY="ck", CODEX_AUTH_FILE=str(self.auth)
-            )
+            self.load(CODEX_API_KEY="ck", CODEX_AUTH_FILE=str(self.auth))
 
     @unittest.skipIf(os.geteuid() == 0, "root ignora permissões")
     def test_codex_auth_dir_must_be_writable(self) -> None:
@@ -61,15 +58,31 @@ class TestProviderSettings(unittest.TestCase):
         parent.chmod(0o500)
         self.addCleanup(parent.chmod, 0o700)
         with self.assertRaisesRegex(RuntimeError, "graváveis"):
-            self.load(FACTORY_PROVIDER="codex", CODEX_AUTH_FILE=str(self.auth))
+            self.load(CODEX_AUTH_FILE=str(self.auth))
         parent.chmod(0o700)
         self.auth.chmod(0o400)
         self.addCleanup(self.auth.chmod, 0o600)
         with self.assertRaisesRegex(RuntimeError, "graváveis"):
-            self.load(FACTORY_PROVIDER="codex", CODEX_AUTH_FILE=str(self.auth))
+            self.load(CODEX_AUTH_FILE=str(self.auth))
 
     def test_codex_auth_file_must_exist(self) -> None:
         with self.assertRaises(RuntimeError):
-            self.load(FACTORY_PROVIDER="codex", CODEX_AUTH_FILE=str(self.auth) + ".missing")
-        settings = self.load(FACTORY_PROVIDER="codex", CODEX_AUTH_FILE=str(self.auth))
-        self.assertEqual(settings.codex_auth_file, str(self.auth))
+            self.load(CODEX_AUTH_FILE=str(self.auth) + ".missing")
+        settings = self.load(CODEX_AUTH_FILE=str(self.auth))
+        self.assertEqual(settings.credentials.codex_auth_file, str(self.auth))
+
+    def test_invalid_credentials_key_fails(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "FACTORY_CREDENTIALS_KEY"):
+            self.load(FACTORY_CREDENTIALS_KEY="x")
+
+    def test_valid_credentials_key(self) -> None:
+        settings = self.load(FACTORY_CREDENTIALS_KEY=Fernet.generate_key().decode())
+        self.assertIsNotNone(settings.secret_box())
+        self.assertIsNone(self.load().secret_box())
+
+    def test_key_not_in_repr(self) -> None:
+        key = Fernet.generate_key().decode()
+        settings = self.load(FACTORY_CREDENTIALS_KEY=key, ANTHROPIC_API_KEY="sk-secret")
+        text = repr(settings)
+        self.assertNotIn(key, text)
+        self.assertNotIn("sk-secret", text)

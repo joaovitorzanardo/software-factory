@@ -10,7 +10,18 @@ from pathlib import Path
 import httpx
 from temporalio.exceptions import ApplicationError
 
-from software_factory.providers.codex_auth import CLIENT_ID, REFRESH_URL, CodexAuthFile
+from cryptography.fernet import Fernet
+
+from software_factory.providers.codex_auth import (
+    CLIENT_ID,
+    REFRESH_URL,
+    CodexAuthFile,
+    StoredCodexAuth,
+    validate_codex_account,
+)
+from software_factory.providers.config_store import ProviderStore
+from software_factory.providers.credentials import CredentialKind
+from software_factory.providers.secrets import SecretBox
 
 NOW = 1_800_000_000.0
 
@@ -154,6 +165,111 @@ class CodexAuthFileTest(unittest.IsolatedAsyncioTestCase):
         await auth.write_back("não é json")
         await auth.write_back(json.dumps({"tokens": {}, "last_refresh": "2027-01-01T00:00:00Z"}))
         self.assertEqual(self.path.read_text(), current)
+
+
+class StoredCodexAuthTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        box = SecretBox(Fernet.generate_key().decode())
+        self.store = ProviderStore(str(Path(self.tmp.name) / "p.db"), box)
+
+    def auth(self, text: str | None, handler=None) -> StoredCodexAuth:
+        if text is not None:
+            self.store.set_credential("codex", CredentialKind.ACCOUNT, text)
+
+        def ok(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "id_token": "id-new",
+                    "access_token": jwt(int(NOW) + 36000),
+                    "refresh_token": "rt-new",
+                },
+            )
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler or ok))
+        self.addAsyncCleanup(http.aclose)
+        return StoredCodexAuth(self.store, http=http, now=lambda: NOW)
+
+    def value(self) -> str:
+        return self.store.get_credential("codex").value
+
+    async def test_stored_refreshes_and_saves_encrypted(self):
+        auth = self.auth(auth_text(int(NOW) + 600))
+        text = await auth.current_text()
+        self.assertEqual(json.loads(text)["tokens"]["refresh_token"], "rt-new")
+        self.assertEqual(json.loads(self.value())["tokens"]["refresh_token"], "rt-new")
+        raw = b"".join(p.read_bytes() for p in Path(self.tmp.name).glob("p.db*"))
+        self.assertNotIn(b"rt-new", raw)
+
+    async def test_stored_write_back_newer(self):
+        auth = self.auth(auth_text(int(NOW) + 7200))
+        newer = auth_text(int(NOW) + 9000, refresh="rt-sessao", last_refresh="2026-12-02T00:00:00Z")
+        await auth.write_back(newer)
+        self.assertEqual(self.value(), newer)
+
+    async def test_stored_write_back_older_ignored(self):
+        current = auth_text(int(NOW) + 7200, last_refresh="2026-12-02T00:00:00Z")
+        auth = self.auth(current)
+        await auth.write_back(auth_text(int(NOW), last_refresh="2026-12-01T00:00:00Z"))
+        self.assertEqual(self.value(), current)
+
+    async def test_stored_write_back_after_switch_to_api_key(self):
+        auth = self.auth(auth_text(int(NOW) + 7200))
+        await auth.current_text()
+        self.store.set_credential("codex", CredentialKind.API_KEY, "sk-proj-x")
+        await auth.write_back(auth_text(int(NOW), refresh="rt-s", last_refresh="2026-12-02T00:00:00Z"))
+        credential = self.store.get_credential("codex")
+        self.assertEqual(credential.kind, CredentialKind.API_KEY)
+        self.assertEqual(credential.value, "sk-proj-x")
+
+    async def test_stored_write_back_after_switch_to_other_account(self):
+        auth = self.auth(auth_text(int(NOW) + 7200))
+        await auth.current_text()
+        other = json.loads(auth_text(int(NOW) + 7200, refresh="rt-b"))
+        other["tokens"]["account_id"] = "outra"
+        self.store.set_credential("codex", CredentialKind.ACCOUNT, json.dumps(other))
+        await auth.write_back(auth_text(int(NOW), refresh="rt-s", last_refresh="2026-12-02T00:00:00Z"))
+        self.assertEqual(json.loads(self.value())["tokens"]["refresh_token"], "rt-b")
+
+    async def test_stored_write_back_other_account_without_account_id(self):
+        def no_id(refresh: str) -> str:
+            data = json.loads(auth_text(int(NOW) + 7200, refresh=refresh))
+            del data["tokens"]["account_id"]
+            return json.dumps(data)
+
+        auth = self.auth(no_id("rt-a"))
+        await auth.current_text()
+        self.store.set_credential("codex", CredentialKind.ACCOUNT, no_id("rt-b"))
+        newer = json.loads(no_id("rt-s"))
+        newer["last_refresh"] = "2026-12-02T00:00:00Z"
+        await auth.write_back(json.dumps(newer))
+        self.assertEqual(json.loads(self.value())["tokens"]["refresh_token"], "rt-b")
+
+    async def test_stored_write_back_after_delete(self):
+        auth = self.auth(auth_text(int(NOW) + 7200))
+        await auth.current_text()
+        self.store.delete_credential("codex")
+        await auth.write_back(auth_text(int(NOW), refresh="rt-s", last_refresh="2026-12-02T00:00:00Z"))
+        self.assertIsNone(self.store.get_credential("codex"))
+
+    async def test_stored_without_account_fails(self):
+        auth = self.auth(None)
+        with self.assertRaises(ApplicationError) as ctx:
+            await auth.current_text()
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertEqual(ctx.exception.type, "ProviderNotConfigured")
+        self.store.set_credential("codex", CredentialKind.API_KEY, "sk-proj-x")
+        with self.assertRaises(ApplicationError) as ctx:
+            await auth.current_text()
+        self.assertEqual(ctx.exception.type, "ProviderNotConfigured")
+
+    def test_validate_codex_account(self):
+        for bad in ("{}", "[]", "x", json.dumps({"tokens": {"access_token": "a"}})):
+            with self.assertRaises(ValueError):
+                validate_codex_account(bad)
+        self.assertIsNone(validate_codex_account(auth_text(None)))
 
 
 if __name__ == "__main__":

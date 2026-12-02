@@ -57,8 +57,10 @@ class ReviewActivities:
         """Roda as duas lentes em paralelo e a triagem; devolve o review.json validado."""
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
+        # Um provedor só para as lentes e a triagem da rodada.
+        provider = await self.sandbox._session_provider()
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await prepare_with_heartbeat(self.sandbox.provider, sandbox)
+        await prepare_with_heartbeat(provider, sandbox)
         # Retry e rodadas novas não herdam relatórios velhos.
         await sandbox.commands.run(
             f"rm -rf {REVIEW_DIR} && mkdir -p {REVIEW_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -81,14 +83,16 @@ class ReviewActivities:
         sensitive = sensitive_files([p for p in diff.stdout.splitlines() if p.strip()])
         await sandbox.files.write(
             CORRECTNESS_PROMPT_PATH,
-            build_correctness_prompt(request, self.sandbox.provider.skills_dir),
+            build_correctness_prompt(request, provider.skills_dir),
         )
         await sandbox.files.write(SECURITY_PROMPT_PATH, build_security_prompt(request))
         await sandbox.files.write(TRIAGE_PROMPT_PATH, build_triage_prompt(request))
 
         lenses = [
             asyncio.create_task(
-                self.sandbox._run_session(sandbox, path, REVIEW_ACCESS, REVIEW_LENS_TIMEOUT_S)
+                self.sandbox._run_session(
+                    provider, sandbox, path, REVIEW_ACCESS, REVIEW_LENS_TIMEOUT_S
+                )
             )
             for path in (CORRECTNESS_PROMPT_PATH, SECURITY_PROMPT_PATH)
         ]
@@ -99,15 +103,15 @@ class ReviewActivities:
             for task in lenses:
                 task.cancel()
         for result in results:
-            self.sandbox.provider.parse_result(result.stdout)
+            provider.parse_result(result.stdout)
         for path in (CORRECTNESS_PATH, SECURITY_PATH):
             if not await sandbox.files.exists(path):
                 raise ApplicationError(f"o agente não salvou o relatório em {path}")
 
         result = await self.sandbox._run_session(
-            sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
+            provider, sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
         )
-        self.sandbox.provider.parse_result(result.stdout)
+        provider.parse_result(result.stdout)
         try:
             text = await sandbox.files.read(REVIEW_JSON_PATH)
         except FileNotFoundException:
@@ -120,13 +124,14 @@ class ReviewActivities:
     async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:
         """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
         negativas de permissão."""
+        provider = await self.sandbox._session_provider()
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await prepare_with_heartbeat(self.sandbox.provider, sandbox)
+        await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(
             REVIEW_FIX_PROMPT_PATH,
             build_review_fix_prompt(request, request.target.test_command),
         )
         result = await self.sandbox._run_session(
-            sandbox, REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            provider, sandbox, REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return self.sandbox.provider.parse_session_result(result.stdout)
+        return provider.parse_session_result(result.stdout)
