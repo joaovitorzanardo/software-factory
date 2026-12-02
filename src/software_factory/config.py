@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from software_factory.notify.email import EmailSettings
+from software_factory.providers.credentials import EnvCredentials
+from software_factory.providers.secrets import SecretBox
 
 DEFAULT_TRIGGER_LABELS = frozenset({"feature", "bug"})
 DEFAULT_TEMPORAL_ADDRESS = "localhost:7233"
@@ -71,9 +73,10 @@ class FactorySettings:
     github_app_private_key: str = field(repr=False)
     # Personal API key do Linear: muda o status da issue.
     linear_api_key: str
-    # Auth do Claude Code no sandbox: exatamente uma das duas (API ou assinatura).
-    anthropic_api_key: str | None = None
-    claude_code_oauth_token: str | None = None
+    # Credenciais do ambiente (opcionais; as do banco entram quando o provedor não tem variável).
+    credentials: EnvCredentials = field(default_factory=EnvCredentials)
+    # Chave mestra (Fernet) que cifra as credenciais no banco; sem ela só valem as do ambiente.
+    credentials_key: str | None = field(default=None, repr=False)
     temporal_address: str = DEFAULT_TEMPORAL_ADDRESS
     task_queue: str = DEFAULT_TASK_QUEUE
     e2b_template: str = "claude"
@@ -84,49 +87,29 @@ class FactorySettings:
     # Review aprovada com arquivo sensível pergunta no Linear antes do merge. Vem só do ambiente
     # do worker (nunca do repo alvo), para uma PR não conseguir desligar.
     confirm_sensitive_files: bool = True
-    # Provedor de IA do worker: "claude" (Claude Code) ou "codex" (Codex CLI).
-    provider: str = "claude"
-    # Auth do Codex: exatamente uma das duas (API key ou auth.json da conta ChatGPT).
-    codex_api_key: str | None = field(default=None, repr=False)
-    codex_auth_file: str | None = None
     codex_model: str = "gpt-6.2-sol"
 
     def __post_init__(self) -> None:
-        if self.provider not in PROVIDERS:
-            raise RuntimeError(
-                f"FACTORY_PROVIDER inválida: {self.provider!r} (use {' ou '.join(sorted(PROVIDERS))})"
-            )
-        if self.provider == "claude":
-            if bool(self.anthropic_api_key) == bool(self.claude_code_oauth_token):
-                raise RuntimeError(
-                    "defina exatamente uma de ANTHROPIC_API_KEY ou CLAUDE_CODE_OAUTH_TOKEN"
-                )
-            return
-        if bool(self.codex_api_key) == bool(self.codex_auth_file):
-            raise RuntimeError("defina exatamente uma de CODEX_API_KEY ou CODEX_AUTH_FILE")
-        if self.codex_auth_file and not Path(self.codex_auth_file).is_file():
-            raise RuntimeError(f"CODEX_AUTH_FILE não encontrado: {self.codex_auth_file}")
-        if self.codex_auth_file:
-            # O refresh token é de uso único: se a renovação der certo na OpenAI e a gravação
-            # local falhar, a conta fica sem login. Falha cedo, antes de qualquer sessão.
-            auth = Path(self.codex_auth_file)
-            if not (os.access(auth, os.R_OK | os.W_OK) and os.access(auth.parent, os.W_OK)):
-                raise RuntimeError(
-                    f"CODEX_AUTH_FILE e o diretório dele precisam ser graváveis: {self.codex_auth_file}"
-                )
+        if self.credentials_key:
+            try:
+                SecretBox(self.credentials_key)
+            except ValueError as error:
+                raise RuntimeError(str(error)) from None
 
-    @property
-    def claude_auth_env(self) -> dict[str, str]:
-        if self.anthropic_api_key:
-            return {"ANTHROPIC_API_KEY": self.anthropic_api_key}
-        return {"CLAUDE_CODE_OAUTH_TOKEN": self.claude_code_oauth_token or ""}
+    def secret_box(self) -> SecretBox | None:
+        return SecretBox(self.credentials_key) if self.credentials_key else None
 
     @classmethod
     def from_env(cls) -> "FactorySettings":
+        if os.environ.get("FACTORY_PROVIDER"):
+            raise RuntimeError(
+                "FACTORY_PROVIDER foi removida: tire-a do ambiente e configure o provedor "
+                "primário com software-factory-providers"
+            )
         return cls(
             e2b_api_key=_required("E2B_API_KEY"),
-            anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
-            claude_code_oauth_token=os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or None,
+            credentials=EnvCredentials.from_env(),
+            credentials_key=os.environ.get("FACTORY_CREDENTIALS_KEY") or None,
             github_app_id=_required("GITHUB_APP_ID"),
             github_app_private_key=_read_private_key(_required("GITHUB_APP_PRIVATE_KEY_PATH")),
             linear_api_key=_required("LINEAR_API_KEY"),
@@ -136,8 +119,5 @@ class FactorySettings:
             alert_email=EmailSettings.from_env(),
             token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
             confirm_sensitive_files=_bool_env("FACTORY_CONFIRM_SENSITIVE_FILES", True),
-            provider=os.environ.get("FACTORY_PROVIDER", "claude"),
-            codex_api_key=os.environ.get("CODEX_API_KEY") or None,
-            codex_auth_file=os.environ.get("CODEX_AUTH_FILE") or None,
             codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
         )

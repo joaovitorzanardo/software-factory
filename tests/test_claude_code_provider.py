@@ -61,14 +61,6 @@ class TestCommand(unittest.TestCase):
         )
 
 
-class TestSandboxEnv(unittest.TestCase):
-    def test_from_settings_uses_claude_auth(self) -> None:
-        self.assertEqual(
-            ClaudeCodeProvider.from_settings(SETTINGS, "/r").sandbox_env(),
-            {"ANTHROPIC_API_KEY": "anthropic-key"},
-        )
-
-
 class TestStopSession(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         FakeSandbox.reset()

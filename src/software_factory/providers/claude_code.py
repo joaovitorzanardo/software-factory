@@ -6,7 +6,6 @@ from typing import Any
 
 from temporalio.exceptions import ApplicationError
 
-from software_factory.config import FactorySettings
 from software_factory.orchestration.models import Denial, SessionResult
 from software_factory.providers import claude_stream
 from software_factory.providers.base import (
@@ -87,10 +86,6 @@ class ClaudeCodeProvider:
     def __init__(self, auth_env: Mapping[str, str], repo_dir: str) -> None:
         self._auth_env = dict(auth_env)
         self.repo_dir = repo_dir
-
-    @classmethod
-    def from_settings(cls, settings: FactorySettings, repo_dir: str) -> "ClaudeCodeProvider":
-        return cls(settings.claude_auth_env, repo_dir)
 
     def sandbox_env(self) -> dict[str, str]:
         return dict(self._auth_env)
