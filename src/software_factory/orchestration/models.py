@@ -464,12 +464,13 @@ class UnblockResult:
 
 @dataclass(frozen=True)
 class UsageAlert:
-    """Janela de uso da assinatura do Claude que passou do limiar de aviso."""
+    """Janela de uso da assinatura do provedor de IA que passou do limiar de aviso."""
 
     window: str
     utilization: float
     resets_at: int  # epoch em segundos
     source: str = ""  # <workflow_id>/<activity> que detectou
+    provider: str = "claude"
 
 
 @dataclass(frozen=True)

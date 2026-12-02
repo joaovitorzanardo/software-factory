@@ -391,6 +391,7 @@ class SandboxActivities:
                 attempt=info.attempt,
                 recorded_at=datetime.now(UTC).isoformat(),
                 usage=usage,
+                provider=self.provider.name,
             )
             await asyncio.to_thread(self.token_store.record, record)
         except Exception:

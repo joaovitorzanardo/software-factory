@@ -22,11 +22,25 @@ def usage(
     return SessionUsage(TokenCounts(tokens, 1, 2, 3), cost, "claude-x", complete, windows)
 
 
-def record(key: str, stage: str, session: SessionUsage, issue_id: str = "i1") -> SessionRecord:
+def record(
+    key: str, stage: str, session: SessionUsage, issue_id: str = "i1", provider: str = "claude"
+) -> SessionRecord:
     return SessionRecord(
         key, issue_id, stage, f"{stage}-issue-{issue_id}", f"run-{key}", "act", 1,
-        "2026-11-18T10:00:00Z", session,
+        "2026-11-18T10:00:00Z", session, provider,
     )  # fmt: skip
+
+
+V1_SCHEMA = """
+CREATE TABLE sessions(
+    key TEXT PRIMARY KEY, issue_id TEXT NOT NULL, stage TEXT NOT NULL,
+    workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, recorded_at TEXT,
+    model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+    cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL);
+CREATE TABLE session_windows(
+    session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
+    PRIMARY KEY (session_key, resets_at));
+"""
 
 
 class TestTokenStore(unittest.TestCase):
@@ -90,12 +104,53 @@ class TestTokenStore(unittest.TestCase):
         self.store.record(record("c", "plan", usage(windows=(w3,))))
         self.store.record(record("d", "review", usage()))
         result = self.store.issue_usage("i1")
-        self.assertAlmostEqual(
-            result.stages["implement"].share or 0, session_share([w1, w2]) or 0
-        )
-        self.assertIsNone(result.stages["review"].share)
+        [(provider, share)] = result.stages["implement"].shares
+        self.assertEqual(provider, "claude")
+        self.assertAlmostEqual(share, session_share([w1, w2]) or 0)
+        self.assertEqual(result.stages["review"].shares, ())
         assert result.total is not None
-        self.assertAlmostEqual(result.total.share or 0, session_share([w1, w2, w3]) or 0)
+        [(_, total_share)] = result.total.shares
+        self.assertAlmostEqual(total_share, session_share([w1, w2, w3]) or 0)
+
+    def test_records_provider(self) -> None:
+        self.store.record(record("a", "plan", usage(), provider="codex"))
+        self.assertEqual(self.store.issue_usage("i1").stages["plan"].providers, ("codex",))
+        conn = sqlite3.connect(self.path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT provider FROM sessions").fetchone()[0], "codex")
+
+    def test_share_per_provider(self) -> None:
+        w_claude = WindowSample(100, 0.10, 0.13)
+        w_codex = WindowSample(100, 0.01, 0.02)
+        self.store.record(record("a", "implement", usage(windows=(w_claude,))))
+        self.store.record(record("b", "implement", usage(windows=(w_codex,)), provider="codex"))
+        stage = self.store.issue_usage("i1").stages["implement"]
+        self.assertEqual(stage.providers, ("claude", "codex"))
+        self.assertEqual([p for p, _ in stage.shares], ["claude", "codex"])
+        self.assertAlmostEqual(stage.shares[0][1], 0.03)
+        self.assertAlmostEqual(stage.shares[1][1], 0.01)
+
+    def test_migrates_v1_database(self) -> None:
+        path = str(Path(self._tmp.name) / "v1.db")
+        conn = sqlite3.connect(path)
+        conn.executescript(V1_SCHEMA)
+        conn.execute(
+            "INSERT INTO sessions(key, issue_id, stage, complete, input_tokens, output_tokens,"
+            " cache_creation_tokens, cache_read_tokens) VALUES ('old','i1','plan',1,1,1,1,1)"
+        )
+        conn.execute("INSERT INTO session_windows VALUES ('old', 100, 0.1, 0.2)")
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+        conn.close()
+        TokenStore(path)
+        store = TokenStore(path)
+        stage = store.issue_usage("i1").stages["plan"]
+        self.assertEqual(stage.providers, ("claude",))
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(session_windows)")]
+        self.assertIn("provider", columns)
 
     def test_record_is_idempotent_by_key(self) -> None:
         w = WindowSample(100, 0.1, 0.2)

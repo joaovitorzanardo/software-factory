@@ -1113,6 +1113,22 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage.stages["implement"].tokens, TokenCounts(4, 175, 40261, 37118))
         self.assertFalse(usage.stages["implement"].partial)
 
+    async def test_record_session_saves_provider_name(self) -> None:
+        store = self.new_store()
+        FakeSandbox.instance.commands.stdout = stream(
+            INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK
+        )
+        activities, env = self.with_store(store)
+        await env.run(
+            activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
+        )
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            conn.execute("SELECT provider FROM sessions").fetchone()[0],
+            activities.provider.name,
+        )
+
     async def test_records_usage_when_session_times_out(self) -> None:
         store = self.new_store()
         FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, ASSISTANT_EVENT)

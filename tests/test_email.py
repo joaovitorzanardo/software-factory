@@ -66,6 +66,13 @@ class TestBuildUsageAlertEmail(unittest.TestCase):
         )
         self.assertIn("Detectado em: implement-issue-abc/implement_plan", body)
 
+    def test_codex_alert_names_codex(self) -> None:
+        alert = UsageAlert("five_hour", 0.85, RESET, "", "codex")
+        _, body = build_usage_alert_email(alert, "UTC")
+        self.assertTrue(
+            body.startswith("A sessão atual do Codex (janela de 5 horas da assinatura)")
+        )
+
     def test_without_source(self) -> None:
         _, body = build_usage_alert_email(UsageAlert("five_hour", 0.8, RESET), "UTC")
         self.assertNotIn("Detectado em", body)

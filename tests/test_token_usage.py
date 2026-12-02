@@ -124,43 +124,69 @@ class TestIds(unittest.TestCase):
 
 
 def stage(total: int, share: float | None, cost: float | None, partial: bool = False) -> StageUsage:
-    return StageUsage(TokenCounts(input_tokens=total), cost, share, 1, partial)
+    shares = (("claude", share),) if share is not None else ()
+    return StageUsage(TokenCounts(input_tokens=total), cost, ("claude",), shares, 1, partial)
 
 
 class TestRenderUsageComment(unittest.TestCase):
     def usage(self) -> IssueUsage:
-        plan = StageUsage(TokenCounts(45_000, 18_000, 60_000, 1_111_567), 0.84, 0.032, 1, False)
-        impl = StageUsage(TokenCounts(4_800_000), 3.10, 0.14, 2, True)
-        total = StageUsage(plan.tokens + impl.tokens, 3.94, 0.172, 3, True)
+        c = ("claude",)
+        plan = StageUsage(
+            TokenCounts(45_000, 18_000, 60_000, 1_111_567), 0.84, c, (("claude", 0.032),), 1, False
+        )
+        impl = StageUsage(TokenCounts(4_800_000), 3.10, c, (("claude", 0.14),), 2, True)
+        total = StageUsage(plan.tokens + impl.tokens, 3.94, c, (("claude", 0.172),), 3, True)
         return IssueUsage({STAGE_PLAN: plan, STAGE_IMPLEMENT: impl}, total)
 
     def test_render_stages_in_order(self) -> None:
         text = render_usage_comment(self.usage(), final=False)
-        plan_line = "Planejamento: 1.234.567 tokens · 3,2% da sessão · US$ 0,84"
+        plan_line = "Planejamento (Claude Code): 1.234.567 tokens · 3,2% da sessão do Claude Code · US$ 0,84"
         self.assertIn(plan_line, text)
-        self.assertIn("Implementação: 4.800.000 tokens (parcial) · 14,0% da sessão · US$ 3,10", text)
-        self.assertLess(text.index(plan_line), text.index("Implementação:"))
+        self.assertIn("Implementação (Claude Code): 4.800.000 tokens (parcial) · 14,0% da sessão do Claude Code · US$ 3,10", text)
+        self.assertLess(text.index(plan_line), text.index("Implementação ("))
         self.assertNotIn("Total", text)
         self.assertIn("| Planejamento | 1 | 45.000 | 60.000 | 1.111.567 | 18.000 | US$ 0,84 |", text)
 
     def test_render_final_adds_total(self) -> None:
         text = render_usage_comment(self.usage(), final=True)
-        self.assertIn("Total: 6.034.567 tokens (parcial) · 17,2% da sessão · US$ 3,94", text)
+        self.assertIn("Total (Claude Code): 6.034.567 tokens (parcial) · 17,2% da sessão do Claude Code · US$ 3,94", text)
         self.assertIn("| Total | 3 |", text)
 
     def test_render_without_share_or_cost(self) -> None:
         usage = IssueUsage({STAGE_PLAN: stage(1000, None, None)}, None)
         text = render_usage_comment(usage, final=False)
-        self.assertIn("Planejamento: 1.000 tokens\n", text)
+        self.assertIn("Planejamento (Claude Code): 1.000 tokens\n", text)
         self.assertNotIn("·", text)
         self.assertIn("| — |", text)
 
     def test_render_partial(self) -> None:
         usage = IssueUsage({STAGE_PLAN: stage(5, None, None, partial=True)}, None)
-        self.assertIn("Planejamento: 5 tokens (parcial)", render_usage_comment(usage, final=False))
+        self.assertIn("Planejamento (Claude Code): 5 tokens (parcial)", render_usage_comment(usage, final=False))
+
+    def test_summary_line_names_providers(self) -> None:
+        both = StageUsage(
+            TokenCounts(input_tokens=1000), 0.5, ("claude", "codex"),
+            (("claude", 0.03), ("codex", 0.01)), 2, False,
+        )  # fmt: skip
+        text = render_usage_comment(IssueUsage({STAGE_IMPLEMENT: both}, None), final=False)
+        self.assertIn(
+            "Implementação (Claude Code, Codex): 1.000 tokens · 3,0% da sessão do Claude Code"
+            " · 1,0% da sessão do Codex · US$ 0,50",
+            text,
+        )
+
+    def test_unknown_provider_shown_raw(self) -> None:
+        other = StageUsage(TokenCounts(input_tokens=1), None, ("xyz",), (), 1, False)
+        text = render_usage_comment(IssueUsage({STAGE_PLAN: other}, None), final=False)
+        self.assertIn("Planejamento (xyz): 1 tokens", text)
+
+    def test_empty_comment_is_provider_neutral(self) -> None:
+        self.assertIn(
+            "Nenhuma sessão de IA registrada.", render_usage_comment(IssueUsage({}, None), False)
+        )
 
     def test_render_empty(self) -> None:
         self.assertEqual(
             render_usage_comment(IssueUsage({}, None), final=True),
-            "**Tokens gastos pela factory**\n\nNenhuma sessão do Claude registrada.",
+            "**Tokens gastos pela factory**\n\nNenhuma sessão de IA registrada.",
         )

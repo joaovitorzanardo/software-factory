@@ -86,6 +86,14 @@ class TestUsageWatcher(unittest.TestCase):
         self.assertEqual(alert.source, "implement-issue-abc/implement_plan")
         self.assertEqual(usage_alert_workflow_id(alert), "usage-alert-five-hour-1795440000")
 
+    def test_claude_alert_id_unchanged(self) -> None:
+        alert = UsageAlert("five_hour", 0.9, 123)
+        self.assertEqual(usage_alert_workflow_id(alert), "usage-alert-five-hour-123")
+
+    def test_codex_alert_id_has_provider(self) -> None:
+        alert = UsageAlert("five_hour", 0.9, 123, "", "codex")
+        self.assertEqual(usage_alert_workflow_id(alert), "usage-alert-codex-five-hour-123")
+
 
 if __name__ == "__main__":
     unittest.main()

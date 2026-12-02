@@ -29,7 +29,7 @@ class PublishWorkflow:
 def plan_record(issue_id: str) -> SessionRecord:
     return SessionRecord(
         "k1", issue_id, "plan", f"plan-issue-{issue_id}", "run-1", "generate_plan", 1,
-        "2026-11-18T10:00:00Z", SessionUsage(TokenCounts(10, 1, 2, 3), 0.5, "claude-x", True, ()),
+        "2026-11-18T10:00:00Z", SessionUsage(TokenCounts(10, 1, 2, 3), 0.5, "claude-x", True, ()), "claude",
     )  # fmt: skip
 
 
@@ -43,7 +43,7 @@ class TestTokenUsageReport(unittest.IsolatedAsyncioTestCase):
 
     async def test_report_renders_from_store(self) -> None:
         body = await self.activities.token_usage_report(UsageReportRequest("i1"))
-        self.assertIn("Planejamento:", body)
+        self.assertIn("Planejamento (Claude Code):", body)
 
     async def test_report_final_has_total(self) -> None:
         body = await self.activities.token_usage_report(UsageReportRequest("i1", final=True))

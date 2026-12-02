@@ -14,6 +14,8 @@ STAGE_LABELS: dict[str, str] = {
     STAGE_IMPLEMENT: "Implementação",
     STAGE_REVIEW: "Review",
 }
+# Ordem de exibição; nome fora do dicionário aparece cru.
+PROVIDER_LABELS: dict[str, str] = {"claude": "Claude Code", "codex": "Codex"}
 _WORKFLOW_PREFIXES = {
     "plan-issue-": STAGE_PLAN,
     "implement-issue-": STAGE_IMPLEMENT,
@@ -93,7 +95,8 @@ def token_usage_comment_id(issue_id: str) -> str:
 class StageUsage:
     tokens: TokenCounts
     cost_usd: float | None  # soma dos custos conhecidos; None se nenhuma sessão tem custo
-    share: float | None  # fatia da janela de 5h (0 a 1); None sem amostras
+    providers: tuple[str, ...]  # distintos, na ordem de PROVIDER_LABELS
+    shares: tuple[tuple[str, float], ...]  # (provedor, fatia da janela de 5h de 0 a 1); só com amostras
     sessions: int
     partial: bool  # alguma sessão sem `result` (contagem estimada)
 
@@ -112,12 +115,25 @@ def _usd(value: float) -> str:
     return "US$ " + f"{value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def provider_label(provider: str) -> str:
+    return PROVIDER_LABELS.get(provider, provider)
+
+
+def order_providers(providers: Iterable[str]) -> tuple[str, ...]:
+    """Distintos: os de PROVIDER_LABELS na ordem dele, depois os demais em ordem alfabética."""
+    unique = set(providers)
+    known = [name for name in PROVIDER_LABELS if name in unique]
+    return tuple(known + sorted(unique - set(PROVIDER_LABELS)))
+
+
 def _summary_line(label: str, stage: StageUsage) -> str:
+    if stage.providers:
+        label += f" ({', '.join(provider_label(p) for p in stage.providers)})"
     line = f"{label}: {_int(stage.tokens.total)} tokens"
     if stage.partial:
         line += " (parcial)"
-    if stage.share is not None:
-        line += f" · {f'{stage.share * 100:.1f}'.replace('.', ',')}% da sessão"
+    for provider, share in stage.shares:
+        line += f" · {f'{share * 100:.1f}'.replace('.', ',')}% da sessão do {provider_label(provider)}"
     if stage.cost_usd is not None:
         line += f" · {_usd(stage.cost_usd)}"
     return line
@@ -142,7 +158,7 @@ def render_usage_comment(usage: IssueUsage, final: bool) -> str:
     """Texto do comentário de tokens no Linear; a linha `Total` só com `final`."""
     title = "**Tokens gastos pela factory**"
     if not usage.stages:
-        return f"{title}\n\nNenhuma sessão do Claude registrada."
+        return f"{title}\n\nNenhuma sessão de IA registrada."
     rows = [(STAGE_LABELS[name], stage) for name, stage in usage.stages.items()]
     if final and usage.total is not None:
         rows.append(("Total", usage.total))
