@@ -206,6 +206,73 @@ logar o arquivo inteiro.
 
 ## Limite
 
+**Resposta:** com a conta ChatGPT, o uso da janela aparece **só no rollout**
+(`$CODEX_HOME/sessions/**/rollout-*.jsonl`), num `event_msg` `token_count` depois de cada resposta da
+API, com `rate_limits.primary` (janela de 5 h) e `secondary` (semanal). O stdout do `--json` não
+traz nada disso. Limite esgotado vira `error` e `turn.failed` no stream, com a mensagem do Codex, e
+exit 1. Nenhum dos dois casos de limite foi provocado ao vivo.
+
+### Uso da janela (conta ChatGPT, testado)
+
+Comando: as sessões da seção Saída, lendo o rollout baixado. Saída relevante (um `token_count`,
+encurtado; amostras em `tests/codex_samples/rollout_*.jsonl`):
+
+```json
+{"type": "event_msg", "payload": {"type": "token_count",
+  "info": {"total_token_usage": {"input_tokens": 41999, "cached_input_tokens": 27904, "output_tokens": 888, ...}, ...},
+  "rate_limits": {"limit_id": "codex", "limit_name": null,
+    "primary": {"used_percent": 0.0, "window_minutes": 300, "resets_at": 1796241185},
+    "secondary": {"used_percent": 0.0, "window_minutes": 10080, "resets_at": 1796827985},
+    "credits": {"has_credits": false, "unlimited": false, "balance": "0"},
+    "plan_type": "plus", "rate_limit_reached_type": null, ...}}}
+```
+
+- **Campos:** `used_percent` (0 a 100), `window_minutes` (300 = 5 h, 10080 = 7 dias), `resets_at`
+  (epoch em segundos; equivale ao `resetsAt` do `rate_limit_event` do Claude). `plan_type` e
+  `rate_limit_reached_type` vêm juntos.
+- **Frequência:** um por resposta da API (5 na sessão morta, 2 na sessão curta).
+- **Granularidade:** `used_percent` é `f64`, vindo do header `x-codex-primary-used-percent`
+  (`codex-rs/codex-api/src/rate_limits.rs:70`). Nas sessões vimos só inteiros: `0.0` na primeira
+  sessão e `1.0` em todos os eventos da sessão seguinte. Tratar como 1% (como o Claude via OAuth no
+  relatório de tokens).
+- **Em streaming?** O rollout é gravado durante a sessão (a sessão morta por `timeout` deixou os 5
+  eventos no arquivo), então o adapter pode ler o arquivo no fim ou acompanhar o arquivo (`tail`)
+  durante a sessão. O app-server tem `account/rateLimits/read` e a notificação
+  `account/rateLimits/updated` (`codex-rs/app-server-protocol/src/protocol/common.rs:1477` e
+  `:2158`), mas exigiria trocar o `exec` pelo app-server: **não testado**, e desnecessário.
+
+### Limite esgotado com API key (não testado)
+
+Não havia API key, nem sem crédito. Pelo código (`codex-rs/codex-api/src/api_bridge.rs:229–275`,
+`rust-v0.173.0`): HTTP 429 com `error.type = "insufficient_quota"` ou `error.code` em
+`insufficient_quota`/`credit_balance_exhausted`/`organization_usage_limit_exceeded` vira
+`CodexErr::QuotaExceeded`, com a mensagem "Quota exceeded. Check your plan and billing details."
+(`codex-rs/protocol/src/error.rs:231`). Limite de gasto da key/projeto: "Your API key has reached
+its spend limit." (`error.rs:233`). Sem `resets_at`.
+
+### Limite esgotado com conta ChatGPT (não testado ao vivo; só leitura de código)
+
+`codex-rs/codex-api/src/api_bridge.rs:229–261`: HTTP 429 com `error.type = "usage_limit_reached"`
+vira `CodexErr::UsageLimitReached(UsageLimitReachedError { plan_type, resets_at, limit_window_minutes,
+rate_limits, ... })`, com `resets_at` do corpo do erro (epoch em segundos). A mensagem
+(`codex-rs/protocol/src/error.rs:880–960`) começa com **"You’ve hit your usage limit"** (com
+apóstrofo tipográfico `’`), por exemplo no plano Plus: "You’ve hit your usage limit. Upgrade to Pro
+(https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits
+or try again at <hora local>." O `resets_at` só entra no texto, formatado na hora local do sandbox.
+
+Como chega ao stream (`codex-rs/exec/src/event_processor_with_jsonl_output.rs:450–461` e
+`:540–561`): `{"type": "error", "message": "<mensagem>"}` e depois `{"type": "turn.failed",
+"error": {"message": "<mensagem>"}}`. Com erro, o `exec` sai com **exit 1**
+(`codex-rs/exec/src/lib.rs:1601–1603`, `error_seen`).
+
+**Implicação para a PER-39:** `ProviderUsageLimit` = `turn.failed`/`error` cuja mensagem começa com
+"You’ve hit your usage limit" (aceitar `'` e `’`), ou contém "Quota exceeded" ou "has reached its
+spend limit". O `resets_at` estruturado não chega ao `--json`: usar o último `rate_limits` do rollout
+(a janela com `used_percent` ≥ 100, e o seu `resets_at`). **Aviso de email de 80%:** dá para
+estender o `UsageAlertWorkflow`, lendo `rate_limits.primary` dos `token_count` do rollout (id da
+janela = `resets_at` do `primary`, como o `five_hour` do Claude). Só existe com a conta ChatGPT;
+com API key não há janela.
+
 ## Permissões
 
 ## Skills
