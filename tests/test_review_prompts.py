@@ -179,6 +179,16 @@ class TestReviewPrompts(unittest.TestCase):
         ):
             self.assertIn("/home/user/repo", prompt)
 
+    def test_review_prompts_explain_read_only_repo(self) -> None:
+        request = ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET)
+        for prompt in (
+            build_correctness_prompt(request, "/skills"),
+            build_security_prompt(request),
+            build_triage_prompt(request),
+        ):
+            self.assertIn("somente leitura", prompt)
+            self.assertIn("/tmp/cache", prompt)
+
     def test_security_prompt_checks_test_tampering(self) -> None:
         prompt = build_security_prompt(ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET))
         self.assertIn("afrouxados", prompt)

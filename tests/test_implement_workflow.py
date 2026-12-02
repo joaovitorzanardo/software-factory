@@ -782,7 +782,7 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         async def commit_implementation(request: CommitImplementationRequest) -> str:
             fake.commits.append(request)
             if request.require_changes:
-                raise ApplicationError("Claude Code não fez mudanças", non_retryable=True)
+                raise ApplicationError("o agente não fez mudanças", non_retryable=True)
             return request.base_sha
 
         fake.commit_implementation = commit_implementation  # type: ignore[method-assign]

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sqlite3
@@ -445,6 +446,8 @@ class TestFixPrompts(unittest.TestCase):
                      "Usar bcrypt?", "Sim", "python -m pytest", "docs/superpowers/plans/ENG-12.md"):
             self.assertIn(text, prompt)
         self.assertIn("apagar, pular ou afrouxar testes", prompt)
+        self.assertIn("somente leitura", prompt)
+        self.assertIn("/tmp/cache", prompt)
 
     def test_analyze_prompt_shows_session_diagnosis(self) -> None:
         attempt = FixAttempt(
@@ -695,7 +698,7 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
         self.provider.finish_log = '{"x":1}\n'
         FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
         await self.implement()
-        self.assertEqual(self.provider.fed, [stream(RESULT_EVENT_OK), '{"x":1}\n\n'])
+        self.assertEqual(self.provider.fed, [stream(RESULT_EVENT_OK), '\n{"x":1}\n'])
         self.assertEqual(self.provider.calls, ["prepare", "finish", "limit"])
 
     async def test_run_session_command_exit_still_records_and_reraises(self) -> None:
@@ -730,6 +733,34 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.store.issue_usage("abc").stages["implement"].tokens, TokenCounts(4, 175, 40261, 37118)
         )
+
+    async def test_prepare_sandbox_runs_under_heartbeat(self) -> None:
+        beats: list[Any] = []
+        self.env.on_heartbeat = lambda *details: beats.append(details)
+
+        async def slow_prepare(sandbox: Any) -> None:
+            await asyncio.sleep(0.05)
+            self.provider.calls.append("prepare")
+
+        self.provider.prepare_sandbox = slow_prepare  # type: ignore[method-assign]
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        with mock.patch("software_factory.orchestration.activities.HEARTBEAT_INTERVAL_S", 0.01):
+            await self.implement()
+        self.assertGreaterEqual(len(beats), 3)
+
+    async def test_prepare_sandbox_heartbeats_before_provider_runs(self) -> None:
+        beats: list[Any] = []
+        self.env.on_heartbeat = lambda *details: beats.append(details)
+        seen: list[int] = []
+
+        async def prepare(sandbox: Any) -> None:
+            await asyncio.sleep(0)  # deixa o keep-alive dar o primeiro heartbeat
+            seen.append(len(beats))
+
+        self.provider.prepare_sandbox = prepare  # type: ignore[method-assign]
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        await self.implement()
+        self.assertGreaterEqual(seen[0], 1)
 
     async def test_implement_plan_and_resolve_conflicts_prepare_sandbox(self) -> None:
         FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)

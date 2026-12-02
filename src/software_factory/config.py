@@ -106,6 +106,14 @@ class FactorySettings:
             raise RuntimeError("defina exatamente uma de CODEX_API_KEY ou CODEX_AUTH_FILE")
         if self.codex_auth_file and not Path(self.codex_auth_file).is_file():
             raise RuntimeError(f"CODEX_AUTH_FILE não encontrado: {self.codex_auth_file}")
+        if self.codex_auth_file:
+            # O refresh token é de uso único: se a renovação der certo na OpenAI e a gravação
+            # local falhar, a conta fica sem login. Falha cedo, antes de qualquer sessão.
+            auth = Path(self.codex_auth_file)
+            if not (os.access(auth, os.R_OK | os.W_OK) and os.access(auth.parent, os.W_OK)):
+                raise RuntimeError(
+                    f"CODEX_AUTH_FILE e o diretório dele precisam ser graváveis: {self.codex_auth_file}"
+                )
 
     @property
     def claude_auth_env(self) -> dict[str, str]:

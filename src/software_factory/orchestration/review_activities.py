@@ -13,6 +13,7 @@ from software_factory.orchestration.activities import (
     REPO_DIR,
     WRITE_ACCESS,
     SandboxActivities,
+    prepare_with_heartbeat,
 )
 from software_factory.orchestration.models import (
     ReviewFixRequest,
@@ -57,7 +58,7 @@ class ReviewActivities:
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await self.sandbox.provider.prepare_sandbox(sandbox)
+        await prepare_with_heartbeat(self.sandbox.provider, sandbox)
         # Retry e rodadas novas não herdam relatórios velhos.
         await sandbox.commands.run(
             f"rm -rf {REVIEW_DIR} && mkdir -p {REVIEW_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -120,7 +121,7 @@ class ReviewActivities:
         """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
         negativas de permissão."""
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await self.sandbox.provider.prepare_sandbox(sandbox)
+        await prepare_with_heartbeat(self.sandbox.provider, sandbox)
         await sandbox.files.write(
             REVIEW_FIX_PROMPT_PATH,
             build_review_fix_prompt(request, request.target.test_command),

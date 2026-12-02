@@ -3,6 +3,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 from typing import Any
 
 from temporalio.exceptions import ApplicationError
@@ -152,6 +153,39 @@ class TestSandbox(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sandbox.files.written[f"{CODEX_HOME}/auth.json"], '{"tokens": {}}')
             self.assertTrue(any("chmod 600" in c and "auth.json" in c for c in cmds))
 
+    async def test_prepare_retries_install_then_succeeds(self) -> None:
+        sandbox = FakeSandbox()
+        attempts: list[str] = []
+        original = sandbox.commands.run
+
+        async def flaky(cmd: str, **kwargs: Any) -> Any:
+            if "npm i -g" in cmd:
+                attempts.append(cmd)
+                if len(attempts) < 3:
+                    raise RuntimeError("npm caiu")
+            return await original(cmd, **kwargs)
+
+        sandbox.commands.run = flaky  # type: ignore[method-assign]
+        with mock.patch("software_factory.providers.codex._INSTALL_BACKOFF_S", 0):
+            await provider().prepare_sandbox(sandbox)
+        self.assertEqual(len(attempts), 3)
+        self.assertIn(f"{CODEX_HOME}/skills/writing-plans/SKILL.md", sandbox.files.written)
+
+    async def test_prepare_raises_after_three_install_failures(self) -> None:
+        sandbox = FakeSandbox()
+        attempts: list[str] = []
+
+        async def broken(cmd: str, **kwargs: Any) -> Any:
+            attempts.append(cmd)
+            raise RuntimeError("npm caiu")
+
+        sandbox.commands.run = broken  # type: ignore[method-assign]
+        with mock.patch("software_factory.providers.codex._INSTALL_BACKOFF_S", 0):
+            with self.assertRaisesRegex(RuntimeError, "npm caiu"):
+                await provider().prepare_sandbox(sandbox)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(sandbox.files.written, {})
+
     async def test_prepare_api_key_writes_no_auth(self) -> None:
         sandbox = FakeSandbox()
         await provider().prepare_sandbox(sandbox)
@@ -171,6 +205,15 @@ class TestSandbox(unittest.IsolatedAsyncioTestCase):
         self.assertIn(THREAD, cmd)
         self.assertIn(f"{CODEX_HOME}/sessions", cmd)
         self.assertEqual(sandbox.commands.runs[0]["timeout"], 60)
+
+    async def test_finish_session_warns_when_rollout_not_found(self) -> None:
+        sandbox = FakeSandbox()
+        sandbox.commands.stdout = "__no_rollout__\n"
+        with self.assertLogs("software_factory.providers.codex", level="WARNING") as logs:
+            out = await provider().finish_session(sandbox, self.meter())
+        self.assertEqual(out, "")
+        self.assertIn("rollout", "\n".join(logs.output))
+        self.assertNotIn(THREAD, "\n".join(logs.output))
 
     async def test_finish_session_without_thread_returns_empty(self) -> None:
         sandbox = FakeSandbox()

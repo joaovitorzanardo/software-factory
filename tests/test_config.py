@@ -55,6 +55,19 @@ class TestProviderSettings(unittest.TestCase):
                 FACTORY_PROVIDER="codex", CODEX_API_KEY="ck", CODEX_AUTH_FILE=str(self.auth)
             )
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignora permissões")
+    def test_codex_auth_dir_must_be_writable(self) -> None:
+        parent = self.auth.parent
+        parent.chmod(0o500)
+        self.addCleanup(parent.chmod, 0o700)
+        with self.assertRaisesRegex(RuntimeError, "graváveis"):
+            self.load(FACTORY_PROVIDER="codex", CODEX_AUTH_FILE=str(self.auth))
+        parent.chmod(0o700)
+        self.auth.chmod(0o400)
+        self.addCleanup(self.auth.chmod, 0o600)
+        with self.assertRaisesRegex(RuntimeError, "graváveis"):
+            self.load(FACTORY_PROVIDER="codex", CODEX_AUTH_FILE=str(self.auth))
+
     def test_codex_auth_file_must_exist(self) -> None:
         with self.assertRaises(RuntimeError):
             self.load(FACTORY_PROVIDER="codex", CODEX_AUTH_FILE=str(self.auth) + ".missing")

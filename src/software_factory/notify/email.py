@@ -66,7 +66,12 @@ def build_usage_alert_email(alert: UsageAlert, timezone: str) -> tuple[str, str]
     ]
     if alert.source:
         lines += ["", f"Detectado em: {alert.source}"]
-    return USAGE_ALERT_SUBJECT, "\n".join(lines) + "\n"
+    subject = (
+        USAGE_ALERT_SUBJECT
+        if alert.provider == "claude"
+        else f"[software-factory] 80% da sessão do {provider_label(alert.provider)} usada"
+    )
+    return subject, "\n".join(lines) + "\n"
 
 
 def send_email(

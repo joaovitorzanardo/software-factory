@@ -11,6 +11,7 @@ from software_factory.orchestration.activities import (
     _issue_section,
     _NO_TEST_TAMPERING,
     PROTECTED_AGENT_CONFIG,
+    READ_ONLY_REPO_NOTE,
     REPO_DIR,
     plan_path,
 )
@@ -89,7 +90,7 @@ def _review_context(request: ReviewRequest) -> str:
     return f"{_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"
 
 
-_REPO_LOCATION = f"O repositório está em `{REPO_DIR}`: rode `git` e os testes lá."
+_REPO_LOCATION = f"O repositório está em `{REPO_DIR}`: rode `git` e os testes lá. {READ_ONLY_REPO_NOTE}"
 
 
 def build_correctness_prompt(request: ReviewRequest, skills_dir: str) -> str:

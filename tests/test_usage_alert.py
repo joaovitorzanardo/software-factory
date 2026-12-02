@@ -61,6 +61,16 @@ class TestNotifyActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(subject, USAGE_ALERT_SUBJECT)
         self.assertIn("85% de uso", body)
 
+    def test_subject_names_the_provider(self) -> None:
+        from dataclasses import replace
+
+        from software_factory.notify.email import build_usage_alert_email
+
+        claude, _ = build_usage_alert_email(ALERT, "UTC")
+        codex, _ = build_usage_alert_email(replace(ALERT, provider="codex"), "UTC")
+        self.assertEqual(claude, USAGE_ALERT_SUBJECT)
+        self.assertEqual(codex, "[software-factory] 80% da sessão do Codex usada")
+
 
 class FakeClient:
     def __init__(self, error: Exception | None = None) -> None:

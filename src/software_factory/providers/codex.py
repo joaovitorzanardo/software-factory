@@ -1,5 +1,6 @@
 """Codex CLI como provedor de IA: `codex exec --json` headless no sandbox."""
 
+import asyncio
 import logging
 import posixpath
 from typing import Any
@@ -27,7 +28,10 @@ _INSTALL_COMMAND = (
     f"|| npm i -g --prefix ~/.local @openai/codex@{CODEX_VERSION}"
 )
 _INSTALL_TIMEOUT_S = 180
+_INSTALL_ATTEMPTS = 3
+_INSTALL_BACKOFF_S = 5
 _ROLLOUT_TIMEOUT_S = 60
+_NO_ROLLOUT = "__no_rollout__"
 # `[c]` impede o padrão de casar com o próprio shell que roda o pkill.
 _STOP_COMMAND = "pkill -TERM -f '[c]odex exec' || true"
 _STOP_TIMEOUT_S = 60
@@ -79,11 +83,28 @@ class CodexProvider:
         return f"{PLAN_OUT_DIR}/{posixpath.basename(editable_file)}"
 
     async def prepare_sandbox(self, sandbox: Any) -> None:
-        await sandbox.commands.run(_INSTALL_COMMAND, timeout=_INSTALL_TIMEOUT_S)
+        await self._install(sandbox)
         await write_vendored_skills(sandbox, SKILLS_DIR)
         if self._auth is not None:
             await sandbox.files.write(_AUTH_PATH, await self._auth.current_text())
             await sandbox.commands.run(f"chmod 600 {_AUTH_PATH}")
+
+    async def _install(self, sandbox: Any) -> None:
+        """Instala o Codex; o npm falha por rede de vez em quando, então tenta de novo."""
+        for attempt in range(1, _INSTALL_ATTEMPTS + 1):
+            try:
+                await sandbox.commands.run(_INSTALL_COMMAND, timeout=_INSTALL_TIMEOUT_S)
+                return
+            except Exception as exc:  # noqa: BLE001
+                if attempt == _INSTALL_ATTEMPTS:
+                    raise
+                logger.warning(
+                    "instalação do Codex falhou (%s), tentativa %d/%d",
+                    type(exc).__name__,
+                    attempt,
+                    _INSTALL_ATTEMPTS,
+                )
+                await asyncio.sleep(_INSTALL_BACKOFF_S)
 
     async def finish_session(self, sandbox: Any, meter: SessionMeter) -> str:
         thread_id = getattr(meter, "thread_id", None)
@@ -93,10 +114,14 @@ class CodexProvider:
         try:
             result = await sandbox.commands.run(
                 f"f=$(find {CODEX_HOME}/sessions -name 'rollout-*{thread_id}.jsonl' | head -1); "
-                f"""[ -n "$f" ] && grep -hE '"(token_count|turn_context)"' "$f" || true""",
+                f"""if [ -z "$f" ]; then echo {_NO_ROLLOUT}; """
+                f"""else grep -hE '"(token_count|turn_context)"' "$f" || true; fi""",
                 timeout=_ROLLOUT_TIMEOUT_S,
             )
             stdout = result.stdout
+            if _NO_ROLLOUT in stdout:
+                logger.warning("rollout do Codex não encontrado em $CODEX_HOME/sessions")
+                stdout = ""
         except Exception as exc:  # noqa: BLE001 - nunca derruba a sessão; sem conteúdo no log
             logger.warning("leitura do rollout do Codex falhou (%s)", type(exc).__name__)
         if self._auth is not None:

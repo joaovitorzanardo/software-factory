@@ -3,7 +3,8 @@ import re
 import shlex
 import uuid
 from datetime import UTC, datetime
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from e2b import AsyncSandbox, CommandExitException, FileNotFoundException, TimeoutException
@@ -39,6 +40,13 @@ from software_factory.orchestration.models import (
 )
 
 REPO_DIR = "/home/user/repo"
+# Provider-neutro: em alguns provedores a sessão só lê o repo e o teste não consegue gravar cache.
+READ_ONLY_REPO_NOTE = (
+    "Se o repositório estiver somente leitura no seu sandbox, rode os testes com caches em /tmp "
+    "(ex.: `XDG_CACHE_HOME=/tmp/cache UV_CACHE_DIR=/tmp/uv-cache PYTHONDONTWRITEBYTECODE=1 "
+    "PYTEST_ADDOPTS='-p no:cacheprovider'`); erros \"Read-only file system\" vêm do sandbox, "
+    "não do código — não os trate como causa da falha."
+)
 PROMPT_PATH = "/home/user/prompt.md"
 IMPLEMENT_PROMPT_PATH = "/home/user/implement-prompt.md"
 ANALYZE_PROMPT_PATH = "/home/user/analyze-prompt.md"
@@ -196,7 +204,7 @@ def build_analyze_prompt(request: AnalyzeRequest, test_command: str) -> str:
         attempts = f"## Tentativas anteriores\n\n{items}\n\n"
     return f"""Os testes do repo falharam depois da implementação da issue abaixo. Ache a causa raiz e planeje a correção.
 
-O repositório está em `{REPO_DIR}`: rode `git` e os testes lá.
+O repositório está em `{REPO_DIR}`: rode `git` e os testes lá. {READ_ONLY_REPO_NOTE}
 
 1. Use a skill `systematic-debugging` para achar a **causa raiz** da falha, seguindo as fases de
    investigação. Pode rodar `{test_command}` e qualquer outro comando. **Não corrija nada no
@@ -266,6 +274,22 @@ Arquivos em conflito:
 {_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
 
 
+@asynccontextmanager
+async def _keep_alive() -> AsyncIterator[None]:
+    """Heartbeat periódico da activity enquanto o bloco roda (um comando pode ficar sem stdout)."""
+
+    async def beat() -> None:
+        while True:
+            activity.heartbeat()
+            await asyncio.sleep(HEARTBEAT_INTERVAL_S)
+
+    task = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
 async def _run_with_heartbeat(
     sandbox: Any, cmd: str, timeout: int, on_line: Callable[[str], None] | None = None
 ) -> Any:
@@ -278,22 +302,19 @@ async def _run_with_heartbeat(
         if on_line:
             on_line(chunk)
 
-    # O comando pode ficar muito tempo sem emitir nada; heartbeat periódico além do stdout.
-    async def keep_alive() -> None:
-        while True:
-            activity.heartbeat()
-            await asyncio.sleep(HEARTBEAT_INTERVAL_S)
-
-    keep_alive_task = asyncio.create_task(keep_alive())
-    try:
+    async with _keep_alive():
         return await sandbox.commands.run(
             cmd,
             cwd=REPO_DIR,
             on_stdout=on_stdout,
             timeout=timeout,
         )
-    finally:
-        keep_alive_task.cancel()
+
+
+async def prepare_with_heartbeat(provider: AIProvider, sandbox: Any) -> None:
+    """`provider.prepare_sandbox` com o heartbeat da activity (a instalação pode demorar)."""
+    async with _keep_alive():
+        await provider.prepare_sandbox(sandbox)
 
 
 class SandboxActivities:
@@ -350,7 +371,7 @@ class SandboxActivities:
             # Também em timeout e cancelamento: o log final ainda conta tokens e uso.
             log = await self._finish(sandbox, meter)
             if log:
-                on_line(log + "\n")
+                on_line("\n" + (log if log.endswith("\n") else log + "\n"))
             await self._record_session(meter, info)
             if tasks:
                 # O aviso nunca derruba a sessão: erros e demora ficam só no log.
@@ -442,7 +463,7 @@ class SandboxActivities:
         repo_file = f"{REPO_DIR}/{path}"
         out = self.provider.output_path(repo_file)
         sandbox = await self._connect(request.sandbox_id)
-        await self.provider.prepare_sandbox(sandbox)
+        await prepare_with_heartbeat(self.provider, sandbox)
         # Plano de uma tentativa anterior: o Write do Claude exigiria Read antes; recomeça limpo.
         if await sandbox.files.exists(out):
             await sandbox.files.remove(out)
@@ -543,7 +564,7 @@ class SandboxActivities:
     @activity.defn
     async def implement_plan(self, request: ImplementRequest) -> SessionResult:
         sandbox = await self._connect(request.sandbox_id)
-        await self.provider.prepare_sandbox(sandbox)
+        await prepare_with_heartbeat(self.provider, sandbox)
         await sandbox.files.write(
             IMPLEMENT_PROMPT_PATH,
             build_implement_prompt(
@@ -559,7 +580,7 @@ class SandboxActivities:
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         """Acha a causa raiz da falha e escreve o plano de correção (ou uma pergunta)."""
         sandbox = await self._connect(request.sandbox_id)
-        await self.provider.prepare_sandbox(sandbox)
+        await prepare_with_heartbeat(self.provider, sandbox)
         # Retry e sessões novas não herdam arquivos velhos de análise.
         await sandbox.commands.run(
             f"rm -rf {FIX_DIR} && mkdir -p {FIX_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -592,7 +613,7 @@ class SandboxActivities:
     @activity.defn
     async def implement_fix(self, request: FixRequest) -> SessionResult:
         sandbox = await self._connect(request.sandbox_id)
-        await self.provider.prepare_sandbox(sandbox)
+        await prepare_with_heartbeat(self.provider, sandbox)
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
         await sandbox.files.write(FIX_PLAN_PATH, request.plan)
         await sandbox.files.write(
@@ -633,7 +654,7 @@ class SandboxActivities:
         conflicted = await lines(unmerged)
         if not conflicted:
             return ConflictResolution()
-        await self.provider.prepare_sandbox(sandbox)
+        await prepare_with_heartbeat(self.provider, sandbox)
         await sandbox.files.write(
             CONFLICT_PROMPT_PATH, build_resolve_conflicts_prompt(request, conflicted)
         )
@@ -710,7 +731,7 @@ class SandboxActivities:
         local_sha = await git("git rev-parse HEAD")
         if local_sha == request.base_sha:
             if request.require_changes:
-                raise ApplicationError("Claude Code não fez mudanças", non_retryable=True)
+                raise ApplicationError("o agente não fez mudanças", non_retryable=True)
             return local_sha
         remote = await git(
             f"git ls-remote --heads {url} refs/heads/{branch}", envs=token_env
