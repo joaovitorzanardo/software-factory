@@ -11,9 +11,9 @@ from software_factory.orchestration.activities import (
     _issue_section,
     _NO_TEST_TAMPERING,
     PROTECTED_AGENT_CONFIG,
+    REPO_DIR,
     plan_path,
 )
-from software_factory.providers.claude_code import SKILLS_DIR as SKILLS_DEST_DIR
 from software_factory.orchestration.models import (
     REVIEW_DECISIONS,
     REVIEW_LENSES,
@@ -89,10 +89,15 @@ def _review_context(request: ReviewRequest) -> str:
     return f"{_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"
 
 
-def build_correctness_prompt(request: ReviewRequest) -> str:
-    template = f"{SKILLS_DEST_DIR}/requesting-code-review/code-reviewer.md"
+_REPO_LOCATION = f"O repositório está em `{REPO_DIR}`: rode `git` e os testes lá."
+
+
+def build_correctness_prompt(request: ReviewRequest, skills_dir: str) -> str:
+    template = f"{skills_dir}/requesting-code-review/code-reviewer.md"
     plan = plan_path(request.issue.identifier)
     return f"""Faça a code review da PR da issue abaixo (lente de corretude).
+
+{_REPO_LOCATION}
 
 1. Leia `{template}` e faça **você mesmo** a review descrita no prompt do template, **sem
    despachar subagente**. Preencha os placeholders assim:
@@ -110,6 +115,8 @@ def build_correctness_prompt(request: ReviewRequest) -> str:
 
 def build_security_prompt(request: ReviewRequest) -> str:
     return f"""Faça a review de segurança da PR da issue abaixo.
+
+{_REPO_LOCATION}
 
 1. Revise o diff `git diff {request.base_sha}..HEAD` (e o código ao redor, quando
    precisar). Checklist:
@@ -157,6 +164,8 @@ def _history_section(history: tuple[ReviewRound, ...]) -> str:
 
 def build_triage_prompt(request: ReviewRequest) -> str:
     return f"""Faça a triagem dos relatórios de review da PR da issue abaixo.
+
+{_REPO_LOCATION}
 
 1. Use a skill `receiving-code-review`. Leia `{CORRECTNESS_PATH}` (lente `correctness`) e
    `{SECURITY_PATH}` (lente `security`).

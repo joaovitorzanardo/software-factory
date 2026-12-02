@@ -35,6 +35,7 @@ from software_factory.orchestration.activities import (
     plan_path,
 )
 from software_factory.orchestration.review_activities import REVIEW_ACCESS
+from software_factory.providers.codex import CodexProvider
 from software_factory.providers.base import SESSION_SUMMARY_CAP, usage_limit_error
 from software_factory.providers.claude_code import (
     SKILLS_DIR as SKILLS_DEST_DIR,
@@ -530,6 +531,34 @@ class TestPermissionModes(unittest.TestCase):
             with self.subTest(prompt=prompt[:40]):
                 self.assertIn("`.claude/settings*.json`", prompt)
                 self.assertIn("hooks", prompt)
+
+
+class TestProviderSelection(unittest.TestCase):
+    def test_build_provider_picks_codex(self) -> None:
+        settings = replace(
+            SETTINGS, provider="codex", anthropic_api_key=None, codex_api_key="ck"
+        )
+        activities = SandboxActivities(settings, TokenStore(":memory:"))
+        self.assertIsInstance(activities.provider, CodexProvider)
+
+    def test_build_provider_defaults_to_claude(self) -> None:
+        self.assertIsInstance(SandboxActivities(SETTINGS, TokenStore(":memory:")).provider,
+                              ClaudeCodeProvider)
+
+    def test_analyze_prompt_names_repo_dir(self) -> None:
+        request = AnalyzeRequest("sbx-1", ISSUE, test_output="x", target=TARGET)
+        self.assertIn("/home/user/repo", build_analyze_prompt(request, "make test"))
+
+    def test_write_prompts_protect_codex_config(self) -> None:
+        prompts = (
+            build_implement_prompt(ISSUE, "make test"),
+            build_fix_prompt(FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test"),
+            build_resolve_conflicts_prompt(
+                ResolveConflictsRequest("sbx-1", ISSUE, TARGET, "main"), ("a.py",)
+            ),
+        )
+        for prompt in prompts:
+            self.assertIn("`.codex/`", prompt)
 
 
 class TestParseSessionResult(unittest.TestCase):

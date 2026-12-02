@@ -78,7 +78,10 @@ class ReviewActivities:
             timeout=GIT_COMMAND_TIMEOUT_S,
         )
         sensitive = sensitive_files([p for p in diff.stdout.splitlines() if p.strip()])
-        await sandbox.files.write(CORRECTNESS_PROMPT_PATH, build_correctness_prompt(request))
+        await sandbox.files.write(
+            CORRECTNESS_PROMPT_PATH,
+            build_correctness_prompt(request, self.sandbox.provider.skills_dir),
+        )
         await sandbox.files.write(SECURITY_PROMPT_PATH, build_security_prompt(request))
         await sandbox.files.write(TRIAGE_PROMPT_PATH, build_triage_prompt(request))
 
@@ -98,7 +101,7 @@ class ReviewActivities:
             self.sandbox.provider.parse_result(result.stdout)
         for path in (CORRECTNESS_PATH, SECURITY_PATH):
             if not await sandbox.files.exists(path):
-                raise ApplicationError(f"Claude Code não salvou o relatório em {path}")
+                raise ApplicationError(f"o agente não salvou o relatório em {path}")
 
         result = await self.sandbox._run_session(
             sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
@@ -108,7 +111,7 @@ class ReviewActivities:
             text = await sandbox.files.read(REVIEW_JSON_PATH)
         except FileNotFoundException:
             raise ApplicationError(
-                f"Claude Code não salvou a triagem em {REVIEW_JSON_PATH}"
+                f"o agente não salvou a triagem em {REVIEW_JSON_PATH}"
             ) from None
         return dataclasses.replace(parse_review(text), sensitive_files=sensitive)
 

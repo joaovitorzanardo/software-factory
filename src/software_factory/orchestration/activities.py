@@ -16,7 +16,7 @@ from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
 from software_factory.orchestration.token_usage import stage_for_workflow
 from software_factory.providers.base import AIProvider, Access, SessionMeter, Tool, read_only, write
-from software_factory.providers.claude_code import ClaudeCodeProvider
+from software_factory.providers.registry import build_provider
 from software_factory.orchestration.models import (
     AnalyzeRequest,
     CloneBranchRequest,
@@ -141,8 +141,8 @@ def build_implement_prompt(
 
 
 PROTECTED_AGENT_CONFIG = (
-    "Não edite `.claude/settings*.json` nem hooks (do Claude Code ou do git), a menos que a "
-    "issue peça explicitamente."
+    "Não edite `.claude/settings*.json`, `.codex/` nem hooks (do agente ou do git), a menos "
+    "que a issue peça explicitamente."
 )
 
 _NO_TEST_TAMPERING = (
@@ -195,6 +195,8 @@ def build_analyze_prompt(request: AnalyzeRequest, test_command: str) -> str:
         items = "\n\n".join(_attempt_section(a) for a in request.attempts)
         attempts = f"## Tentativas anteriores\n\n{items}\n\n"
     return f"""Os testes do repo falharam depois da implementação da issue abaixo. Ache a causa raiz e planeje a correção.
+
+O repositório está em `{REPO_DIR}`: rode `git` e os testes lá.
 
 1. Use a skill `systematic-debugging` para achar a **causa raiz** da falha, seguindo as fases de
    investigação. Pode rodar `{test_command}` e qualquer outro comando. **Não corrija nada no
@@ -305,8 +307,7 @@ class SandboxActivities:
         provider: AIProvider | None = None,
     ) -> None:
         self.settings = settings
-        # Seleção fixa: Claude Code é o único provedor.
-        self.provider = provider or ClaudeCodeProvider.from_settings(settings, REPO_DIR)
+        self.provider = provider or build_provider(settings, REPO_DIR)
         self.tokens = tokens
         self.sandbox_cls = sandbox_cls
         self.usage_notifier = usage_notifier
@@ -461,7 +462,7 @@ class SandboxActivities:
         try:
             text = await sandbox.files.read(out)
         except FileNotFoundException:
-            raise ApplicationError(f"Claude Code não salvou o plano em {path}") from None
+            raise ApplicationError(f"o agente não salvou o plano em {path}") from None
         if out != repo_file:
             await sandbox.files.write(repo_file, text)
         return text
@@ -584,7 +585,7 @@ class SandboxActivities:
         plan = await read_optional(FIX_PLAN_PATH)
         if not analysis or not plan:
             raise ApplicationError(
-                f"Claude Code não salvou a análise em {ANALYSIS_PATH} e o plano em {FIX_PLAN_PATH}"
+                f"o agente não salvou a análise em {ANALYSIS_PATH} e o plano em {FIX_PLAN_PATH}"
             )
         return FixAnalysis(analysis=analysis, plan=plan)
 

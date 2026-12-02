@@ -152,13 +152,32 @@ class TestReviewPrompts(unittest.TestCase):
         self.assertIn("ENG-12", prompt)
 
     def test_correctness_prompt_uses_template_and_base_sha(self) -> None:
-        prompt = build_correctness_prompt(ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET))
+        prompt = build_correctness_prompt(
+            ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET), "/skills"
+        )
         self.assertIn("requesting-code-review/code-reviewer.md", prompt)
         self.assertIn(BASE_SHA, prompt)
         self.assertIn("HEAD", prompt)
         self.assertIn("docs/superpowers/plans/ENG-12.md", prompt)
         self.assertIn(CORRECTNESS_PATH, prompt)
         self.assertIn("subagente", prompt)
+
+    def test_correctness_prompt_uses_provider_skills_dir(self) -> None:
+        prompt = build_correctness_prompt(
+            ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET), "/home/user/.codex-factory/skills"
+        )
+        self.assertIn(
+            "/home/user/.codex-factory/skills/requesting-code-review/code-reviewer.md", prompt
+        )
+
+    def test_review_prompts_name_repo_dir(self) -> None:
+        request = ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET)
+        for prompt in (
+            build_correctness_prompt(request, "/skills"),
+            build_security_prompt(request),
+            build_triage_prompt(request),
+        ):
+            self.assertIn("/home/user/repo", prompt)
 
     def test_security_prompt_checks_test_tampering(self) -> None:
         prompt = build_security_prompt(ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET))
