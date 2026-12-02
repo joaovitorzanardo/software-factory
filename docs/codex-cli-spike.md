@@ -129,6 +129,81 @@ de volta descrito acima. Exatamente um dos dois, como no Claude.
 
 ## Saída
 
+**Resposta:** `codex exec --json` escreve JSONL no stdout: `thread.started` → `turn.started` →
+`item.started`/`item.completed` → `turn.completed` (com `usage`). O resumo final é o último
+`agent_message`, igual ao arquivo de `-o/--output-last-message`. Não há custo nem modelo no stream.
+Os tokens só aparecem no `turn.completed`, então a sessão morta não deixa tokens no stdout; o rollout
+em `$CODEX_HOME/sessions/**/rollout-*.jsonl` tem `token_count` acumulado depois de cada resposta da
+API e serve de fallback.
+
+**Comando testado** (prompt por stdin com `-`, como o worker faz com o Claude):
+
+```bash
+python scripts/spikes/codex_e2b.py \
+  --upload <scratch>/auth-orig.json:/home/user/.codex-factory/auth.json \
+  --upload <scratch>/prompt.md:/home/user/prompt.md \
+  --download /home/user/out.jsonl:<scratch>/session_ok.jsonl \
+  --download /home/user/last.txt:<scratch>/last.txt \
+  --download /home/user/rollout.jsonl:<scratch>/rollout_ok.jsonl \
+  -- 'npm i -g --prefix ~/.local @openai/codex@0.173.0 >/dev/null 2>&1; export CODEX_HOME=/home/user/.codex-factory; chmod 600 $CODEX_HOME/auth.json; git clone -q --depth 1 https://github.com/joaovitorzanardo/software-factory /home/user/repo && cd /home/user/repo && cat /home/user/prompt.md | codex exec --json --sandbox read-only -o /home/user/last.txt - > /home/user/out.jsonl 2>/home/user/err.txt; cp $(find $CODEX_HOME/sessions -name "rollout-*.jsonl" | head -1) /home/user/rollout.jsonl'
+```
+
+Exit 0, stderr vazio com `--json` (o aviso do bubblewrap só aparece sem `--json`). Amostras
+redigidas em `tests/codex_samples/` (ver o README de lá).
+
+**Saída relevante** (`session_ok.jsonl`, encurtada):
+
+```json
+{"type": "thread.started", "thread_id": "01a2373f-e9a9-74e0-a895-4e34a8d43716"}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Vou listar os arquivos em `src/` e ler o README ..."}}
+{"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "/bin/bash -lc 'cat README.md'", "aggregated_output": "", "exit_code": null, "status": "in_progress"}}
+{"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "/bin/bash -lc 'cat README.md'", "aggregated_output": "# Software Factory ...", "exit_code": 0, "status": "completed"}}
+{"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "## Resumo do projeto ..."}}
+{"type": "turn.completed", "usage": {"input_tokens": 41999, "cached_input_tokens": 27904, "cache_write_input_tokens": 0, "output_tokens": 888, "reasoning_output_tokens": 0}}
+```
+
+| Evento | Campo útil | Para o adapter |
+|---|---|---|
+| `thread.started` | `thread_id` | id da sessão |
+| `item.completed` `agent_message` | `item.text` | o último é o resumo (= `-o`); conferido: idêntico |
+| `item.*` `command_execution` | `command`, `aggregated_output`, `exit_code`, `status` | comandos do agente (ver Permissões) |
+| `turn.completed` | `usage.input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens` | tokens da sessão |
+| `turn.failed` / `error` | mensagem | falha (ver Limite) |
+| rollout `turn_context` | `payload.model` (`gpt-6.2-sol`), `sandbox_policy`, `approval_policy` | modelo |
+| rollout `event_msg` `token_count` | `info.total_token_usage` (acumulado), `info.last_token_usage`, `rate_limits` | fallback de tokens e janela (ver Limite) |
+
+**Como somar tokens:** o `exec` com um prompt tem **um** turno (`turn.started`/`turn.completed` uma
+vez cada, mesmo com vários comandos). O `usage` do `turn.completed` já é o total do turno (bate com
+o último `total_token_usage` do rollout: 41 999 / 27 904 / 888). `input_tokens` **inclui** o cache:
+para o `TokenCounts` do Claude, `input = input_tokens - cached_input_tokens`, `cache_read =
+cached_input_tokens`, `cache_write = cache_write_input_tokens` (0 aqui), `output = output_tokens`
+(`reasoning_output_tokens` já está dentro, `last_usage_includes_reasoning: true` no rollout).
+
+**Custo:** não vem no stream. Preço do `gpt-6.2-sol` (Standard, até 272K tokens de entrada,
+https://developers.openai.com/api/docs/pricing, lido em 2026-12-02): entrada US$ 2,00, entrada em
+cache US$ 0,10, saída US$ 10,00 por 1M tokens (acima de 272K: 4,00 / 0,20 / 15,00). Com a conta
+ChatGPT o custo é a assinatura; a estimativa só informa.
+
+**Modelo:** não vem no stdout. Vem no `turn_context` do rollout, ou é o que o worker passar com
+`-m`. Recomendação: a PER-39 sempre passa `-m <modelo>` e grava esse valor.
+
+### Sessão morta no meio (`timeout 40`)
+
+Mesmo comando com `timeout 40 codex exec ...` e o prompt "Leia todos os arquivos de tests/, um por
+um com cat, e descreva cada um em detalhe." Exit 124, o arquivo do `-o` fica vazio (0 bytes), e
+nenhum processo `codex` sobra.
+
+- stdout (`session_killed.jsonl`): `thread.started`, `turn.started`, 3 `item.started`, 4
+  `item.completed`. **Nenhum token.**
+- rollout (`rollout_killed.jsonl`): 5 `token_count`, um por resposta da API, com o acumulado
+  crescendo até `input_tokens=105828, cached_input_tokens=86656, output_tokens=491`.
+
+**Implicação para a PER-39:** o parse lê o `turn.completed`; sem ele, lê o último `token_count` do
+rollout (o adapter baixa `$CODEX_HOME/sessions/**/rollout-*.jsonl` no fim, mesmo em timeout) e marca
+o registro como parcial. O rollout tem ids de usuário e conta no `session_meta`: não guardar nem
+logar o arquivo inteiro.
+
 ## Limite
 
 ## Permissões
