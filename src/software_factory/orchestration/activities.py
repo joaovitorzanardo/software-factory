@@ -17,7 +17,8 @@ from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
 from software_factory.orchestration.token_usage import stage_for_workflow
 from software_factory.providers.base import AIProvider, Access, SessionMeter, Tool, read_only, write
-from software_factory.providers.registry import build_provider
+from software_factory.providers.config_store import ProviderStore
+from software_factory.providers.registry import ProviderRegistry
 from software_factory.orchestration.models import (
     AnalyzeRequest,
     CloneBranchRequest,
@@ -328,7 +329,13 @@ class SandboxActivities:
         provider: AIProvider | None = None,
     ) -> None:
         self.settings = settings
-        self.provider = provider or build_provider(settings, REPO_DIR)
+        # Ponte até a Task 7 (resolução por sessão): um registry com o banco do worker.
+        self.provider = provider or ProviderRegistry(
+            settings.credentials,
+            ProviderStore(settings.token_usage_db, settings.secret_box()),
+            REPO_DIR,
+            settings.codex_model,
+        ).resolve()
         self.tokens = tokens
         self.sandbox_cls = sandbox_cls
         self.usage_notifier = usage_notifier
