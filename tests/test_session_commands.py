@@ -1,21 +1,32 @@
 """Strings de comando das sessões de IA: o refactor para o AIProvider não pode mudá-las."""
 
+import inspect
 import unittest
 
+from software_factory.orchestration import activities, review_activities
 from software_factory.orchestration.activities import (
-    analyze_command,
-    fix_command,
-    implement_command,
-    plan_command,
-    resolve_conflicts_command,
+    ANALYZE_ACCESS,
+    ANALYZE_PROMPT_PATH,
+    CONFLICT_PROMPT_PATH,
+    FIX_PROMPT_PATH,
+    IMPLEMENT_PROMPT_PATH,
+    PROMPT_PATH,
+    REPO_DIR,
+    WRITE_ACCESS,
+    SandboxActivities,
+    plan_access,
 )
 from software_factory.orchestration.review_activities import (
     CORRECTNESS_PROMPT_PATH,
+    REVIEW_ACCESS,
+    REVIEW_FIX_PROMPT_PATH,
     SECURITY_PROMPT_PATH,
-    review_fix_command,
-    review_lens_command,
-    review_triage_command,
+    TRIAGE_PROMPT_PATH,
 )
+from software_factory.providers.claude_code import ClaudeCodeProvider
+from tests.test_activities import SETTINGS, tokens
+
+PROVIDER = ClaudeCodeProvider({}, REPO_DIR)
 
 PREFIX = "claude -p --output-format stream-json --verbose"
 BYPASS = "--permission-mode bypassPermissions"
@@ -34,15 +45,15 @@ EXPECTED = {
 
 def actual_commands() -> dict[str, str]:
     return {
-        "plan": plan_command("ENG-12"),
-        "implement": implement_command(),
-        "analyze": analyze_command(),
-        "fix": fix_command(),
-        "conflicts": resolve_conflicts_command(),
-        "lens_correctness": review_lens_command(CORRECTNESS_PROMPT_PATH),
-        "lens_security": review_lens_command(SECURITY_PROMPT_PATH),
-        "triage": review_triage_command(),
-        "review_fix": review_fix_command(),
+        "plan": PROVIDER.command(PROMPT_PATH, plan_access("ENG-12")),
+        "implement": PROVIDER.command(IMPLEMENT_PROMPT_PATH, WRITE_ACCESS),
+        "analyze": PROVIDER.command(ANALYZE_PROMPT_PATH, ANALYZE_ACCESS),
+        "fix": PROVIDER.command(FIX_PROMPT_PATH, WRITE_ACCESS),
+        "conflicts": PROVIDER.command(CONFLICT_PROMPT_PATH, WRITE_ACCESS),
+        "lens_correctness": PROVIDER.command(CORRECTNESS_PROMPT_PATH, REVIEW_ACCESS),
+        "lens_security": PROVIDER.command(SECURITY_PROMPT_PATH, REVIEW_ACCESS),
+        "triage": PROVIDER.command(TRIAGE_PROMPT_PATH, REVIEW_ACCESS),
+        "review_fix": PROVIDER.command(REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS),
     }
 
 
@@ -52,6 +63,18 @@ class TestSessionCommandsUnchanged(unittest.TestCase):
         for name, expected in EXPECTED.items():
             with self.subTest(session=name):
                 self.assertEqual(actual[name], expected)
+
+
+class TestNoClaudeCommandInActivities(unittest.TestCase):
+    def test_activities_do_not_build_claude_commands(self) -> None:
+        for module in (activities, review_activities):
+            with self.subTest(module=module.__name__):
+                self.assertNotIn("claude -p", inspect.getsource(module))
+
+
+class TestDefaultProvider(unittest.TestCase):
+    def test_sandbox_activities_default_to_claude(self) -> None:
+        self.assertIsInstance(SandboxActivities(SETTINGS, tokens).provider, ClaudeCodeProvider)
 
 
 if __name__ == "__main__":

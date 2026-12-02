@@ -1,11 +1,9 @@
 import asyncio
-import json
 import re
 import shlex
 import uuid
 from datetime import UTC, datetime
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from e2b import AsyncSandbox, CommandExitException, FileNotFoundException, TimeoutException
@@ -17,7 +15,8 @@ from software_factory.github.client import TokenProvider
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
 from software_factory.orchestration.token_usage import stage_for_workflow
-from software_factory.providers.claude_stream import TokenMeter, UsageWatcher
+from software_factory.providers.base import AIProvider, Access, SessionMeter, Tool, read_only, write
+from software_factory.providers.claude_code import ClaudeCodeProvider
 from software_factory.orchestration.models import (
     AnalyzeRequest,
     CloneBranchRequest,
@@ -26,7 +25,6 @@ from software_factory.orchestration.models import (
     CommitImplementationRequest,
     CommitPlanRequest,
     ConflictResolution,
-    Denial,
     FixAnalysis,
     FixAttempt,
     FixRequest,
@@ -51,9 +49,6 @@ FIX_DIR = "/home/user/fix"
 ANALYSIS_PATH = f"{FIX_DIR}/analysis.md"
 FIX_PLAN_PATH = f"{FIX_DIR}/plan.md"
 QUESTION_PATH = f"{FIX_DIR}/question.md"
-# Skills do superpowers (writing-plans, systematic-debugging) vendorizadas, sem instalar plugin via rede.
-SKILLS_SOURCE_DIR = Path(__file__).parent / "skills"
-SKILLS_DEST_DIR = "/home/user/.claude/skills"
 PLANS_DIR = "docs/superpowers/plans"
 # O identifier vai para caminho e comando shell: só o formato do Linear (ENG-12).
 IDENTIFIER_RE = re.compile(r"[A-Za-z0-9]+-[0-9]+")
@@ -75,14 +70,6 @@ CLONE_BRANCH_DEPTH = 50
 GIT_NO_HOOKS = "git -c core.hooksPath=/dev/null"
 GIT_AUTHOR_NAME = "software-factory"
 GIT_AUTHOR_EMAIL = "software-factory@users.noreply.github.com"
-# Resumo da sessão que vai para o histórico do Temporal, os prompts seguintes e o Linear.
-SESSION_SUMMARY_CAP = 3000
-DENIAL_PATH_CAP = 300
-SECRET_RE = re.compile(
-    r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}"
-    r"|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|e2b_[A-Za-z0-9]{20,}"
-    r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@))"
-)
 
 
 def plan_path(identifier: str) -> str:
@@ -97,14 +84,16 @@ def plan_branch(identifier: str) -> str:
     return f"factory/{identifier}"
 
 
-def plan_command(identifier: str) -> str:
-    # A regra Edit(...) cobre também a ferramenta Write; o Claude só escreve o plano.
-    # Caminho absoluto (`//`): uma regra relativa segue o cwd do Bash e, depois de um `cd`
-    # do Claude (Bash só leitura é liberado), deixa de casar e nega o Write do plano.
-    return (
-        f"cat {PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        f' --allowedTools "Read,Grep,Glob,Skill,Edit(/{REPO_DIR}/{plan_path(identifier)})"'
-    )
+def plan_access(identifier: str) -> Access:
+    # O Claude só escreve o plano.
+    return read_only(editable_file=f"{REPO_DIR}/{plan_path(identifier)}")
+
+
+# Análise da falha: pode rodar testes e escrever em FIX_DIR; as mudanças no repo são descartadas.
+ANALYZE_ACCESS = read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)
+# Sessões que escrevem código (implement_plan, implement_fix, resolve_conflicts,
+# implement_review_fix): bypass no Claude (ver BYPASS_PERMISSIONS em providers/claude_code.py).
+WRITE_ACCESS = write()
 
 
 def build_plan_prompt(issue: PlanIssueInput) -> str:
@@ -123,20 +112,6 @@ URL: {issue.url or "-"}
 
 {issue.description or "(sem descrição)"}
 """
-
-
-# Sessões que escrevem código: bypass, porque `--allowedTools` não libera caminhos protegidos do
-# Claude Code (`.claude/`, ...) e em `-p` a escrita neles é negada. Elas já têm Bash irrestrito
-# num sandbox descartável; o controle fica nos testes, na review e no merge. Em bypass o
-# `--allowedTools` não restringe nada: para tirar uma ferramenta, use `--disallowedTools`.
-BYPASS_PERMISSIONS = "--permission-mode bypassPermissions"
-
-
-def implement_command() -> str:
-    return (
-        f"cat {IMPLEMENT_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        f" {BYPASS_PERMISSIONS}"
-    )
 
 
 def build_implement_prompt(
@@ -191,20 +166,6 @@ def _clarifications_section(clarifications: tuple[Clarification, ...]) -> str:
         return ""
     items = "\n\n".join(f"- Pergunta: {c.question}\n  Resposta: {c.answer}" for c in clarifications)
     return f"## Decisões da pessoa\n\n{items}\n\n"
-
-
-def analyze_command() -> str:
-    return (
-        f"cat {ANALYZE_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        ' --allowedTools "Read,Grep,Glob,Skill,Edit,Write,Bash"'
-    )
-
-
-def fix_command() -> str:
-    return (
-        f"cat {FIX_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        f" {BYPASS_PERMISSIONS}"
-    )
 
 
 def _attempt_section(attempt: FixAttempt) -> str:
@@ -268,13 +229,6 @@ def build_fix_prompt(request: FixRequest, test_command: str) -> str:
 {_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
 
 
-def resolve_conflicts_command() -> str:
-    return (
-        f"cat {CONFLICT_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        f" {BYPASS_PERMISSIONS}"
-    )
-
-
 def build_resolve_conflicts_prompt(
     request: ResolveConflictsRequest, conflicted: tuple[str, ...]
 ) -> str:
@@ -302,68 +256,6 @@ Arquivos em conflito:
 - Não faça perguntas; termine com um resumo de como resolveu cada conflito.
 
 {_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
-
-
-async def install_skills(sandbox: Any) -> None:
-    """Copia as skills vendorizadas para ~/.claude/skills/ do sandbox."""
-    for source in sorted(SKILLS_SOURCE_DIR.rglob("*")):
-        if source.is_dir() or "__pycache__" in source.parts:
-            continue
-        relative = source.relative_to(SKILLS_SOURCE_DIR).as_posix()
-        await sandbox.files.write(f"{SKILLS_DEST_DIR}/{relative}", source.read_text())
-
-
-def _final_result(stdout: str) -> dict[str, Any]:
-    """Último evento `result` do stream-json; levanta se a sessão não terminou com sucesso."""
-    result: dict[str, Any] | None = None
-    for line in stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict) and event.get("type") == "result":
-            result = event
-    if result is None:
-        raise ApplicationError("Claude Code terminou sem evento result")
-    if result.get("subtype") != "success" or result.get("is_error") or not result.get("result"):
-        raise ApplicationError(f"Claude Code falhou: {result.get('subtype')}")
-    return result
-
-
-def parse_result(stdout: str) -> str:
-    """Extrai o texto do evento `result` do stream-json do Claude Code."""
-    return _final_result(stdout)["result"]
-
-
-def redact(text: str) -> str:
-    """Troca por `[redigido]` o que parece token (GitHub, Anthropic, Linear, E2B, URL com
-    credencial): o resumo da sessão vai para o histórico do Temporal e para o Linear."""
-    return SECRET_RE.sub("[redigido]", text)
-
-
-def _denial(entry: Any) -> Denial:
-    tool = str(entry.get("tool_name") or "?") if isinstance(entry, dict) else "?"
-    tool_input = entry.get("tool_input") if isinstance(entry, dict) else None
-    path = None
-    if isinstance(tool_input, dict):
-        raw = next(
-            (tool_input[k] for k in ("file_path", "notebook_path", "path") if tool_input.get(k)),
-            None,
-        )
-        if isinstance(raw, str):
-            path = raw.removeprefix(f"{REPO_DIR}/")[:DENIAL_PATH_CAP]
-    return Denial(tool[:DENIAL_PATH_CAP], path)
-
-
-def parse_session_result(stdout: str) -> SessionResult:
-    """Resumo e negativas de permissão do evento `result`. A negativa vem em
-    `permission_denials` mesmo com o subtipo `success` (a sessão segue e termina normalmente)."""
-    result = _final_result(stdout)
-    denials = result.get("permission_denials")
-    denied = tuple(
-        dict.fromkeys(_denial(entry) for entry in denials if entry)
-    ) if isinstance(denials, list) else ()
-    return SessionResult(redact(result["result"])[:SESSION_SUMMARY_CAP], denied)
 
 
 async def _run_with_heartbeat(
@@ -404,19 +296,26 @@ class SandboxActivities:
         sandbox_cls: Any = AsyncSandbox,
         usage_notifier: UsageAlertNotifier | None = None,
         token_store: TokenStore | None = None,
+        provider: AIProvider | None = None,
     ) -> None:
         self.settings = settings
+        # Seleção fixa: Claude Code é o único provedor.
+        self.provider = provider or ClaudeCodeProvider.from_settings(settings, REPO_DIR)
         self.tokens = tokens
         self.sandbox_cls = sandbox_cls
         self.usage_notifier = usage_notifier
         self.token_store = token_store
 
-    async def _run_claude(self, sandbox: Any, cmd: str, timeout: int) -> Any:
-        """Roda uma sessão do Claude, avisa quando o uso da sessão passa do limiar e grava os tokens."""
+    async def _run_session(
+        self, sandbox: Any, prompt_path: str, access: Access, timeout: int
+    ) -> Any:
+        """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens."""
         notifier = self.usage_notifier
         info = activity.info()
-        watcher = UsageWatcher(f"{info.workflow_id}/{info.activity_type}") if notifier else None
-        meter = TokenMeter()
+        source = f"{info.workflow_id}/{info.activity_type}"
+        watcher = self.provider.usage_monitor(source) if notifier else None
+        meter = self.provider.token_meter()
+        cmd = self.provider.command(prompt_path, access)
         tasks: set[asyncio.Task[bool]] = set()
 
         def on_line(chunk: str) -> None:
@@ -448,7 +347,7 @@ class SandboxActivities:
                             "aviso de uso falhou: %r", task.exception()
                         )
 
-    async def _record_session(self, meter: TokenMeter, info: Any) -> None:
+    async def _record_session(self, meter: SessionMeter, info: Any) -> None:
         """Grava o uso da sessão; nunca levanta (timeout e erro da sessão também gravam)."""
         try:
             stage = stage_for_workflow(info.workflow_id)
@@ -483,7 +382,7 @@ class SandboxActivities:
         sandbox = await self.sandbox_cls.create(
             template=self.settings.e2b_template,
             timeout=SANDBOX_TIMEOUT_S,
-            envs=self.settings.claude_auth_env,
+            envs=self.provider.sandbox_env(),
             metadata={"issue_id": issue_id},
             idempotency_key=key,
             api_key=self.settings.e2b_api_key,
@@ -512,16 +411,16 @@ class SandboxActivities:
     async def generate_plan(self, request: PlanRequest) -> str:
         path = plan_path(request.issue.identifier)
         sandbox = await self._connect(request.sandbox_id)
-        await install_skills(sandbox)
+        await self.provider.install_skills(sandbox)
         # Plano de uma tentativa anterior: o Write do Claude exigiria Read antes; recomeça limpo.
         if await sandbox.files.exists(f"{REPO_DIR}/{path}"):
             await sandbox.files.remove(f"{REPO_DIR}/{path}")
         await sandbox.files.write(PROMPT_PATH, build_plan_prompt(request.issue))
-        result = await self._run_claude(
-            sandbox, plan_command(request.issue.identifier), PLAN_COMMAND_TIMEOUT_S
+        result = await self._run_session(
+            sandbox, PROMPT_PATH, plan_access(request.issue.identifier), PLAN_COMMAND_TIMEOUT_S
         )
         # O texto final do Claude é só um resumo; o plano é o arquivo salvo.
-        parse_result(result.stdout)
+        self.provider.parse_result(result.stdout)
         try:
             return await sandbox.files.read(f"{REPO_DIR}/{path}")
         except FileNotFoundException:
@@ -609,16 +508,16 @@ class SandboxActivities:
                 request.issue, request.target.test_command, request.clarifications
             ),
         )
-        result = await self._run_claude(
-            sandbox, implement_command(), IMPLEMENT_COMMAND_TIMEOUT_S
+        result = await self._run_session(
+            sandbox, IMPLEMENT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return parse_session_result(result.stdout)
+        return self.provider.parse_session_result(result.stdout)
 
     @activity.defn
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         """Acha a causa raiz da falha e escreve o plano de correção (ou uma pergunta)."""
         sandbox = await self._connect(request.sandbox_id)
-        await install_skills(sandbox)
+        await self.provider.install_skills(sandbox)
         # Retry e sessões novas não herdam arquivos velhos de análise.
         await sandbox.commands.run(
             f"rm -rf {FIX_DIR} && mkdir -p {FIX_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -626,8 +525,10 @@ class SandboxActivities:
         await sandbox.files.write(
             ANALYZE_PROMPT_PATH, build_analyze_prompt(request, request.target.test_command)
         )
-        result = await self._run_claude(sandbox, analyze_command(), ANALYZE_COMMAND_TIMEOUT_S)
-        parse_result(result.stdout)
+        result = await self._run_session(
+            sandbox, ANALYZE_PROMPT_PATH, ANALYZE_ACCESS, ANALYZE_COMMAND_TIMEOUT_S
+        )
+        self.provider.parse_result(result.stdout)
 
         async def read_optional(path: str) -> str:
             try:
@@ -649,14 +550,16 @@ class SandboxActivities:
     @activity.defn
     async def implement_fix(self, request: FixRequest) -> SessionResult:
         sandbox = await self._connect(request.sandbox_id)
-        await install_skills(sandbox)
+        await self.provider.install_skills(sandbox)
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
         await sandbox.files.write(FIX_PLAN_PATH, request.plan)
         await sandbox.files.write(
             FIX_PROMPT_PATH, build_fix_prompt(request, request.target.test_command)
         )
-        result = await self._run_claude(sandbox, fix_command(), IMPLEMENT_COMMAND_TIMEOUT_S)
-        return parse_session_result(result.stdout)
+        result = await self._run_session(
+            sandbox, FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+        )
+        return self.provider.parse_session_result(result.stdout)
 
     @activity.defn
     async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
@@ -691,10 +594,10 @@ class SandboxActivities:
         await sandbox.files.write(
             CONFLICT_PROMPT_PATH, build_resolve_conflicts_prompt(request, conflicted)
         )
-        result = await self._run_claude(
-            sandbox, resolve_conflicts_command(), IMPLEMENT_COMMAND_TIMEOUT_S
+        result = await self._run_session(
+            sandbox, CONFLICT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        session = parse_session_result(result.stdout)
+        session = self.provider.parse_session_result(result.stdout)
         quoted = " ".join(shlex.quote(path) for path in conflicted)
         unresolved = set(await lines(unmerged))
         unresolved.update(

@@ -17,31 +17,31 @@ from software_factory.orchestration.activities import (
     ANALYSIS_PATH,
     CONFLICT_PROMPT_PATH,
     build_resolve_conflicts_prompt,
-    resolve_conflicts_command,
     FIX_DIR,
     FIX_PLAN_PATH,
     FIX_PROMPT_PATH,
+    ANALYZE_PROMPT_PATH,
+    IMPLEMENT_PROMPT_PATH,
     QUESTION_PATH,
     REPO_DIR,
-    SKILLS_DEST_DIR,
     SandboxActivities,
+    ANALYZE_ACCESS,
+    WRITE_ACCESS,
     build_analyze_prompt,
     build_fix_prompt,
     build_implement_prompt,
-    analyze_command,
     build_plan_prompt,
-    fix_command,
-    implement_command,
-    parse_session_result,
-    plan_command,
+    plan_access,
     plan_path,
-    SESSION_SUMMARY_CAP,
 )
-from software_factory.orchestration.review_activities import (
-    review_fix_command,
-    review_lens_command,
-    review_triage_command,
+from software_factory.orchestration.review_activities import REVIEW_ACCESS
+from software_factory.providers.base import SESSION_SUMMARY_CAP
+from software_factory.providers.claude_code import (
+    SKILLS_DIR as SKILLS_DEST_DIR,
+    ClaudeCodeProvider,
+    parse_session_result,
 )
+
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.models import (
     AnalyzeRequest,
@@ -493,22 +493,24 @@ class TestPermissionModes(unittest.TestCase):
     a lista restrita de ferramentas."""
 
     def test_writing_sessions_use_bypass(self) -> None:
+        provider = ClaudeCodeProvider({}, REPO_DIR)
         for cmd in (
-            implement_command(),
-            fix_command(),
-            review_fix_command(),
-            resolve_conflicts_command(),
+            provider.command(IMPLEMENT_PROMPT_PATH, WRITE_ACCESS),
+            provider.command(FIX_PROMPT_PATH, WRITE_ACCESS),
+            provider.command("/home/user/review-fix-prompt.md", WRITE_ACCESS),
+            provider.command(CONFLICT_PROMPT_PATH, WRITE_ACCESS),
         ):
             with self.subTest(cmd=cmd):
                 self.assertIn("--permission-mode bypassPermissions", cmd)
                 self.assertNotIn("--allowedTools", cmd)
 
     def test_other_sessions_keep_allowed_tools(self) -> None:
+        provider = ClaudeCodeProvider({}, REPO_DIR)
         commands = (
-            plan_command("ENG-12"),
-            analyze_command(),
-            review_lens_command("/home/user/p.md"),
-            review_triage_command(),
+            provider.command("/home/user/prompt.md", plan_access("ENG-12")),
+            provider.command(ANALYZE_PROMPT_PATH, ANALYZE_ACCESS),
+            provider.command("/home/user/p.md", REVIEW_ACCESS),
+            provider.command("/home/user/review-triage-prompt.md", REVIEW_ACCESS),
         )
         for cmd in commands:
             with self.subTest(cmd=cmd):
@@ -532,13 +534,13 @@ class TestPermissionModes(unittest.TestCase):
 
 class TestParseSessionResult(unittest.TestCase):
     def test_denial_with_success_subtype(self) -> None:
-        result = parse_session_result(stream(INIT_EVENT, DENIED_RESULT_EVENT))
+        result = parse_session_result(stream(INIT_EVENT, DENIED_RESULT_EVENT), REPO_DIR)
         self.assertEqual(result.denied, (Denial("Edit", ".claude/commands/research-week.md"),))
         self.assertTrue(result.permission_denied)
         self.assertIn("notes.md", result.summary)
 
     def test_no_denial(self) -> None:
-        result = parse_session_result(stream(BYPASS_RESULT_EVENT))
+        result = parse_session_result(stream(BYPASS_RESULT_EVENT), REPO_DIR)
         self.assertEqual(result, SessionResult("Both files now have `OLD` replaced with `NEW`."))
         self.assertFalse(result.permission_denied)
 
@@ -550,7 +552,7 @@ class TestParseSessionResult(unittest.TestCase):
                 {"tool_name": "WebFetch", "tool_use_id": "t2"},
             ],
         }
-        result = parse_session_result(stream(event))
+        result = parse_session_result(stream(event), REPO_DIR)
         self.assertEqual(result.denied, (Denial("Bash", None), Denial("WebFetch", None)))
 
     def test_repeated_denials_are_deduplicated(self) -> None:
@@ -559,17 +561,17 @@ class TestParseSessionResult(unittest.TestCase):
             **DENIED_RESULT_EVENT,
             "permission_denials": [denial, {**denial, "tool_use_id": "outro"}],
         }
-        self.assertEqual(len(parse_session_result(stream(event)).denied), 1)
+        self.assertEqual(len(parse_session_result(stream(event), REPO_DIR).denied), 1)
 
     def test_path_outside_repo_is_kept_absolute(self) -> None:
         denial = {"tool_name": "Write", "tool_input": {"file_path": "/etc/passwd"}}
         event = {**BYPASS_RESULT_EVENT, "permission_denials": [denial]}
-        self.assertEqual(parse_session_result(stream(event)).denied, (Denial("Write", "/etc/passwd"),))
+        self.assertEqual(parse_session_result(stream(event), REPO_DIR).denied, (Denial("Write", "/etc/passwd"),))
 
     def test_summary_is_capped_and_redacted(self) -> None:
         secret = "ghs_" + "a" * 36
         text = f"token {secret} sk-ant-oat01-{'b' * 40} lin_api_{'c' * 40} " + "x" * 10000
-        result = parse_session_result(stream({**BYPASS_RESULT_EVENT, "result": text}))
+        result = parse_session_result(stream({**BYPASS_RESULT_EVENT, "result": text}), REPO_DIR)
         self.assertLessEqual(len(result.summary), SESSION_SUMMARY_CAP)
         self.assertNotIn(secret, result.summary)
         self.assertNotIn("sk-ant-oat01-b", result.summary)
@@ -578,11 +580,11 @@ class TestParseSessionResult(unittest.TestCase):
 
     def test_error_subtype_raises(self) -> None:
         with self.assertRaises(ApplicationError):
-            parse_session_result(stream({"type": "result", "subtype": "error_max_turns"}))
+            parse_session_result(stream({"type": "result", "subtype": "error_max_turns"}), REPO_DIR)
 
     def test_missing_result_raises(self) -> None:
         with self.assertRaises(ApplicationError):
-            parse_session_result(stream(INIT_EVENT))
+            parse_session_result(stream(INIT_EVENT), REPO_DIR)
 
 
 class TestPlanPath(unittest.TestCase):
