@@ -36,17 +36,25 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   skills, mede tokens/uso e faz o parse do resultado. Há duas implementações, escolhidas por worker
   em `FACTORY_PROVIDER` (`claude`, default, ou `codex`; valor inválido falha na inicialização;
   `providers/registry.py`, `build_provider`): `ClaudeCodeProvider` (`providers/claude_code.py`) e
-  `CodexProvider` (`providers/codex.py`). Ambas as auths do provedor escolhido são validadas na
-  inicialização (`FactorySettings`); as do outro são ignoradas.
+  `CodexProvider` (`providers/codex.py`). Na inicialização
+  (`FactorySettings`) vale exatamente uma das duas opções de auth do provedor escolhido; as do
+  outro são ignoradas.
 - **Codex CLI (PER-39, segundo provedor):** `codex exec --json --disable plugins -m <CODEX_MODEL>`
   (default `gpt-6.2-sol`), versão fixa `0.173.0` instalada no sandbox por `npm i -g` (no template
   `claude`), com `CODEX_HOME=/home/user/.codex-factory`. Permissão por perfil `Access`: escrita =
   `--dangerously-bypass-approvals-and-sandbox` (e `disallowed_tools` não existe: levanta
   `ValueError`); só leitura = `--sandbox read-only`; plano (`editable_file`/`output_dir`) =
   `--sandbox workspace-write` com `-C` num diretório fora do repo (o Codex escreve em
-  `/home/user/plan-out` e o orquestrador copia), com rede só se o perfil tem `Tool.SHELL`. Auth:
+  `/home/user/plan-out` e o orquestrador copia); o perfil `editable_file` (plano) não tem rede, só
+  `output_dir` com `Tool.SHELL` (`-c sandbox_workspace_write.network_access=true`). Com o repo
+  somente leitura (análise, lentes), os prompts dizem para rodar os testes com caches em `/tmp`
+  (`READ_ONLY_REPO_NOTE`) e não tratar "Read-only file system" como causa da falha. O
+  `prepare_sandbox` roda sob o heartbeat da activity (`prepare_with_heartbeat`) e a instalação do
+  npm tem 3 tentativas (espera de 5 s). Erro `error` do `codex exec` seguido de `turn.completed`
+  (retry interno, não fatal) não falha a sessão; só `turn.failed` ou `error` sem `turn.completed`. Auth:
   exatamente uma de `CODEX_API_KEY` (API) ou `CODEX_AUTH_FILE` (cópia do `~/.codex/auth.json` da
-  conta ChatGPT, fora do repo). Com `CODEX_AUTH_FILE`, `CodexAuthFile` (`providers/codex_auth.py`)
+  conta ChatGPT, fora do repo; o arquivo e o diretório dele precisam ser graváveis, checado na
+  inicialização: o refresh token é de uso único e perdê-lo na gravação desloga a conta). Com `CODEX_AUTH_FILE`, `CodexAuthFile` (`providers/codex_auth.py`)
   é único por worker e renova o token centralmente sob lock (antes de entrar no sandbox), e o
   `finish_session` grava de volta o `auth.json` que o Codex renovou dentro do sandbox (`os.replace`
   atômico). No compose o arquivo vem de um bind mount do **diretório** (ver README). Sessão que bate
@@ -87,7 +95,8 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   `TOKEN_USAGE_DB` (default `token_usage.db`, no `.gitignore`). Assume um único worker gravando.
   Schema v2 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
   `session_windows`, adicionada por `ALTER TABLE` em banco antigo. O comentário de tokens rotula o
-  provedor "(Codex)" e a parcela "% da sessão do Codex".
+  provedor "(Codex)" e a parcela "% da sessão do Codex". **Deploy:** não há downgrade para código
+  anterior ao schema v2 (o `INSERT` antigo em `session_windows` falha sem a coluna `provider`).
 
 Ainda **não definidos** (não assumir sem confirmar com o usuário): deploy. Ao introduzir qualquer tecnologia nova,
 pergunte antes e atualize esta seção.
