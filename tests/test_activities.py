@@ -925,7 +925,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             USAGE_EVENT, {"type": "result", "subtype": "success", "result": "Ok."}
         )
         with mock.patch(
-            "software_factory.orchestration.activities.UsageWatcher.feed",
+            "software_factory.providers.claude_stream.UsageWatcher.feed",
             side_effect=RecursionError("json aninhado"),
         ):
             result = await self.env.run(

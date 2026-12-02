@@ -10,13 +10,13 @@ from software_factory.orchestration.token_usage import (
     SessionUsage,
     StageUsage,
     TokenCounts,
-    TokenMeter,
     WindowSample,
     render_usage_comment,
     session_share,
     stage_for_workflow,
     token_usage_comment_id,
 )
+from software_factory.providers.claude_stream import TokenMeter
 from tests.stream_samples import ASSISTANT_EVENT, INIT_EVENT, RATE_LIMIT_EVENT, RESULT_EVENT
 
 

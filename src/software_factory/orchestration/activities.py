@@ -16,8 +16,8 @@ from software_factory.config import FactorySettings
 from software_factory.github.client import TokenProvider
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
-from software_factory.orchestration.token_usage import TokenMeter, stage_for_workflow
-from software_factory.orchestration.usage import UsageWatcher
+from software_factory.orchestration.token_usage import stage_for_workflow
+from software_factory.providers.claude_stream import TokenMeter, UsageWatcher
 from software_factory.orchestration.models import (
     AnalyzeRequest,
     CloneBranchRequest,
