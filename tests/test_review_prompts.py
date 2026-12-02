@@ -258,6 +258,8 @@ class TestSensitiveFiles(unittest.TestCase):
         paths = [
             "CLAUDE.md",
             "docs/CLAUDE.md",
+            "AGENTS.md",
+            "pkg/AGENTS.md",
             ".claude/settings.json",
             "pkg/.claude/agents/x.md",
             ".github/workflows/ci.yml",
@@ -274,7 +276,7 @@ class TestSensitiveFiles(unittest.TestCase):
             ".github/CODEOWNERS",
             "src/makefile_utils.py",
         ]
-        self.assertEqual(sensitive_files(paths), tuple(paths[:13]))
+        self.assertEqual(sensitive_files(paths), tuple(paths[:15]))
 
     def test_no_sensitive_files(self) -> None:
         self.assertEqual(sensitive_files(["src/app.py", "tests/test_app.py"]), ())
@@ -284,7 +286,7 @@ class TestSensitiveFiles(unittest.TestCase):
         self.assertEqual(sensitive_files([".factory.toml", "src/a.py"]), (".factory.toml",))
 
     def test_patterns_cover_the_listed_files(self) -> None:
-        for pattern in ("CLAUDE.md", ".claude/", ".github/workflows/", "conftest.py", "Makefile"):
+        for pattern in ("CLAUDE.md", "AGENTS.md", ".claude/", ".github/workflows/", "conftest.py", "Makefile"):
             self.assertIn(pattern, SENSITIVE_PATTERNS)
 
 

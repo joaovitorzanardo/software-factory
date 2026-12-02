@@ -37,6 +37,7 @@ FINDING_DETAIL_CAP = 1000
 # Terminado em "/" = diretório (em qualquer nível); senão, nome de arquivo em qualquer diretório.
 SENSITIVE_PATTERNS = (
     "CLAUDE.md",
+    "AGENTS.md",
     ".claude/",
     ".github/workflows/",
     "pytest.ini",

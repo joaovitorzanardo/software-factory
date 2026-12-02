@@ -490,7 +490,7 @@ Quando a issue entra em `In Review` (movida pelo `ImplementIssueWorkflow` ou por
    para `Done` (se o head mudou desde a review, revisa de novo, e isso conta rodada). A branch
    `factory/<IDENTIFIER>` não é apagada.
 
-**Arquivos sensíveis:** se o diff da PR muda `CLAUDE.md` (em qualquer diretório), qualquer coisa sob `.claude/`, `.github/workflows/`, `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `conftest.py`, `.pre-commit-config.yaml`, `Makefile` e `.factory.toml`, o merge só acontece depois de uma pessoa
+**Arquivos sensíveis:** se o diff da PR muda `CLAUDE.md` ou `AGENTS.md` (em qualquer diretório), qualquer coisa sob `.claude/`, `.github/workflows/`, `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `conftest.py`, `.pre-commit-config.yaml`, `Makefile` e `.factory.toml`, o merge só acontece depois de uma pessoa
 confirmar com um reply na pergunta que o workflow posta (uma vez por sha revisado). A lista é
 calculada pelo orquestrador com `git diff --name-only --no-renames` (mover um arquivo sensível
 também conta), antes de qualquer Claude, porque esses arquivos podem mudar o comportamento do próprio
