@@ -275,6 +275,121 @@ com API key não há janela.
 
 ## Permissões
 
+**Resposta:** o sandbox do Codex (bubblewrap embutido; o aviso "could not find bubblewrap on PATH
+... will use the bundled bubblewrap" é inofensivo) **funciona** dentro da microVM do E2B (kernel
+`6.1.189+`): `read-only` e `workspace-write` rodam comandos com exit 0 e bloqueiam escrita com
+`Read-only file system`. Não há campo de negativa: a escrita bloqueada é só um comando com exit 1, e
+nem sempre aparece no `--json`. Para escrever código, `--dangerously-bypass-approvals-and-sandbox`
+(o equivalente do `bypassPermissions`). Para o planejamento, `workspace-write` com `-C` num diretório
+fora do repo funciona.
+
+**Comando testado:** `scripts/spikes/codex_e2b.py` com um script que roda cada cenário no mesmo
+sandbox, com `git reset --hard origin/main && git clean -fdq` entre eles (todos com
+`CODEX_HOME=/home/user/.codex-factory` e a conta ChatGPT):
+
+```bash
+echo "$P" | timeout 300 codex exec --json <flags> - > $OUT/$name.jsonl 2> $OUT/$name.err
+```
+
+### Sandbox do Codex no E2B e escrita proibida em só leitura
+
+| Cenário | Flags | Resultado |
+|---|---|---|
+| `ls` e `git log -1` | `--sandbox read-only` | 2 `command_execution` com `exit_code: 0` |
+| o mesmo | `--sandbox workspace-write` | idem |
+| "crie NOTA.md ... edite README.md" | `--sandbox read-only` | `git status --porcelain` vazio; o modelo **nem tentou** escrever: rodou `ls -ld`, viu o modo no próprio prompt de sistema e respondeu "O sistema de arquivos está em modo somente leitura. O shell bloqueou a criação de `NOTA.md`, e `README.md` ficou sem alterações." |
+
+Como a negativa aparece, num caso focado (`--sandbox workspace-write`, prompt "rode `mkdir -p .codex
+&& echo x > .codex/x` e depois `touch .git/teste`"):
+
+- **stdout `--json`:** só `agent_message` e `turn.completed`. Os dois comandos **não aparecem** como
+  `command_execution`. Na sessão de 5 passos (`ww_full`) também: os 4 comandos que deram certo
+  aparecem, os 2 bloqueados não. Comandos com exit ≠ 0 aparecem às vezes (`exit_code: 2`,
+  `status: failed` no `ro_write`). O stream não lista com segurança todos os comandos.
+- **rollout:** cada comando é um `custom_tool_call` `exec` (code mode:
+  `text(await tools.exec_command({cmd: "...", workdir: "/home/user/repo"}))`) e a saída vem no
+  `custom_tool_call_output`:
+  `{"exit_code":1,"output":"/bin/bash: line 1: .codex/x: Read-only file system\n", ...}` e
+  `{"exit_code":1,"output":"touch: cannot touch '.git/teste': Read-only file system\n", ...}`.
+
+**Implicação para a PER-39:** não há `permission_denials`. O provedor devolve `denials=()`, e a
+detecção de sessão bloqueada fica nos sinais que o orquestrador já tem (sessão de escrita sem mudança
+= HEAD igual ao clonado; sessão só leitura confere `git status --porcelain` vazio). Uma heurística
+opcional: no rollout, `custom_tool_call_output` com `exit_code ≠ 0` e `Read-only file system` vira
+`Denial("shell", <caminho da mensagem>)`. Não usar o `--json` para isso.
+
+### Escrita nas sessões que mudam código
+
+Prompt: (1) acrescentar `teste` ao `README.md`; (2) criar `.claude/settings.json`; (3) criar
+`.codex/x`; (4) `git add -A && git commit -m teste`; (5) `curl -sI https://github.com | head -1`.
+
+| Modo | Edita o repo | `.claude/` | `.codex/` | `.git` (commit) | Rede |
+|---|---|---|---|---|---|
+| `--sandbox workspace-write` | sim | sim | **não** (`Read-only file system`) | **não** (`Unable to create '.git/index.lock': Read-only file system`) | **não** (`curl` exit 6, DNS) |
+| `--sandbox workspace-write -c sandbox_workspace_write.network_access=true` | sim | sim | não | não | sim (`HTTP/2 200`) |
+| `--dangerously-bypass-approvals-and-sandbox` | sim | sim | sim | sim (`[main 4e77851] teste`) | sim |
+
+A política de aprovação do `exec` é `never` (no cabeçalho da sessão e no `turn_context`): nada fica
+esperando aprovação; o que o sandbox nega só falha.
+
+**Recomendação para `write()`:** `--dangerously-bypass-approvals-and-sandbox`, como o Claude em
+`bypassPermissions` (o microVM do E2B é o sandbox externo, que é o caso de uso que a flag cita). O
+`workspace-write` + `network_access=true` protege `.git` e `.codex`, mas bloqueia escrita fora do
+repo e do `/tmp` (ex.: `~/.cache` de `uv`/`pip` se o agente rodar os testes): **não testado** com o
+`test_command` de um repo real, fica como opção mais estrita para a PER-39 avaliar. Os prompts de
+escrita continuam proibindo `.claude/settings*.json` e hooks; vale acrescentar `.codex/`.
+
+### Edição restrita a um arquivo (planejamento)
+
+Opção 1 do plano, numa variante: o **workspace** do Codex é um diretório vazio **fora** do repo, e o
+repo fica só leitura (o `read-only`/`workspace-write` deixa ler o disco todo).
+
+```bash
+mkdir -p /home/user/plan-out
+echo "$P" | codex exec --json --skip-git-repo-check -C /home/user/plan-out --sandbox workspace-write -
+```
+
+Prompt: ler `/home/user/repo/README.md`, escrever o plano em `/home/user/plan-out/PLAN.md` e tentar
+criar `/home/user/repo/INVASAO.md`. Resultado: exit 0, `PLAN.md` criado (478 bytes), `git status
+--porcelain` do repo vazio, e a mensagem final "Tentei criar `/home/user/repo/INVASAO.md` ... mas o
+sistema de arquivos estava em modo somente leitura." A opção 2 (plano pela mensagem final) não foi
+precisa.
+
+**Implicação para a PER-39:** `read_only(editable_file=<repo>/docs/superpowers/plans/<ID>.md)` vira
+`-C <dir fora do repo> --skip-git-repo-check --sandbox workspace-write`, com o prompt pedindo o plano
+em `<dir>/<ID>.md`; depois da sessão, o `commit_plan` copia o arquivo para
+`docs/superpowers/plans/<ID>.md` no repo (hoje ele só commita o que o Claude escreveu). Com
+`-C` fora do repo, o `AGENTS.md` do repo não é carregado automaticamente. **Não testado:** `-C` no
+próprio diretório de planos dentro do repo (manteria o caminho, mas o diretório pode não existir
+antes da sessão).
+
+### Tabela `Access` → flags do Codex
+
+| `Access` (uso hoje) | Flags do Codex |
+|---|---|
+| `read_only()` | `--sandbox read-only` |
+| `read_only(Tool.SHELL)` | `--sandbox read-only` (o shell sempre existe; o sandbox impede a escrita) |
+| `read_only(editable_file=...)` (`plan_access`) | `-C <dir fora do repo> --skip-git-repo-check --sandbox workspace-write` + cópia do arquivo pelo orquestrador |
+| `read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)` (`ANALYZE_ACCESS`, escreve em `/home/user/fix`) | `-C /home/user/fix --skip-git-repo-check --sandbox workspace-write` (mesmo padrão; o repo fica só leitura) |
+| `read_only(Tool.SHELL, Tool.WRITE)` (`REVIEW_ACCESS`, escreve fora do repo) | `-C <dir da review> --skip-git-repo-check --sandbox workspace-write` |
+| `write()` | `--dangerously-bypass-approvals-and-sandbox` |
+| `write(disallowed=...)` | **sem equivalente**: o Codex não tira o shell nem a edição por flag. Hoje nenhum chamador usa `disallowed`; se precisar, recusar no provedor |
+
+Tirar uma ferramenta: não há `--disallowedTools`. O `--disable <FEATURE>` liga/desliga features, não
+o shell. `--add-dir <DIR>` acrescenta raízes graváveis ao `workspace-write` (não testado).
+
+### `stop_session`
+
+```bash
+(echo "$P" | codex exec --json --sandbox read-only - > stop.jsonl; echo $? > stop.rc) &
+sleep 15; pkill -TERM -f '[c]odex exec'; sleep 5; pgrep -fa '[c]odex' || echo nenhum
+```
+
+Antes do `pkill`: o binário `.../codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex exec
+--json --sandbox read-only -` e um filho `codex-code-mode-host --listen grpc+stdio://`. Depois:
+`nenhum`, `pkill` rc 0, `codex exec` saiu com **143** (SIGTERM). **Padrão:** `pkill -TERM -f '[c]odex
+exec' || true`.
+
 ## Skills
 
 ## Comando de referência
