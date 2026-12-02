@@ -83,6 +83,12 @@ class ProviderStoreTest(unittest.TestCase):
         with self.assertRaises(MasterKeyMissing):
             reader.get_credential("claude")
 
+    def test_credential_kind_without_key(self):
+        self.store.set_credential("claude", CredentialKind.ACCOUNT, "k")
+        reader = ProviderStore(self.path, None)
+        self.assertEqual(reader.credential_kind("claude"), CredentialKind.ACCOUNT)
+        self.assertIsNone(reader.credential_kind("codex"))
+
     def test_missing_key_on_write(self):
         with self.assertRaises(MasterKeyMissing):
             ProviderStore(self.path, None).set_credential("claude", CredentialKind.API_KEY, "k")

@@ -103,6 +103,14 @@ class ProviderStore:
             ).fetchone()
         return row is not None
 
+    def credential_kind(self, provider: str) -> CredentialKind | None:
+        """Tipo da credencial gravada, sem decifrar (não exige a chave mestra)."""
+        with closing(connect(self._path)) as conn:
+            row = conn.execute(
+                "SELECT kind FROM provider_credentials WHERE provider = ?", (provider,)
+            ).fetchone()
+        return CredentialKind(row[0]) if row else None
+
     def set_credential(self, provider: str, kind: CredentialKind, value: str) -> None:
         if provider not in PROVIDERS:
             raise ValueError(f"provedor inválido: {provider!r}")

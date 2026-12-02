@@ -25,6 +25,7 @@ dev = []
 [project.scripts]
 software-factory = "software_factory.__main__:main"
 software-factory-worker = "software_factory.orchestration.worker:main"
+software-factory-providers = "software_factory.providers.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
