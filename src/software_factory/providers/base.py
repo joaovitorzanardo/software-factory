@@ -16,7 +16,7 @@ from software_factory.orchestration.token_usage import SessionUsage
 SESSION_SUMMARY_CAP = 3000
 DENIAL_PATH_CAP = 300
 SECRET_RE = re.compile(
-    r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}"
+    r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}"
     r"|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|e2b_[A-Za-z0-9]{20,}"
     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@))"
 )
