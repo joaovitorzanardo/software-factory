@@ -1,5 +1,7 @@
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -13,6 +15,7 @@ from software_factory.providers.config_store import (
 )
 from software_factory.providers.credentials import CredentialKind
 from software_factory.providers.secrets import SecretBox, SecretDecryptError
+from software_factory.storage import connect
 
 KEY = Fernet.generate_key().decode()
 
@@ -35,8 +38,6 @@ class ProviderStoreTest(unittest.TestCase):
         self.store.save_config(ProviderConfig("codex", "claude", True))
         self.store.save_config(ProviderConfig("claude"))
         self.assertEqual(self.store.get_config(), ProviderConfig("claude"))
-        import sqlite3
-
         conn = sqlite3.connect(self.path)
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM provider_config").fetchone()[0], 1)
@@ -56,18 +57,20 @@ class ProviderStoreTest(unittest.TestCase):
         self.store.set_credential("claude", CredentialKind.API_KEY, "b")
         cred = self.store.get_credential("claude")
         self.assertEqual((cred.kind, cred.value), (CredentialKind.API_KEY, "b"))
-        import sqlite3
-
         conn = sqlite3.connect(self.path)
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM provider_credentials").fetchone()[0], 1)
 
     def test_value_never_plaintext_on_disk(self):
-        self.store.set_credential("codex", CredentialKind.API_KEY, "sk-proj-segredo-123")
-        files = list(Path(self.path).parent.glob(Path(self.path).name + "*"))
-        self.assertTrue(files)
-        for file in files:
-            self.assertNotIn(b"sk-proj-segredo-123", file.read_bytes())
+        # uma conexão aberta impede o checkpoint: a linha fica no -wal
+        with closing(connect(self.path)) as keep:
+            keep.execute("SELECT 1").fetchone()
+            self.store.set_credential("codex", CredentialKind.API_KEY, "sk-proj-segredo-123")
+            files = list(Path(self.path).parent.glob(Path(self.path).name + "*"))
+            wal = Path(self.path + "-wal")
+            self.assertTrue(wal.exists() and wal.stat().st_size > 0)
+            for file in files:
+                self.assertNotIn(b"sk-proj-segredo-123", file.read_bytes())
 
     def test_repr_hides_value(self):
         self.store.set_credential("claude", CredentialKind.API_KEY, "sk-ant-x")
@@ -102,8 +105,6 @@ class ProviderStoreTest(unittest.TestCase):
         self.assertIsNone(self.store.get_credential("claude"))
 
     def test_store_shares_file_with_token_store(self):
-        import sqlite3
-
         TokenStore(self.path)
         ProviderStore(self.path, SecretBox(KEY))
         TokenStore(self.path)
