@@ -28,17 +28,32 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   2.1.332, em 2026-12-01; o Claude roda como `user`, não root). Em bypass o `--allowedTools` não
   restringe nada: para tirar uma ferramenta, use `--disallowedTools`. Planejamento, análise de falha
   e lentes/triagem da review mantêm `--allowedTools` restrito. Os prompts das sessões em bypass
-  proíbem editar `.claude/settings*.json` e hooks, salvo se a issue pedir. Auth: exatamente uma de
+  proíbem editar `.claude/settings*.json` e hooks, salvo se a issue pedir. Auth: no máximo uma de
   `ANTHROPIC_API_KEY` (API) ou `CLAUDE_CODE_OAUTH_TOKEN` (assinatura, `claude setup-token`;
   zona cinzenta nos termos para automação em sandbox de terceiro).
   Toda sessão passa pela interface `AIProvider` (`providers/base.py`): a activity escolhe o perfil
   `Access` (só leitura + ferramentas extras, ou escrita) e o provedor monta o comando, instala as
-  skills, mede tokens/uso e faz o parse do resultado. Há duas implementações, escolhidas por worker
-  em `FACTORY_PROVIDER` (`claude`, default, ou `codex`; valor inválido falha na inicialização;
-  `providers/registry.py`, `build_provider`): `ClaudeCodeProvider` (`providers/claude_code.py`) e
-  `CodexProvider` (`providers/codex.py`). Na inicialização
-  (`FactorySettings`) vale exatamente uma das duas opções de auth do provedor escolhido; as do
-  outro são ignoradas.
+  skills, mede tokens/uso e faz o parse do resultado. Há duas implementações, `ClaudeCodeProvider`
+  (`providers/claude_code.py`) e `CodexProvider` (`providers/codex.py`).
+- **Config de provedores e credenciais (PER-40):** o provedor primário (`claude`, default, ou `codex`;
+  mais `fallback`/`failover`, ainda sem efeito: failover é a PER-41) fica na tabela `provider_config`
+  do SQLite e as credenciais, cifradas com Fernet (`cryptography`, chave mestra
+  `FACTORY_CREDENTIALS_KEY`, opcional; chave inválida falha na inicialização), em
+  `provider_credentials`, tipos `api_key` ou `account`. `ProviderRegistry.resolve()`
+  (`providers/registry.py`) roda **no início de cada activity de sessão** (config nova vale na sessão
+  seguinte, sem reiniciar). Por provedor, se **qualquer** variável de env dele está definida
+  (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `CODEX_AUTH_FILE`; duas do mesmo
+  provedor falham na inicialização), o banco é ignorado e a credencial é somente leitura
+  (`EnvManagedCredential` no set/delete); nenhuma no env **não** falha mais. A credencial e o env
+  não secreto do provedor (ex.: `CODEX_HOME`) vão no `envs=` do **comando da sessão**, não no do
+  sandbox: `run_tests` e `create_sandbox` não a recebem (`create_sandbox` só valida o provedor).
+  Sem credencial utilizável (ausente, `MasterKeyMissing` ou `SecretDecryptError`) a sessão falha com
+  `ProviderNotConfigured`, `ApplicationError` não retentável, sem o valor. O worker só loga warning
+  (sem valor) se o primário salvo não tem credencial, sem travar a subida. `FACTORY_PROVIDER` foi
+  removida: se ainda estiver definida o worker não sobe (`config.py`). Gestão pela CLI
+  `software-factory-providers` (`providers/cli.py`; ver "Comandos"); `show` usa o
+  `ProviderStore.credential_kind` sem chave e nunca imprime valores. Na inicialização
+  (`FactorySettings`) vale no máximo uma das duas opções de auth de cada provedor.
 - **Codex CLI (PER-39, segundo provedor):** `codex exec --json --disable plugins -m <CODEX_MODEL>`
   (default `gpt-6.2-sol`), versão fixa `0.173.0` instalada no sandbox por `npm i -g` (no template
   `claude`), com `CODEX_HOME=/home/user/.codex-factory`. Permissão por perfil `Access`: escrita =
@@ -52,12 +67,15 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   `prepare_sandbox` roda sob o heartbeat da activity (`prepare_with_heartbeat`) e a instalação do
   npm tem 3 tentativas (espera de 5 s). Erro `error` do `codex exec` seguido de `turn.completed`
   (retry interno, não fatal) não falha a sessão; só `turn.failed` ou `error` sem `turn.completed`. Auth:
-  exatamente uma de `CODEX_API_KEY` (API) ou `CODEX_AUTH_FILE` (cópia do `~/.codex/auth.json` da
+  `CODEX_API_KEY` (API) ou `CODEX_AUTH_FILE` ou o banco (ver acima); `CODEX_AUTH_FILE` é a cópia do `~/.codex/auth.json` da
   conta ChatGPT, fora do repo; o arquivo e o diretório dele precisam ser graváveis, checado na
   inicialização: o refresh token é de uso único e perdê-lo na gravação desloga a conta). Com `CODEX_AUTH_FILE`, `CodexAuthFile` (`providers/codex_auth.py`)
   é único por worker e renova o token centralmente sob lock (antes de entrar no sandbox), e o
   `finish_session` grava de volta o `auth.json` que o Codex renovou dentro do sandbox (`os.replace`
-  atômico). No compose o arquivo vem de um bind mount do **diretório** (ver README). Sessão que bate
+  atômico). A conta ChatGPT também pode vir do `auth.json` cifrado no banco (`StoredCodexAuth`, tipo
+  `account`): o write-back só grava se a credencial ainda for `account` (removida ou trocada por
+  `api_key` no meio da sessão, não recria). `CODEX_AUTH_FILE` que sumiu em runtime vira
+  `ApplicationError` não retentável. No compose o arquivo vem de um bind mount do **diretório** (ver README). Sessão que bate
   o limite da conta falha com `ApplicationError` não retentável de tipo `ProviderUsageLimit`
   (`usage_limit_error`, `PROVIDER_USAGE_LIMIT` em `base.py`; `check_usage_limit` do provedor); a
   espera/failover é da PER-20/PER-41, ainda não existe. Spike: `docs/codex-cli-spike.md`.
@@ -91,12 +109,18 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   (`$CODEX_HOME/sessions/.../rollout-*<thread_id>.jsonl`, eventos `token_count`/`turn_context`)
   **no fim da sessão** (`finish_session`), então o aviso do Codex sai depois dela. Erro no aviso
   nunca derruba a sessão.
-- **Persistência:** SQLite (`sqlite3`, stdlib), só para o uso de tokens das sessões de IA (Claude ou Codex); arquivo em
-  `TOKEN_USAGE_DB` (default `token_usage.db`, no `.gitignore`). Assume um único worker gravando.
+- **Persistência:** SQLite (`sqlite3`, stdlib) para o uso de tokens das sessões de IA (Claude ou Codex) **e** a
+  config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
+  `.gitignore`, o nome não mudou). Worker e API gravam (`storage.connect`: WAL, `timeout=30`), no mesmo host e
+  volume local (no compose, volume `token-data` nos dois serviços).
   Schema v2 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
   `session_windows`, adicionada por `ALTER TABLE` em banco antigo. O comentário de tokens rotula o
   provedor "(Codex)" e a parcela "% da sessão do Codex". **Deploy:** não há downgrade para código
   anterior ao schema v2 (o `INSERT` antigo em `session_windows` falha sem a coluna `provider`).
+  **Deploy PER-40:** muda a assinatura interna das activities de sessão (sem mudar entradas/saídas) e onde
+  a credencial entra no sandbox: só com nenhum `plan-`, `implement-` ou `review-issue-*` rodando. Quem usava
+  `FACTORY_PROVIDER=codex`: remover a variável e rodar `software-factory-providers set-config --primary
+  codex` antes de subir.
 
 Ainda **não definidos** (não assumir sem confirmar com o usuário): deploy. Ao introduzir qualquer tecnologia nova,
 pergunte antes e atualize esta seção.
@@ -109,6 +133,7 @@ src/software_factory/
   __main__.py         # entrypoint (script `software-factory`): carrega .env e sobe o uvicorn
   api.py              # create_app(): FastAPI com /health e routers
   config.py           # Settings (webhook) e FactorySettings (worker) lidas de env
+  storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
@@ -130,7 +155,11 @@ src/software_factory/
     codex.py          # CodexProvider: comando `codex exec --json` por perfil Access, instalação, finish_session (rollout + write-back do auth.json), check_usage_limit
     codex_stream.py   # JSONL do Codex: TokenMeter, UsageWatcher (token_count do rollout → UsageAlert), parse_result/parse_session_result, usage_limit
     codex_auth.py     # CodexAuthFile: cópia do auth.json da conta ChatGPT, renovação central sob lock e write-back
-    registry.py       # build_provider(settings, repo_dir): escolhe Claude ou Codex por FACTORY_PROVIDER
+    credentials.py    # CredentialKind (api_key/account), Credential, EnvCredentials (credenciais do env, no máximo uma por provedor)
+    secrets.py        # SecretBox (Fernet), SecretDecryptError
+    config_store.py   # ProviderStore (SQLite: provider_config e provider_credentials cifradas), ProviderConfig, MasterKeyMissing
+    registry.py       # ProviderRegistry: config, credential (env vence o banco), build, resolve() por sessão; EnvManagedCredential
+    cli.py            # software-factory-providers: show, set-config, set-credential, delete-credential
   orchestration/
     models.py         # dataclasses de entrada/saída (PlanIssueInput, Blocker, UnblockInput, UnblockResult, PlanRequest, CommitPlanRequest,
                       # MoveIssueRequest, PlanResult, CloneBranchRequest, ImplementRequest, TestRunResult,
@@ -445,11 +474,17 @@ uv venv .venv && source .venv/bin/activate && uv pip install -e ".[dev]"
 # servidor Temporal local (terminal separado) — gRPC localhost:7233, UI http://localhost:8233
 temporal server start-dev --db-filename temporal.db
 
-# worker do Temporal (lê .env; precisa de E2B_API_KEY, ANTHROPIC_API_KEY ou CLAUDE_CODE_OAUTH_TOKEN, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_PATH, LINEAR_API_KEY;
+# worker do Temporal (lê .env; precisa de E2B_API_KEY, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_PATH, LINEAR_API_KEY, e de uma credencial do provedor no env ou no banco (ver CLI abaixo);
 # opcional: SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, ALERT_EMAIL_TO para o aviso de uso; FACTORY_CONFIRM_SENSITIVE_FILES=false para o merge sem confirmação de arquivo sensível).
 # Deploy de mudança de assinatura de activity ou da sequência dos workflows (ex.: o repo por issue):
 # sem nenhum plan-issue-*, implement-issue-* ou review-issue-* rodando (espere ou termine-os).
 software-factory-worker
+
+# provedor de IA e credenciais (PER-40; lê .env, só precisa de TOKEN_USAGE_DB e, para gravar, FACTORY_CREDENTIALS_KEY; o valor vem por stdin/prompt)
+software-factory-providers show
+software-factory-providers set-config --primary codex [--fallback claude] [--failover]
+echo "$VALOR" | software-factory-providers set-credential claude --kind api_key   # ou account
+software-factory-providers delete-credential claude
 
 # servidor de webhooks (lê .env)
 software-factory
