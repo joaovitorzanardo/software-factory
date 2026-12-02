@@ -1,6 +1,5 @@
 """Persistência em SQLite do uso de tokens por sessão do Claude, agregado por issue e etapa."""
 
-import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 
@@ -14,6 +13,7 @@ from software_factory.orchestration.token_usage import (
     order_providers,
     session_share,
 )
+from software_factory.storage import connect
 
 SCHEMA_VERSION = 2
 
@@ -81,7 +81,7 @@ class TokenStore:
 
     def __init__(self, path: str) -> None:
         self._path = path
-        with closing(sqlite3.connect(path)) as conn, conn:
+        with closing(connect(path)) as conn, conn:
             conn.executescript(_SCHEMA)
             for table in ("sessions", "session_windows"):
                 columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
@@ -95,7 +95,7 @@ class TokenStore:
     def record(self, record: SessionRecord) -> None:
         """Grava a sessão; a mesma chave de novo é ignorada (retry da activity)."""
         usage = record.usage
-        with closing(sqlite3.connect(self._path)) as conn, conn:
+        with closing(connect(self._path)) as conn, conn:
             inserted = conn.execute(
                 "INSERT OR IGNORE INTO sessions(key, issue_id, stage, workflow_id, run_id, activity,"
                 " attempt, recorded_at, model, complete, input_tokens, output_tokens,"
@@ -120,7 +120,7 @@ class TokenStore:
                 )
 
     def issue_usage(self, issue_id: str) -> IssueUsage:
-        with closing(sqlite3.connect(self._path)) as conn:
+        with closing(connect(self._path)) as conn:
             sessions = conn.execute(
                 "SELECT key, stage, complete, input_tokens, output_tokens,"
                 " cache_creation_tokens, cache_read_tokens, cost_usd, provider"

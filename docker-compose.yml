@@ -61,6 +61,10 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       HOST: 0.0.0.0
       PORT: "8000"
+      TOKEN_USAGE_DB: /data/token_usage.db
+    # Os dois processos gravam no mesmo SQLite (WAL exige o mesmo host e volume local).
+    volumes:
+      - token-data:/data
     ports:
       - "${PORT:-8000}:8000"
     healthcheck:
