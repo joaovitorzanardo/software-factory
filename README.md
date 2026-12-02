@@ -214,7 +214,8 @@ docker compose up --build
 
 Sobe o Temporal (dev server com SQLite em volume; Web UI em http://localhost:8233), ajusta a
 retenção do namespace `default` para 30 dias, o worker e o servidor de webhooks (porta `8000`).
-O compose sobrescreve `TEMPORAL_ADDRESS`, `GITHUB_APP_PRIVATE_KEY_PATH` e `TOKEN_USAGE_DB` (o worker e a `api` compartilham o volume `token-data` e o mesmo SQLite); o resto
+O compose sobrescreve `TEMPORAL_ADDRESS`, `GITHUB_APP_PRIVATE_KEY_PATH` e `TOKEN_USAGE_DB` (o worker e a `api` compartilham o volume `token-data` e o mesmo SQLite; a CLI de provedores roda no
+container do worker, ver "Provedores de IA"); o resto
 vem do `.env`. Para expor o webhook ao Linear, `docker compose --profile tunnel up` sobe também um
 túnel ngrok com domínio fixo: defina `NGROK_AUTHTOKEN` e `NGROK_DOMAIN` (o domínio estático do painel
 do ngrok) no `.env` e cadastre `https://<NGROK_DOMAIN>/webhooks/linear` no Linear uma vez só; a URL
@@ -273,7 +274,7 @@ temporal operator namespace update --namespace default --retention 30d
 | `ALERT_EMAIL_TO` | worker | destinatário do aviso; obrigatória com `SMTP_HOST` |
 | `ALERT_TIMEZONE` | worker | fuso do horário do reset no email (default `America/Sao_Paulo`) |
 | `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
-| `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens e da config/credenciais de provedores (WAL; worker e `api` precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
+| `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens e da config/credenciais de provedores (WAL; o worker e a CLI gravam, a `api` passará a gravar na PER-42; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
 ### GitHub App
 
@@ -351,6 +352,17 @@ Credencial definida no ambiente (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
 falha sem retry com `ProviderNotConfigured`, dizendo o que fazer. O worker só avisa no log, sem o
 valor, se o primário salvo não tem credencial, e sobe mesmo assim. `FACTORY_PROVIDER` não existe mais:
 quem a usava deve removê-la do `.env` e rodar `set-config --primary codex` antes de subir o worker.
+
+**Com Docker**, rode a CLI no container do worker, que usa o banco do compose (`/data/token_usage.db`,
+volume `token-data`); `-T` deixa o stdin ser redirecionado:
+
+```bash
+docker compose run --rm -T worker software-factory-providers show
+docker compose run --rm -T worker software-factory-providers set-credential codex --kind account < ~/.codex/auth.json
+```
+
+Rodar a CLI no host grava um `./token_usage.db` diferente, que o worker não lê (e o
+`CODEX_AUTH_FILE=/codex/auth.json` do `.env` do compose não vale fora do container).
 
 ### Aviso de uso da sessão
 

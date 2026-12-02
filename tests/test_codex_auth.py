@@ -224,6 +224,29 @@ class StoredCodexAuthTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(credential.kind, CredentialKind.API_KEY)
         self.assertEqual(credential.value, "sk-proj-x")
 
+    async def test_stored_write_back_after_switch_to_other_account(self):
+        auth = self.auth(auth_text(int(NOW) + 7200))
+        await auth.current_text()
+        other = json.loads(auth_text(int(NOW) + 7200, refresh="rt-b"))
+        other["tokens"]["account_id"] = "outra"
+        self.store.set_credential("codex", CredentialKind.ACCOUNT, json.dumps(other))
+        await auth.write_back(auth_text(int(NOW), refresh="rt-s", last_refresh="2026-12-02T00:00:00Z"))
+        self.assertEqual(json.loads(self.value())["tokens"]["refresh_token"], "rt-b")
+
+    async def test_stored_write_back_other_account_without_account_id(self):
+        def no_id(refresh: str) -> str:
+            data = json.loads(auth_text(int(NOW) + 7200, refresh=refresh))
+            del data["tokens"]["account_id"]
+            return json.dumps(data)
+
+        auth = self.auth(no_id("rt-a"))
+        await auth.current_text()
+        self.store.set_credential("codex", CredentialKind.ACCOUNT, no_id("rt-b"))
+        newer = json.loads(no_id("rt-s"))
+        newer["last_refresh"] = "2026-12-02T00:00:00Z"
+        await auth.write_back(json.dumps(newer))
+        self.assertEqual(json.loads(self.value())["tokens"]["refresh_token"], "rt-b")
+
     async def test_stored_write_back_after_delete(self):
         auth = self.auth(auth_text(int(NOW) + 7200))
         await auth.current_text()
@@ -236,9 +259,11 @@ class StoredCodexAuthTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ApplicationError) as ctx:
             await auth.current_text()
         self.assertTrue(ctx.exception.non_retryable)
+        self.assertEqual(ctx.exception.type, "ProviderNotConfigured")
         self.store.set_credential("codex", CredentialKind.API_KEY, "sk-proj-x")
-        with self.assertRaises(ApplicationError):
+        with self.assertRaises(ApplicationError) as ctx:
             await auth.current_text()
+        self.assertEqual(ctx.exception.type, "ProviderNotConfigured")
 
     def test_validate_codex_account(self):
         for bad in ("{}", "[]", "x", json.dumps({"tokens": {"access_token": "a"}})):

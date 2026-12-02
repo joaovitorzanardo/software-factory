@@ -7,6 +7,7 @@ O valor de uma credencial nunca é impresso nem aceito por argumento.
 import argparse
 import getpass
 import os
+import sqlite3
 import sys
 from typing import TextIO
 
@@ -98,7 +99,9 @@ def main(
                 f"credencial de {args.provider} " + ("removida" if removed else "não existia"),
                 file=stdout,
             )
-    except (ValueError, RuntimeError, EnvManagedCredential, MasterKeyMissing) as exc:
+    except (
+        ValueError, RuntimeError, sqlite3.Error, EnvManagedCredential, MasterKeyMissing
+    ) as exc:
         print(f"erro: {exc}", file=stderr)
         return 1
     return 0

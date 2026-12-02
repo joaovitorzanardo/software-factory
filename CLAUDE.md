@@ -100,8 +100,8 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
 - **Correção de testes vermelhos:** skill `systematic-debugging` do superpowers 7.0.2, vendorizada
   ao lado (MIT); `prepare_sandbox` (`write_vendored_skills`) copia tudo que está em `orchestration/skills/`.
 - **Aviso de uso da sessão:** email por SMTP com `smtplib` (stdlib, STARTTLS; ex.: Gmail com senha
-  de app), opcional (sem `SMTP_HOST` fica desligado). Só com assinatura (`CLAUDE_CODE_OAUTH_TOKEN` ou
-  `CODEX_AUTH_FILE`): toda sessão (menos `run_tests`) com a janela de 5h em ≥ 80% inicia o
+  de app), opcional (sem `SMTP_HOST` fica desligado). Só com assinatura (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `CODEX_AUTH_FILE` ou credencial `account` no banco, de qualquer provedor; só ela gera os eventos de janela): toda sessão (menos `run_tests`) com a janela de 5h em ≥ 80% inicia o
   `UsageAlertWorkflow` com id `usage-alert-five-hour-<resetsAt>` (Claude) ou
   `usage-alert-codex-five-hour-<resets_at>` (Codex) e `ALLOW_DUPLICATE_FAILED_ONLY` (um email por
   janela, sem persistência; um run que falhou deixa a próxima travessia tentar de novo). O Claude lê
@@ -111,8 +111,8 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   nunca derruba a sessão.
 - **Persistência:** SQLite (`sqlite3`, stdlib) para o uso de tokens das sessões de IA (Claude ou Codex) **e** a
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
-  `.gitignore`, o nome não mudou). Worker e API gravam (`storage.connect`: WAL, `timeout=30`), no mesmo host e
-  volume local (no compose, volume `token-data` nos dois serviços).
+  `.gitignore`, o nome não mudou). O worker e a CLI gravam hoje (`storage.connect`: WAL, `timeout=30`); a API passa a gravar na PER-42. Tudo
+  no mesmo host e volume local (no compose, o volume `token-data` já é compartilhado com o serviço `api`).
   Schema v2 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
   `session_windows`, adicionada por `ALTER TABLE` em banco antigo. O comentário de tokens rotula o
   provedor "(Codex)" e a parcela "% da sessão do Codex". **Deploy:** não há downgrade para código
@@ -120,7 +120,10 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
   **Deploy PER-40:** muda a assinatura interna das activities de sessão (sem mudar entradas/saídas) e onde
   a credencial entra no sandbox: só com nenhum `plan-`, `implement-` ou `review-issue-*` rodando. Quem usava
   `FACTORY_PROVIDER=codex`: remover a variável e rodar `software-factory-providers set-config --primary
-  codex` antes de subir.
+  codex` antes de subir. **CLI no compose:** o banco do compose é `/data/token_usage.db` (volume
+  `token-data`); rodar a CLI no host grava outro `./token_usage.db` que o worker nunca lê (e o
+  `CODEX_AUTH_FILE=/codex/auth.json` do `.env` não vale no host). Use `docker compose run --rm -T worker
+  software-factory-providers ...` (`-T` deixa o stdin ser redirecionado, ex.: `< ~/.codex/auth.json`).
 
 Ainda **não definidos** (não assumir sem confirmar com o usuário): deploy. Ao introduzir qualquer tecnologia nova,
 pergunte antes e atualize esta seção.

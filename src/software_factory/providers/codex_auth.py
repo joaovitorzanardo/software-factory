@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 from temporalio.exceptions import ApplicationError
 
+from software_factory.providers.base import not_configured_error
 from software_factory.providers.config_store import ProviderStore
 from software_factory.providers.credentials import CredentialKind
 
@@ -80,6 +81,9 @@ class CodexAuth:
         self._now = now
         self._lock = asyncio.Lock()
 
+    # Dica de recuperação quando a renovação é recusada (4xx); cada armazenamento diz o seu.
+    _RELOGIN_HINT = "rode `codex login` e atualize o auth.json"
+
     async def _load(self) -> str | None:
         raise NotImplementedError
 
@@ -87,14 +91,21 @@ class CodexAuth:
         """Grava o texto; `False` quando não gravou."""
         raise NotImplementedError
 
+    def _note_handed(self, text: str) -> None:
+        """Gancho: o texto que `current_text` leu e vai entregar a uma sessão."""
+
+    def _missing_error(self) -> ApplicationError:
+        return ApplicationError(
+            "auth.json do Codex não encontrado: configure a credencial da conta",
+            non_retryable=True,
+        )
+
     async def current_text(self) -> str:
         async with self._lock:
             text = await self._load()
             if text is None:
-                raise ApplicationError(
-                    "auth.json do Codex não encontrado: configure a credencial da conta",
-                    non_retryable=True,
-                )
+                raise self._missing_error()
+            self._note_handed(text)
             data = _parse(text)
             tokens = data.get("tokens") if data else None
             if not isinstance(tokens, dict):
@@ -106,6 +117,7 @@ class CodexAuth:
             await self._refresh(data, tokens)
             text = json.dumps(data, indent=2)
             await self._save(text)
+            self._note_handed(text)
             return text
 
     async def write_back(self, text: str) -> None:
@@ -148,7 +160,7 @@ class CodexAuth:
         if not response.is_success:
             raise ApplicationError(
                 f"renovação do auth.json do Codex falhou (HTTP {response.status_code}): "
-                "rode `codex login` e atualize CODEX_AUTH_FILE",
+                + self._RELOGIN_HINT,
                 non_retryable=True,
             )
         try:
@@ -165,6 +177,8 @@ class CodexAuth:
 
 class CodexAuthFile(CodexAuth):
     """Cópia do worker do auth.json (`CODEX_AUTH_FILE`); um lock por instância serializa tudo."""
+
+    _RELOGIN_HINT = "rode `codex login` e atualize CODEX_AUTH_FILE"
 
     def __init__(
         self,
@@ -194,6 +208,11 @@ class CodexAuthFile(CodexAuth):
 class StoredCodexAuth(CodexAuth):
     """auth.json da conta ChatGPT guardado cifrado no `ProviderStore` (credencial `codex`/`account`)."""
 
+    _RELOGIN_HINT = (
+        "rode `codex login` e grave de novo com "
+        "software-factory-providers set-credential codex --kind account"
+    )
+
     def __init__(
         self,
         store: ProviderStore,
@@ -202,12 +221,27 @@ class StoredCodexAuth(CodexAuth):
     ) -> None:
         super().__init__(http, now)
         self._store = store
+        # refresh_token lido ou gravado por último por este objeto: identifica a conta quando o auth.json
+        # não traz `tokens.account_id` (ver `_same_account`).
+        self._handed_refresh: str | None = None
+
+    def _missing_error(self) -> ApplicationError:
+        return not_configured_error(
+            "codex",
+            "sem credencial de conta; grave com "
+            "software-factory-providers set-credential codex --kind account",
+        )
 
     async def _load(self) -> str | None:
         credential = await asyncio.to_thread(self._store.get_credential, "codex")
         if credential is None or credential.kind is not CredentialKind.ACCOUNT:
             return None
         return credential.value
+
+    def _note_handed(self, text: str) -> None:
+        tokens = (_parse(text) or {}).get("tokens")
+        if isinstance(tokens, dict):
+            self._handed_refresh = tokens.get("refresh_token")
 
     async def _save(self, text: str) -> bool:
         # Checar e gravar numa só chamada síncrona: sem await entre os dois, a credencial não é
@@ -216,7 +250,35 @@ class StoredCodexAuth(CodexAuth):
             current = self._store.get_credential("codex")
             if current is None or current.kind is not CredentialKind.ACCOUNT:
                 return False
+            if not self._same_account(current.value, text):
+                return False
             self._store.set_credential("codex", CredentialKind.ACCOUNT, text)
             return True
 
         return await asyncio.to_thread(save)
+
+    def _same_account(self, stored: str, new: str) -> bool:
+        """Conta guardada e texto a gravar são a mesma conta? Evita que o write-back de uma
+        sessão sobrescreva uma conta que o operador trocou durante ela.
+
+        Com `tokens.account_id` nos dois, compara-se ele. Sem, o refresh token guardado tem de
+        ser o que este objeto leu ou gravou por último: uma conta trocada tem outro refresh token.
+        """
+
+        def tokens(raw: str) -> dict[str, Any]:
+            data = _parse(raw)
+            value = data.get("tokens") if data else None
+            return value if isinstance(value, dict) else {}
+
+        stored_tokens, new_tokens = tokens(stored), tokens(new)
+        stored_id, new_id = stored_tokens.get("account_id"), new_tokens.get("account_id")
+        if stored_id and new_id:
+            same = stored_id == new_id
+        else:
+            same = (
+                self._handed_refresh is None
+                or stored_tokens.get("refresh_token") == self._handed_refresh
+            )
+        if same:
+            self._handed_refresh = new_tokens.get("refresh_token")
+        return same

@@ -104,6 +104,13 @@ class ProviderCliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FACTORY_CREDENTIALS_KEY", err)
 
+    def test_unwritable_db_exit_1(self):
+        code, _, err = self.run_cli(
+            ["show"], extra={"TOKEN_USAGE_DB": "/nonexistent-dir-xyz/sub/t.db"}
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("erro:", err)
+
     def test_invalid_key_exit_1(self):
         code, _, err = self.run_cli(["show"], extra={"FACTORY_CREDENTIALS_KEY": "lixo"})
         self.assertEqual(code, 1)
