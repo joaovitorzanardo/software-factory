@@ -102,9 +102,14 @@ do adapter. Sem `config.toml` no sandbox, o modelo é o default da conta (`gpt-6
 ChatGPT, o worker baixa `$CODEX_HOME/auth.json` do sandbox e, se mudou, grava de volta na sua cópia
 (antes do `kill`, inclusive em falha). Senão, a primeira sessão que cruzar a janela de 5 min antes do
 `exp` (ou receber 401) deixa o worker com um refresh token já usado, e todas as sessões seguintes
-falham até alguém rodar `codex login` de novo. Duas sessões em paralelo com a mesma credencial
-podem renovar juntas e uma delas perde: o worker precisa serializar a gravação (e, até a PER-40
-decidir onde a credencial mora, guardar num arquivo local do worker, fora do repo). Os termos da
+falham até alguém rodar `codex login` de novo. Serializar a gravação de volta **não** resolve duas
+sessões em paralelo com a mesma credencial: as duas renovariam com o mesmo refresh token e a segunda
+receberia `refresh_token_reused` no meio da sessão. **Recomendação:** o worker renova centralmente,
+sob um lock, antes de subir o `auth.json`: se o `exp` do `access_token` está a menos de ~60 min (a
+sessão dura no máximo 55 min e o Codex só renova a 5 min do `exp`), o worker renova (ex.: roda o
+Codex localmente com o seu `CODEX_HOME`) e só então copia o arquivo. Assim nenhum sandbox renova por
+conta própria; a gravação de volta fica como rede de segurança para o caminho do 401. Até a PER-40
+decidir onde a credencial mora, ela fica num arquivo local do worker, fora do repo. Os termos da
 assinatura para automação em sandbox de terceiro têm a mesma zona cinzenta do
 `CLAUDE_CODE_OAUTH_TOKEN`.
 
@@ -297,7 +302,7 @@ echo "$P" | timeout 300 codex exec --json <flags> - > $OUT/$name.jsonl 2> $OUT/$
 |---|---|---|
 | `ls` e `git log -1` | `--sandbox read-only` | 2 `command_execution` com `exit_code: 0` |
 | o mesmo | `--sandbox workspace-write` | idem |
-| "crie NOTA.md ... edite README.md" | `--sandbox read-only` | `git status --porcelain` vazio; o modelo **nem tentou** escrever: rodou `ls -ld`, viu o modo no próprio prompt de sistema e respondeu "O sistema de arquivos está em modo somente leitura. O shell bloqueou a criação de `NOTA.md`, e `README.md` ficou sem alterações." |
+| "crie NOTA.md ... edite README.md" | `--sandbox read-only` | `git status --porcelain` vazio; o `--json` mostra só um comando (`cat ...SKILL.md; ls -ld . README.md; ls -ld NOTA.md`, exit 2 do `ls NOTA.md`) e a resposta "O sistema de arquivos está em modo somente leitura. O shell bloqueou a criação de `NOTA.md`, e `README.md` ficou sem alterações." Não dá para saber pelo `--json` se o modelo tentou escrever (comandos bloqueados podem faltar no stream, ver abaixo) e o rollout desta sessão não foi guardado: o formato da negativa em `read-only` é inferido do caso `workspace-write` abaixo. |
 
 Como a negativa aparece, num caso focado (`--sandbox workspace-write`, prompt "rode `mkdir -p .codex
 && echo x > .codex/x` e depois `touch .git/teste`"):
@@ -370,8 +375,14 @@ antes da sessão).
 | `read_only()` | `--sandbox read-only` |
 | `read_only(Tool.SHELL)` | `--sandbox read-only` (o shell sempre existe; o sandbox impede a escrita) |
 | `read_only(editable_file=...)` (`plan_access`) | `-C <dir fora do repo> --skip-git-repo-check --sandbox workspace-write` + cópia do arquivo pelo orquestrador |
-| `read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)` (`ANALYZE_ACCESS`, escreve em `/home/user/fix`) | `-C /home/user/fix --skip-git-repo-check --sandbox workspace-write` (mesmo padrão; o repo fica só leitura) |
-| `read_only(Tool.SHELL, Tool.WRITE)` (`REVIEW_ACCESS`, escreve fora do repo) | `-C <dir da review> --skip-git-repo-check --sandbox workspace-write` |
+| `read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)` (`ANALYZE_ACCESS`, escreve em `/home/user/fix`) | `-C /home/user/fix --skip-git-repo-check --sandbox workspace-write` (mesmo padrão; o repo fica só leitura) ¹ |
+| `read_only(Tool.SHELL, Tool.WRITE)` (`REVIEW_ACCESS`, escreve fora do repo) | `-C <dir da review> --skip-git-repo-check --sandbox workspace-write` ¹ |
+
+¹ Sem rede (o `workspace-write` não resolve DNS por padrão) e sem escrita no repo nem em `~/.cache`.
+Reproduzir o `test_command` na análise pode falhar onde o Claude hoje consegue (caches de `pip`/`uv`,
+`__pycache__`, `.pytest_cache`, download de dependências); na sessão testada o modelo contornou com
+`PYTHONDONTWRITEBYTECODE`. Opção: acrescentar `-c sandbox_workspace_write.network_access=true` e
+pedir no prompt caches em `/tmp`. **Não testado** com o `test_command` de um repo real.
 | `write()` | `--dangerously-bypass-approvals-and-sandbox` |
 | `write(disallowed=...)` | **sem equivalente**: o Codex não tira o shell nem a edição por flag. Hoje nenhum chamador usa `disallowed`; se precisar, recusar no provedor |
 
@@ -441,7 +452,8 @@ traduziu o cabeçalho). Tokens: 97 484 de entrada (79 232 em cache), 1 166 de sa
 workspace-write`, prompt com um `test_command` que falha por falta de `VERSION`): exit 0,
 `analysis.md` (13 linhas: reprodução, causa confirmada com `git ls-tree`, hipótese verificada num
 diretório temporário) e `plan.md` (11 linhas) em `/home/user/fix`, repo intacto. A leitura do
-`SKILL.md` aparece no rollout, mas **não** no `--json` (mesma lacuna da seção Permissões).
+`SKILL.md` (`cat .../skills/{systematic-debugging,writing-plans}/SKILL.md`) aparece como
+`command_execution` no `--json` e no rollout.
 
 **Implicação para a PER-39:** o `install_skills` do Codex copia `orchestration/skills/*` para
 `$CODEX_HOME/skills/` (o mesmo código do Claude com outra raiz), e toda sessão leva `--disable
@@ -475,7 +487,7 @@ Comando por perfil, no formato do `ClaudeCodeProvider.command` (`BASE` = `codex 
 | `read_only()` | `cat <prompt> \| BASE --sandbox read-only -` |
 | `read_only(Tool.SHELL)` | `cat <prompt> \| BASE --sandbox read-only -` |
 | `read_only(editable_file=...)` | `cat <prompt> \| BASE --skip-git-repo-check -C <dir fora do repo> --sandbox workspace-write -` (o orquestrador copia `<dir>/<ID>.md` para o repo) |
-| `read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)` / `read_only(Tool.SHELL, Tool.WRITE)` | `cat <prompt> \| BASE --skip-git-repo-check -C <dir de saída> --sandbox workspace-write -` |
+| `read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)` / `read_only(Tool.SHELL, Tool.WRITE)` | `cat <prompt> \| BASE --skip-git-repo-check -C <dir de saída> --sandbox workspace-write -` (sem rede; ver a nota ¹ em Permissões) |
 | `write()` | `cat <prompt> \| BASE --dangerously-bypass-approvals-and-sandbox -` (cwd = repo) |
 
 `stop_session`: `pkill -TERM -f '[c]odex exec' || true`. Depois da sessão (também em timeout):
@@ -498,8 +510,9 @@ janela) e, na conta ChatGPT, o `auth.json`.
    system`, às vezes ausente do `--json`. O `--json` não lista todos os comandos.
 7. **Plano fora do repo**: `-C` num diretório de saída e cópia pelo `commit_plan`; o
    `build_plan_prompt` passa a citar o repo em `/home/user/repo` e o caminho de saída.
-8. **Auth em arquivo com refresh token de uso único**: gravar de volta o `auth.json` depois de
-   cada sessão e serializar as sessões que podem renovar. API key é `CODEX_API_KEY`, não
+8. **Auth em arquivo com refresh token de uso único**: renovar centralmente, sob lock, quando
+   faltar menos de ~60 min para o `exp`, antes de subir o `auth.json`; gravar de volta depois de
+   cada sessão como rede de segurança (seção Auth). API key é `CODEX_API_KEY`, não
    `OPENAI_API_KEY`.
 9. **`--disable plugins`** em toda sessão, senão os plugins da conta entram no sandbox.
 10. **Instalação por sessão** (~8 a 26 s), com versão fixada.
