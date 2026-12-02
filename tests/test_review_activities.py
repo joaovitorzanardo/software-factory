@@ -38,6 +38,7 @@ from software_factory.orchestration.review_prompts import (
     REVIEW_JSON_PATH,
     SECURITY_PATH,
 )
+from tests.provider_fixtures import registry_for
 from tests.stream_samples import DENIED_RESULT_EVENT
 from tests.test_activities import (
     ISSUE,
@@ -72,7 +73,9 @@ async def tokens(repo: str) -> str:
 class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         FakeSandbox.reset()
-        sandbox = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox)
+        sandbox = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry_for(SETTINGS)
+        )
         self.activities = ReviewActivities(sandbox)
         self.env = ActivityEnvironment()
         self.heartbeats: list[Any] = []
@@ -115,7 +118,10 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
 
     async def test_review_pull_notifies_usage(self) -> None:
         notifier = FakeNotifier()
-        sandbox = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox, usage_notifier=notifier)
+        sandbox = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, usage_notifier=notifier,
+            registry=registry_for(SETTINGS),
+        )
         activities = ReviewActivities(sandbox)
         self.claude_reviews()
         FakeSandbox.instance.commands.stdout = stream(
@@ -125,6 +131,26 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         # Um watcher por sessão do Claude; o dedup entre elas é do Temporal (id por janela).
         self.assertGreaterEqual(len(notifier.alerts), 1)
         self.assertEqual({alert.resets_at for alert in notifier.alerts}, {USAGE_RESET})
+
+    async def test_review_pull_uses_one_provider_for_lenses_and_triage(self) -> None:
+        registry = registry_for(SETTINGS)
+        resolve = registry.resolve
+        calls: list[Any] = []
+
+        def counting_resolve() -> Any:
+            provider = resolve()
+            calls.append(provider)
+            return provider
+
+        registry.resolve = counting_resolve  # type: ignore[method-assign]
+        sandbox = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry)
+        self.claude_reviews()
+        await self.env.run(ReviewActivities(sandbox).review_pull, self.request)
+        self.assertEqual(len(calls), 1)
+        sessions = [r for r in FakeSandbox.instance.commands.runs if "claude -p" in r["cmd"]]
+        self.assertEqual(len(sessions), 3)
+        for run in sessions:
+            self.assertEqual(run["envs"], {"ANTHROPIC_API_KEY": "anthropic-key"})
 
     async def test_review_pull_runs_lenses_in_parallel_then_triage(self) -> None:
         events = self.claude_reviews()

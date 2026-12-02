@@ -17,7 +17,6 @@ from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
 from software_factory.orchestration.token_usage import stage_for_workflow
 from software_factory.providers.base import AIProvider, Access, SessionMeter, Tool, read_only, write
-from software_factory.providers.config_store import ProviderStore
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.orchestration.models import (
     AnalyzeRequest,
@@ -292,11 +291,16 @@ async def _keep_alive() -> AsyncIterator[None]:
 
 
 async def _run_with_heartbeat(
-    sandbox: Any, cmd: str, timeout: int, on_line: Callable[[str], None] | None = None
+    sandbox: Any,
+    cmd: str,
+    timeout: int,
+    on_line: Callable[[str], None] | None = None,
+    envs: dict[str, str] | None = None,
 ) -> Any:
     """Roda um comando longo em REPO_DIR mantendo o heartbeat da activity.
 
-    `on_line` recebe cada chunk do stdout (não necessariamente linhas inteiras)."""
+    `on_line` recebe cada chunk do stdout (não necessariamente linhas inteiras); `envs` vale só
+    para este comando (a credencial da sessão não fica no sandbox)."""
 
     def on_stdout(chunk: str) -> None:
         activity.heartbeat()
@@ -309,6 +313,7 @@ async def _run_with_heartbeat(
             cwd=REPO_DIR,
             on_stdout=on_stdout,
             timeout=timeout,
+            envs=envs,
         )
 
 
@@ -327,30 +332,39 @@ class SandboxActivities:
         usage_notifier: UsageAlertNotifier | None = None,
         token_store: TokenStore | None = None,
         provider: AIProvider | None = None,
+        registry: ProviderRegistry | None = None,
     ) -> None:
+        if provider is None and registry is None:
+            raise ValueError("SandboxActivities precisa de provider ou registry")
         self.settings = settings
-        # Ponte até a Task 7 (resolução por sessão): um registry com o banco do worker.
-        self.provider = provider or ProviderRegistry(
-            settings.credentials,
-            ProviderStore(settings.token_usage_db, settings.secret_box()),
-            REPO_DIR,
-            settings.codex_model,
-        ).resolve()
+        # `provider` fixo (testes) ou resolvido pelo registry no início de cada sessão: a config e
+        # a credencial podem mudar entre sessões sem reiniciar o worker.
+        self._provider = provider
+        self.registry = registry
         self.tokens = tokens
         self.sandbox_cls = sandbox_cls
         self.usage_notifier = usage_notifier
         self.token_store = token_store
 
+    async def _session_provider(self) -> AIProvider:
+        """Provedor da sessão: o fixo ou o primário configurado agora (lê o banco)."""
+        if self._provider is not None:
+            return self._provider
+        assert self.registry is not None
+        return await asyncio.to_thread(self.registry.resolve)
+
     async def _run_session(
-        self, sandbox: Any, prompt_path: str, access: Access, timeout: int
+        self, provider: AIProvider, sandbox: Any, prompt_path: str, access: Access, timeout: int
     ) -> Any:
-        """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens."""
+        """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens.
+
+        A credencial do provedor vai só no `envs` do comando da sessão."""
         notifier = self.usage_notifier
         info = activity.info()
         source = f"{info.workflow_id}/{info.activity_type}"
-        watcher = self.provider.usage_monitor(source) if notifier else None
-        meter = self.provider.token_meter()
-        cmd = self.provider.command(prompt_path, access)
+        watcher = provider.usage_monitor(source) if notifier else None
+        meter = provider.token_meter()
+        cmd = provider.command(prompt_path, access)
         tasks: set[asyncio.Task[bool]] = set()
 
         def on_line(chunk: str) -> None:
@@ -370,16 +384,18 @@ class SandboxActivities:
         stdout, failure, result = "", None, None
         log = ""
         try:
-            result = await _run_with_heartbeat(sandbox, cmd, timeout, on_line=on_line)
+            result = await _run_with_heartbeat(
+                sandbox, cmd, timeout, on_line=on_line, envs=provider.sandbox_env()
+            )
             stdout = result.stdout
         except CommandExitException as error:
             stdout, failure = error.stdout or "", error
         finally:
             # Também em timeout e cancelamento: o log final ainda conta tokens e uso.
-            log = await self._finish(sandbox, meter)
+            log = await self._finish(provider, sandbox, meter)
             if log:
                 on_line("\n" + (log if log.endswith("\n") else log + "\n"))
-            await self._record_session(meter, info)
+            await self._record_session(provider, meter, info)
             if tasks:
                 # O aviso nunca derruba a sessão: erros e demora ficam só no log.
                 done, pending = await asyncio.wait(tasks, timeout=NOTIFY_WAIT_S)
@@ -390,20 +406,20 @@ class SandboxActivities:
                         activity.logger.warning(
                             "aviso de uso falhou: %r", task.exception()
                         )
-        self.provider.check_usage_limit(stdout, log)
+        provider.check_usage_limit(stdout, log)
         if failure:
             raise failure
         return result
 
-    async def _finish(self, sandbox: Any, meter: SessionMeter) -> str:
+    async def _finish(self, provider: AIProvider, sandbox: Any, meter: SessionMeter) -> str:
         """JSONL extra do fim da sessão; nunca levanta."""
         try:
-            return await self.provider.finish_session(sandbox, meter)
+            return await provider.finish_session(sandbox, meter)
         except Exception:
             activity.logger.warning("falha ao ler o fim da sessão", exc_info=True)
             return ""
 
-    async def _record_session(self, meter: SessionMeter, info: Any) -> None:
+    async def _record_session(self, provider: AIProvider, meter: SessionMeter, info: Any) -> None:
         """Grava o uso da sessão; nunca levanta (timeout e erro da sessão também gravam)."""
         try:
             stage = stage_for_workflow(info.workflow_id)
@@ -420,7 +436,7 @@ class SandboxActivities:
                 attempt=info.attempt,
                 recorded_at=datetime.now(UTC).isoformat(),
                 usage=usage,
-                provider=self.provider.name,
+                provider=provider.name,
             )
             await asyncio.to_thread(self.token_store.record, record)
         except Exception:
@@ -436,10 +452,12 @@ class SandboxActivities:
         info = activity.info()
         key = f"{info.workflow_id}-{info.workflow_run_id}-{info.activity_id}".lower()
         key = re.sub(r"[^a-z0-9-]", "-", key)
+        # Só valida: sem provedor configurado falha aqui, sem retry, antes de gastar sandbox. A
+        # credencial não vai para o sandbox: cada sessão a passa no `envs` do próprio comando.
+        await self._session_provider()
         sandbox = await self.sandbox_cls.create(
             template=self.settings.e2b_template,
             timeout=SANDBOX_TIMEOUT_S,
-            envs=self.provider.sandbox_env(),
             metadata={"issue_id": issue_id},
             idempotency_key=key,
             api_key=self.settings.e2b_api_key,
@@ -468,9 +486,10 @@ class SandboxActivities:
     async def generate_plan(self, request: PlanRequest) -> str:
         path = plan_path(request.issue.identifier)
         repo_file = f"{REPO_DIR}/{path}"
-        out = self.provider.output_path(repo_file)
+        provider = await self._session_provider()
+        out = provider.output_path(repo_file)
         sandbox = await self._connect(request.sandbox_id)
-        await prepare_with_heartbeat(self.provider, sandbox)
+        await prepare_with_heartbeat(provider, sandbox)
         # Plano de uma tentativa anterior: o Write do Claude exigiria Read antes; recomeça limpo.
         if await sandbox.files.exists(out):
             await sandbox.files.remove(out)
@@ -483,10 +502,14 @@ class SandboxActivities:
             build_plan_prompt(request.issue, output_path=out if out != repo_file else None),
         )
         result = await self._run_session(
-            sandbox, PROMPT_PATH, plan_access(request.issue.identifier), PLAN_COMMAND_TIMEOUT_S
+            provider,
+            sandbox,
+            PROMPT_PATH,
+            plan_access(request.issue.identifier),
+            PLAN_COMMAND_TIMEOUT_S,
         )
         # O texto final do Claude é só um resumo; o plano é o arquivo salvo.
-        self.provider.parse_result(result.stdout)
+        provider.parse_result(result.stdout)
         try:
             text = await sandbox.files.read(out)
         except FileNotFoundException:
@@ -570,8 +593,9 @@ class SandboxActivities:
 
     @activity.defn
     async def implement_plan(self, request: ImplementRequest) -> SessionResult:
+        provider = await self._session_provider()
         sandbox = await self._connect(request.sandbox_id)
-        await prepare_with_heartbeat(self.provider, sandbox)
+        await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(
             IMPLEMENT_PROMPT_PATH,
             build_implement_prompt(
@@ -579,15 +603,16 @@ class SandboxActivities:
             ),
         )
         result = await self._run_session(
-            sandbox, IMPLEMENT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            provider, sandbox, IMPLEMENT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return self.provider.parse_session_result(result.stdout)
+        return provider.parse_session_result(result.stdout)
 
     @activity.defn
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         """Acha a causa raiz da falha e escreve o plano de correção (ou uma pergunta)."""
+        provider = await self._session_provider()
         sandbox = await self._connect(request.sandbox_id)
-        await prepare_with_heartbeat(self.provider, sandbox)
+        await prepare_with_heartbeat(provider, sandbox)
         # Retry e sessões novas não herdam arquivos velhos de análise.
         await sandbox.commands.run(
             f"rm -rf {FIX_DIR} && mkdir -p {FIX_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -596,9 +621,9 @@ class SandboxActivities:
             ANALYZE_PROMPT_PATH, build_analyze_prompt(request, request.target.test_command)
         )
         result = await self._run_session(
-            sandbox, ANALYZE_PROMPT_PATH, ANALYZE_ACCESS, ANALYZE_COMMAND_TIMEOUT_S
+            provider, sandbox, ANALYZE_PROMPT_PATH, ANALYZE_ACCESS, ANALYZE_COMMAND_TIMEOUT_S
         )
-        self.provider.parse_result(result.stdout)
+        provider.parse_result(result.stdout)
 
         async def read_optional(path: str) -> str:
             try:
@@ -619,17 +644,18 @@ class SandboxActivities:
 
     @activity.defn
     async def implement_fix(self, request: FixRequest) -> SessionResult:
+        provider = await self._session_provider()
         sandbox = await self._connect(request.sandbox_id)
-        await prepare_with_heartbeat(self.provider, sandbox)
+        await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
         await sandbox.files.write(FIX_PLAN_PATH, request.plan)
         await sandbox.files.write(
             FIX_PROMPT_PATH, build_fix_prompt(request, request.target.test_command)
         )
         result = await self._run_session(
-            sandbox, FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            provider, sandbox, FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return self.provider.parse_session_result(result.stdout)
+        return provider.parse_session_result(result.stdout)
 
     @activity.defn
     async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
@@ -661,14 +687,15 @@ class SandboxActivities:
         conflicted = await lines(unmerged)
         if not conflicted:
             return ConflictResolution()
-        await prepare_with_heartbeat(self.provider, sandbox)
+        provider = await self._session_provider()
+        await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(
             CONFLICT_PROMPT_PATH, build_resolve_conflicts_prompt(request, conflicted)
         )
         result = await self._run_session(
-            sandbox, CONFLICT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            provider, sandbox, CONFLICT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        session = self.provider.parse_session_result(result.stdout)
+        session = provider.parse_session_result(result.stdout)
         quoted = " ".join(shlex.quote(path) for path in conflicted)
         unresolved = set(await lines(unmerged))
         unresolved.update(

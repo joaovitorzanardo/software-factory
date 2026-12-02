@@ -1,10 +1,12 @@
 import asyncio
 import json
+import logging
 import os
 import sqlite3
 import tempfile
 import unittest
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 from unittest import mock
 
@@ -13,7 +15,10 @@ from e2b.retry import resolve_idempotency_key
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from software_factory.providers.credentials import EnvCredentials
+from software_factory.orchestration.worker import warn_missing_credential
+from software_factory.providers.config_store import ProviderConfig, ProviderStore
+from software_factory.providers.registry import ProviderRegistry
+from software_factory.providers.credentials import CredentialKind, EnvCredentials
 from software_factory.config import FactorySettings
 from software_factory.orchestration.activities import (
     ANALYSIS_PATH,
@@ -37,7 +42,6 @@ from software_factory.orchestration.activities import (
     plan_path,
 )
 from software_factory.orchestration.review_activities import REVIEW_ACCESS
-from software_factory.providers.codex import CodexProvider
 from software_factory.providers.base import SESSION_SUMMARY_CAP, usage_limit_error
 from software_factory.providers.claude_code import (
     SKILLS_DIR as SKILLS_DEST_DIR,
@@ -69,6 +73,7 @@ from software_factory.orchestration.models import (
     UsageAlert,
 )
 from software_factory.orchestration.token_usage import TokenCounts
+from tests.provider_fixtures import TEST_KEY, registry_for
 from tests.stream_samples import (
     ASSISTANT_EVENT,
     BYPASS_RESULT_EVENT,
@@ -104,6 +109,8 @@ def tearDownModule() -> None:
 async def tokens(repo: str) -> str:
     return "gh-token"
 
+
+CODEX_SESSION_OK = (Path(__file__).parent / "codex_samples" / "session_ok.jsonl").read_text()
 
 TARGET = RepoTarget("acme/app", "python -m pytest")
 
@@ -536,17 +543,6 @@ class TestPermissionModes(unittest.TestCase):
 
 
 class TestProviderSelection(unittest.TestCase):
-    @unittest.skip("substituído na Task 7")
-    def test_build_provider_picks_codex(self) -> None:
-        settings = replace(SETTINGS, credentials=EnvCredentials(codex_api_key="ck"))
-        activities = SandboxActivities(settings, TokenStore(":memory:"))
-        self.assertIsInstance(activities.provider, CodexProvider)
-
-    @unittest.skip("substituído na Task 7")
-    def test_build_provider_defaults_to_claude(self) -> None:
-        self.assertIsInstance(SandboxActivities(SETTINGS, TokenStore(":memory:")).provider,
-                              ClaudeCodeProvider)
-
     def test_analyze_prompt_names_repo_dir(self) -> None:
         request = AnalyzeRequest("sbx-1", ISSUE, test_output="x", target=TARGET)
         self.assertIn("/home/user/repo", build_analyze_prompt(request, "make test"))
@@ -561,6 +557,33 @@ class TestProviderSelection(unittest.TestCase):
         )
         for prompt in prompts:
             self.assertIn("`.codex/`", prompt)
+
+
+class TestWorkerCredentialWarning(unittest.TestCase):
+    def warnings(self, registry: Any) -> list[str]:
+        logger = logging.getLogger("test-worker")
+        with self.assertLogs(logger, level="WARNING") as logs:
+            logger.warning("marcador")
+            warn_missing_credential(registry, logger)
+        return logs.output[1:]
+
+    def test_no_warning_with_credential(self) -> None:
+        self.assertEqual(self.warnings(registry_for(SETTINGS)), [])
+
+    def test_warns_without_credential_never_logging_values(self) -> None:
+        settings = replace(SETTINGS, credentials=EnvCredentials(codex_api_key="ck-secret"))
+        (line,) = self.warnings(registry_for(settings))
+        self.assertIn("claude", line)
+        self.assertNotIn("ck-secret", line)
+
+    def test_warns_when_master_key_missing(self) -> None:
+        settings = replace(SETTINGS, credentials=EnvCredentials(), credentials_key=TEST_KEY)
+        registry_with_key = registry_for(settings)
+        registry_with_key.set_credential("claude", CredentialKind.API_KEY, "sk-secret")
+        store = ProviderStore(registry_with_key.store._path, None)
+        registry = ProviderRegistry(EnvCredentials(), store, REPO_DIR, "m")
+        (line,) = self.warnings(registry)
+        self.assertNotIn("sk-secret", line)
 
 
 class TestParseSessionResult(unittest.TestCase):
@@ -812,7 +835,9 @@ class TestPlanPromptOutputPath(unittest.TestCase):
 class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         FakeSandbox.reset()
-        self.activities = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox)
+        self.activities = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry_for(SETTINGS)
+        )
         self.env = ActivityEnvironment()
         self.heartbeats: list[Any] = []
         self.env.on_heartbeat = lambda *details: self.heartbeats.append(details)
@@ -822,7 +847,6 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sandbox_id, "sbx-1")
         (call,) = FakeSandbox.create_calls
         self.assertEqual(call["template"], "claude")
-        self.assertEqual(call["envs"], {"ANTHROPIC_API_KEY": "anthropic-key"})
         self.assertEqual(call["metadata"], {"issue_id": "issue-1"})
         info = self.env.info
         self.assertEqual(
@@ -845,12 +869,95 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         (call,) = FakeSandbox.create_calls
         self.assertEqual(resolve_idempotency_key(call["idempotency_key"]), call["idempotency_key"])
 
-    async def test_create_sandbox_with_oauth_token(self) -> None:
-        settings = replace(SETTINGS, credentials=EnvCredentials(claude_code_oauth_token="oat-token"))
-        activities = SandboxActivities(settings, tokens, sandbox_cls=FakeSandbox)
-        await self.env.run(activities.create_sandbox, "issue-1")
+    async def test_create_sandbox_has_no_credentials(self) -> None:
+        await self.env.run(self.activities.create_sandbox, "issue-1")
         (call,) = FakeSandbox.create_calls
-        self.assertEqual(call["envs"], {"CLAUDE_CODE_OAUTH_TOKEN": "oat-token"})
+        self.assertNotIn("ANTHROPIC_API_KEY", call.get("envs") or {})
+        self.assertNotIn("anthropic-key", repr(call))
+
+    async def test_create_sandbox_without_credential_fails_non_retryable(self) -> None:
+        settings = replace(SETTINGS, credentials=EnvCredentials())
+        activities = SandboxActivities(
+            settings, tokens, sandbox_cls=FakeSandbox, registry=registry_for(settings)
+        )
+        with self.assertRaises(ApplicationError) as caught:
+            await self.env.run(activities.create_sandbox, "issue-1")
+        self.assertEqual(caught.exception.type, "ProviderNotConfigured")
+        self.assertTrue(caught.exception.non_retryable)
+        self.assertEqual(FakeSandbox.create_calls, [])
+
+    def session_runs(self, marker: str) -> list[dict[str, Any]]:
+        return [r for r in FakeSandbox.instance.commands.runs if marker in r["cmd"]]
+
+    async def test_session_command_gets_credentials(self) -> None:
+        self.claude_saves_plan()
+        await self.env.run(
+            self.activities.generate_plan, PlanRequest(sandbox_id="sbx-1", issue=ISSUE)
+        )
+        (run,) = self.session_runs("claude -p")
+        self.assertEqual(run["envs"], {"ANTHROPIC_API_KEY": "anthropic-key"})
+
+    async def test_session_command_with_oauth_token(self) -> None:
+        settings = replace(SETTINGS, credentials=EnvCredentials(claude_code_oauth_token="oat-token"))
+        activities = SandboxActivities(
+            settings, tokens, sandbox_cls=FakeSandbox, registry=registry_for(settings)
+        )
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        await self.env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        (run,) = self.session_runs("claude -p")
+        self.assertEqual(run["envs"], {"CLAUDE_CODE_OAUTH_TOKEN": "oat-token"})
+
+    async def test_run_tests_has_no_credentials(self) -> None:
+        await self.env.run(self.activities.run_tests, RunTestsRequest("sbx-1", TARGET))
+        (run,) = FakeSandbox.instance.commands.runs
+        self.assertFalse(run.get("envs"))
+
+    def codex_registry(self) -> Any:
+        settings = replace(SETTINGS, credentials_key=TEST_KEY)
+        registry = registry_for(settings)
+        registry.set_credential("codex", CredentialKind.API_KEY, "ck")
+        return registry
+
+    def respond_both_providers(self) -> None:
+        FakeSandbox.instance.commands.responses = {
+            "claude -p": stream(INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK),
+            "codex exec": CODEX_SESSION_OK,
+        }
+
+    async def test_config_change_between_sessions(self) -> None:
+        registry = self.codex_registry()
+        activities = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry
+        )
+        self.respond_both_providers()
+        await self.env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        self.assertEqual(len(self.session_runs("claude -p")), 1)
+        self.assertEqual(self.session_runs("codex exec"), [])
+        registry.save_config(ProviderConfig("codex"))
+        await self.env.run(
+            activities.implement_fix, FixRequest("sbx-1", ISSUE, "a", "p", TARGET)
+        )
+        self.assertEqual(len(self.session_runs("claude -p")), 1)
+        (run,) = self.session_runs("codex exec")
+        self.assertEqual(run["envs"]["CODEX_API_KEY"], "ck")
+        self.assertNotIn("ANTHROPIC_API_KEY", run["envs"])
+
+    async def test_session_record_uses_session_provider(self) -> None:
+        store = self.new_store()
+        registry = self.codex_registry()
+        registry.save_config(ProviderConfig("codex"))
+        self.respond_both_providers()
+        activities, env = self.with_store(store, registry=registry)
+        await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            [row[0] for row in conn.execute("SELECT provider FROM sessions")], ["codex"]
+        )
+
+    def test_requires_provider_or_registry(self) -> None:
+        with self.assertRaises(ValueError):
+            SandboxActivities(SETTINGS, tokens)
 
     async def test_clone_repo(self) -> None:
         await self.env.run(self.activities.clone_repo, CloneRepoRequest("sbx-1", TARGET))
@@ -983,7 +1090,9 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             calls += 1
             return f"tok-{calls}"
 
-        activities = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox)
+        activities = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry_for(SETTINGS)
+        )
         await self.env.run(activities.clone_repo, CloneRepoRequest("sbx-1", TARGET))
         FakeSandbox.instance.files.existing.add(PLAN_FILE)
         FakeSandbox.instance.commands.responses = {"rev-parse": "abc123\n", "ls-remote": ""}
@@ -1102,7 +1211,10 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             )
 
     def with_notifier(self, notifier: FakeNotifier) -> SandboxActivities:
-        return SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox, usage_notifier=notifier)
+        return SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, usage_notifier=notifier,
+            registry=registry_for(SETTINGS),
+        )
 
     async def test_implement_plan_notifies_usage(self) -> None:
         notifier = FakeNotifier()
@@ -1149,6 +1261,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
     ) -> tuple[SandboxActivities, ActivityEnvironment]:
         env = ActivityEnvironment()
         env.info = replace(env.info, workflow_id=workflow_id)
+        kwargs.setdefault("registry", registry_for(SETTINGS))
         activities = SandboxActivities(
             SETTINGS, tokens, sandbox_cls=FakeSandbox, token_store=store, **kwargs
         )
@@ -1183,10 +1296,7 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         )
         conn = sqlite3.connect(store._path)
         self.addCleanup(conn.close)
-        self.assertEqual(
-            conn.execute("SELECT provider FROM sessions").fetchone()[0],
-            activities.provider.name,
-        )
+        self.assertEqual(conn.execute("SELECT provider FROM sessions").fetchone()[0], "claude")
 
     async def test_records_usage_when_session_times_out(self) -> None:
         store = self.new_store()
