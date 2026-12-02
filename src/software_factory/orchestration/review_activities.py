@@ -42,7 +42,7 @@ REVIEW_FIX_PROMPT_PATH = "/home/user/review-fix-prompt.md"
 REVIEW_LENS_TIMEOUT_S = 12 * 60
 REVIEW_TRIAGE_TIMEOUT_S = 10 * 60
 # Lentes e triagem: só leitura, com Bash (git diff) e Write (arquivos em REVIEW_DIR).
-REVIEW_ACCESS = read_only(Tool.SHELL, Tool.WRITE)
+REVIEW_ACCESS = read_only(Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR)
 # O SHA vai para comando shell e prompts: só hex.
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 
@@ -57,7 +57,7 @@ class ReviewActivities:
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await self.sandbox.provider.install_skills(sandbox)
+        await self.sandbox.provider.prepare_sandbox(sandbox)
         # Retry e rodadas novas não herdam relatórios velhos.
         await sandbox.commands.run(
             f"rm -rf {REVIEW_DIR} && mkdir -p {REVIEW_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -117,7 +117,7 @@ class ReviewActivities:
         """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
         negativas de permissão."""
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await self.sandbox.provider.install_skills(sandbox)
+        await self.sandbox.provider.prepare_sandbox(sandbox)
         await sandbox.files.write(
             REVIEW_FIX_PROMPT_PATH,
             build_review_fix_prompt(request, request.target.test_command),

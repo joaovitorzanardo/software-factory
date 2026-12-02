@@ -275,8 +275,8 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         result = await self.env.run(self.activities.implement_review_fix, request)
         self.assertEqual(result.denied, (Denial("Edit", ".claude/commands/research-week.md"),))
 
-    async def test_install_skills_copies_review_skills(self) -> None:
-        await ClaudeCodeProvider({}, REPO_DIR).install_skills(FakeSandbox.instance)
+    async def test_prepare_sandbox_copies_review_skills(self) -> None:
+        await ClaudeCodeProvider({}, REPO_DIR).prepare_sandbox(FakeSandbox.instance)
         written = FakeSandbox.instance.files.written
         for path in (
             "requesting-code-review/SKILL.md",

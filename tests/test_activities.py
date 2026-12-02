@@ -35,7 +35,7 @@ from software_factory.orchestration.activities import (
     plan_path,
 )
 from software_factory.orchestration.review_activities import REVIEW_ACCESS
-from software_factory.providers.base import SESSION_SUMMARY_CAP
+from software_factory.providers.base import SESSION_SUMMARY_CAP, usage_limit_error
 from software_factory.providers.claude_code import (
     SKILLS_DIR as SKILLS_DEST_DIR,
     ClaudeCodeProvider,
@@ -599,6 +599,155 @@ class TestPlanPath(unittest.TestCase):
 
 
 AUTHED_URL = '"https://x-access-token:$GITHUB_TOKEN@github.com/acme/app.git"'
+
+
+class FakeProvider(ClaudeCodeProvider):
+    """Provedor com os ganchos de fim de sessão instrumentados."""
+
+    def __init__(self) -> None:
+        super().__init__({"ANTHROPIC_API_KEY": "k"}, REPO_DIR)
+        self.calls: list[str] = []
+        self.finish_log = ""
+        self.limit_error: Exception | None = None
+        self.limit_args: list[tuple[str, str]] = []
+        self.out_path: str | None = None
+        self.fed: list[str] = []
+
+    async def prepare_sandbox(self, sandbox: Any) -> None:
+        self.calls.append("prepare")
+
+    async def finish_session(self, sandbox: Any, meter: Any) -> str:
+        self.calls.append("finish")
+        return self.finish_log
+
+    def check_usage_limit(self, stdout: str, log: str) -> None:
+        self.calls.append("limit")
+        self.limit_args.append((stdout, log))
+        if self.limit_error:
+            raise self.limit_error
+
+    def output_path(self, editable_file: str) -> str:
+        return self.out_path or editable_file
+
+    def token_meter(self) -> Any:
+        meter = super().token_meter()
+        original = meter.feed
+
+        def feed(chunk: str) -> None:
+            self.fed.append(chunk)
+            original(chunk)
+
+        meter.feed = feed  # type: ignore[method-assign]
+        return meter
+
+
+class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        FakeSandbox.reset()
+        self.provider = FakeProvider()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = TokenStore(os.path.join(tmp.name, "tokens.db"))
+        self.activities = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, provider=self.provider
+        )
+        env = ActivityEnvironment()
+        env.info = replace(env.info, workflow_id="implement-issue-abc")
+        self.env = env
+
+    def implement(self) -> Awaitable[Any]:
+        return self.env.run(
+            self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
+        )
+
+    async def test_run_session_feeds_finish_log_to_meter_and_watcher(self) -> None:
+        notifier = FakeNotifier()
+        self.activities.usage_notifier = notifier  # type: ignore[assignment]
+        self.provider.finish_log = '{"x":1}\n'
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        await self.implement()
+        self.assertEqual(self.provider.fed, [stream(RESULT_EVENT_OK), '{"x":1}\n\n'])
+        self.assertEqual(self.provider.calls, ["prepare", "finish", "limit"])
+
+    async def test_run_session_command_exit_still_records_and_reraises(self) -> None:
+        self.provider.finish_log = "log final"
+        self.activities.token_store = self.store
+        FakeSandbox.instance.commands.fail = {"claude -p": ("saida", "erro", 1)}
+        with mock.patch.object(self.store, "record") as record:
+            with self.assertRaises(CommandExitException) as caught:
+                await self.implement()
+        self.assertEqual(self.provider.calls, ["prepare", "finish", "limit"])
+        self.assertEqual(self.provider.limit_args, [("saida", "log final")])
+        record.assert_not_called()  # sem uso medido (meter vazio): nada a gravar
+        self.assertEqual(caught.exception.stdout, "saida")
+
+    async def test_command_exit_records_once_when_usage_exists(self) -> None:
+        self.activities.token_store = self.store
+        self.provider.finish_log = stream(INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK)
+        FakeSandbox.instance.commands.fail = {"claude -p": ("", "erro", 1)}
+        with mock.patch.object(self.store, "record") as record:
+            with self.assertRaises(CommandExitException):
+                await self.implement()
+        record.assert_called_once()
+
+    async def test_usage_limit_raised_after_recording(self) -> None:
+        self.activities.token_store = self.store
+        self.provider.limit_error = usage_limit_error("codex", 1796241185, "limite")
+        FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK)
+        with self.assertRaises(ApplicationError) as caught:
+            await self.implement()
+        self.assertEqual(caught.exception.type, "ProviderUsageLimit")
+        self.assertTrue(caught.exception.non_retryable)
+        self.assertEqual(
+            self.store.issue_usage("abc").stages["implement"].tokens, TokenCounts(4, 175, 40261, 37118)
+        )
+
+    async def test_implement_plan_and_resolve_conflicts_prepare_sandbox(self) -> None:
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        await self.implement()
+        self.assertEqual(self.provider.calls.count("prepare"), 1)
+        self.provider.calls.clear()
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        FakeSandbox.instance.commands.responses = {"--diff-filter=U": "a.py\n"}
+        await self.env.run(
+            self.activities.resolve_conflicts,
+            ResolveConflictsRequest("sbx-1", ISSUE, TARGET, "main"),
+        )
+        self.assertEqual(self.provider.calls.count("prepare"), 1)
+
+    async def test_generate_plan_with_output_outside_repo_copies_into_repo(self) -> None:
+        out = "/home/user/plan-out/ENG-12.md"
+        self.provider.out_path = out
+        files = FakeSandbox.instance.files
+
+        def on_run(cmd: str) -> None:
+            if "claude -p" in cmd:
+                files.written[out] = "# Plano fora"
+
+        FakeSandbox.instance.commands.on_run = on_run
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        plan = await self.env.run(
+            self.activities.generate_plan, PlanRequest(sandbox_id="sbx-1", issue=ISSUE)
+        )
+        self.assertEqual(plan, "# Plano fora")
+        self.assertEqual(files.written[PLAN_FILE], "# Plano fora")
+        prompt = files.written["/home/user/prompt.md"]
+        self.assertIn(out, prompt)
+        self.assertIn("/home/user/repo", prompt)
+        self.assertTrue(
+            any("mkdir -p" in r["cmd"] and "/home/user/plan-out" in r["cmd"]
+                for r in FakeSandbox.instance.commands.runs)
+        )
+
+
+class TestPlanPromptOutputPath(unittest.TestCase):
+    def test_default_unchanged(self) -> None:
+        self.assertNotIn("só leitura", build_plan_prompt(ISSUE))
+
+    def test_output_path(self) -> None:
+        prompt = build_plan_prompt(ISSUE, output_path="/home/user/o/ENG-12.md")
+        self.assertIn("Salve o plano exatamente em `/home/user/o/ENG-12.md`", prompt)
+        self.assertIn("`/home/user/repo` (só leitura)", prompt)
 
 
 class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):

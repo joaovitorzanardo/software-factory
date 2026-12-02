@@ -3,8 +3,12 @@
 import re
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Protocol
 
+from temporalio.exceptions import ApplicationError
+
+import software_factory.orchestration as orchestration
 from software_factory.orchestration.models import SessionResult, UsageAlert
 from software_factory.orchestration.token_usage import SessionUsage
 
@@ -16,6 +20,11 @@ SECRET_RE = re.compile(
     r"|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|e2b_[A-Za-z0-9]{20,}"
     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@))"
 )
+# Tipo do ApplicationError que o provedor levanta quando a sessão bate o limite de uso da conta.
+PROVIDER_USAGE_LIMIT = "ProviderUsageLimit"
+# Skills do superpowers (writing-plans, systematic-debugging, ...) vendorizadas, sem instalar
+# plugin via rede.
+SKILLS_SOURCE_DIR = Path(orchestration.__file__).parent / "skills"
 
 
 class Tool(StrEnum):
@@ -34,16 +43,21 @@ class Access:
     extra_tools: tuple[Tool, ...] = ()  # só leitura: ferramentas além de ler/buscar/skills, na ordem
     editable_file: str | None = None  # só leitura: caminho absoluto do único arquivo editável
     disallowed_tools: tuple[Tool, ...] = ()  # escrita: ferramentas tiradas
+    output_dir: str | None = None  # só leitura: diretório gravável fora do repo
 
     def __post_init__(self) -> None:
-        if self.writes_code and (self.extra_tools or self.editable_file):
-            raise ValueError("sessão de escrita não leva extra_tools nem editable_file")
+        if self.writes_code and (self.extra_tools or self.editable_file or self.output_dir):
+            raise ValueError("sessão de escrita não leva extra_tools, editable_file nem output_dir")
         if not self.writes_code and self.disallowed_tools:
             raise ValueError("sessão só leitura não leva disallowed_tools")
 
 
-def read_only(*extra: Tool, editable_file: str | None = None) -> Access:
-    return Access(writes_code=False, extra_tools=extra, editable_file=editable_file)
+def read_only(
+    *extra: Tool, editable_file: str | None = None, output_dir: str | None = None
+) -> Access:
+    return Access(
+        writes_code=False, extra_tools=extra, editable_file=editable_file, output_dir=output_dir
+    )
 
 
 def write(*, disallowed: tuple[Tool, ...] = ()) -> Access:
@@ -63,18 +77,28 @@ class UsageMonitor(Protocol):
 class AIProvider(Protocol):
     """Provedor que roda uma sessão de IA headless no sandbox.
 
-    `parse_result` e `parse_session_result` levantam `ApplicationError` quando a sessão falha: são
-    o ponto onde o provedor transforma o stream num erro (a PER-20 vai levantar ali o erro de
-    limite de uso). `stop_session` encerra o processo da sessão no sandbox (checkpoint da PER-19).
+    `parse_result` e `parse_session_result` levantam `ApplicationError` quando a sessão falha.
+    `prepare_sandbox` (idempotente) instala o que a sessão precisa no sandbox. `output_path` diz
+    onde a sessão grava um arquivo que o orquestrador lê (pode ficar fora do repo).
+    `finish_session` devolve JSONL extra do fim da sessão para o meter e o monitor (nunca levanta)
+    e `check_usage_limit` levanta `usage_limit_error` se a sessão bateu o limite da conta.
+    `stop_session` encerra o processo da sessão no sandbox (checkpoint da PER-19).
     """
 
+    name: str
     skills_dir: str
 
     def sandbox_env(self) -> dict[str, str]: ...
 
     def command(self, prompt_path: str, access: Access) -> str: ...
 
-    async def install_skills(self, sandbox: Any) -> None: ...
+    async def prepare_sandbox(self, sandbox: Any) -> None: ...
+
+    def output_path(self, editable_file: str) -> str: ...
+
+    async def finish_session(self, sandbox: Any, meter: SessionMeter) -> str: ...
+
+    def check_usage_limit(self, stdout: str, log: str) -> None: ...
 
     def token_meter(self) -> SessionMeter: ...
 
@@ -91,3 +115,22 @@ def redact(text: str) -> str:
     """Troca por `[redigido]` o que parece token (GitHub, Anthropic, Linear, E2B, URL com
     credencial): o resumo da sessão vai para o histórico do Temporal e para o Linear."""
     return SECRET_RE.sub("[redigido]", text)
+
+
+async def write_vendored_skills(sandbox: Any, dest_dir: str) -> None:
+    """Copia as skills vendorizadas para `dest_dir` no sandbox."""
+    for source in sorted(SKILLS_SOURCE_DIR.rglob("*")):
+        if source.is_dir() or "__pycache__" in source.parts:
+            continue
+        relative = source.relative_to(SKILLS_SOURCE_DIR).as_posix()
+        await sandbox.files.write(f"{dest_dir}/{relative}", source.read_text())
+
+
+def usage_limit_error(provider: str, resets_at: int | None, message: str) -> ApplicationError:
+    """Erro sem retry: a conta do provedor bateu o limite de uso (`resets_at` em epoch s)."""
+    return ApplicationError(
+        redact(message)[:SESSION_SUMMARY_CAP],
+        {"provider": provider, "resets_at": resets_at},
+        type=PROVIDER_USAGE_LIMIT,
+        non_retryable=True,
+    )

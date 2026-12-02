@@ -54,7 +54,7 @@ Software factory experimental (fase de teste). O objetivo é automatizar o ciclo
 - **Planejamento:** skill `writing-plans` do superpowers 7.0.0, vendorizada em
   `orchestration/skills/` (MIT) e copiada para `~/.claude/skills/` no sandbox — sem instalar plugin via rede.
 - **Correção de testes vermelhos:** skill `systematic-debugging` do superpowers 7.0.2, vendorizada
-  ao lado (MIT); `install_skills` copia tudo que está em `orchestration/skills/`.
+  ao lado (MIT); `prepare_sandbox` (`write_vendored_skills`) copia tudo que está em `orchestration/skills/`.
 - **Aviso de uso da sessão:** email por SMTP com `smtplib` (stdlib, STARTTLS; ex.: Gmail com senha
   de app), opcional (sem `SMTP_HOST` fica desligado). Só com `CLAUDE_CODE_OAUTH_TOKEN`: toda sessão do
   Claude (menos `run_tests`) lê os `rate_limit_event` do stream-json e, com a janela `five_hour` em
@@ -90,7 +90,7 @@ src/software_factory/
                       # TokenProvider e GitHubClients/github_clients (um client por repo)
   providers/
     base.py           # AIProvider (Protocol), Access/Tool (read_only, write), SessionMeter, UsageMonitor, redact
-    claude_code.py    # ClaudeCodeProvider: comando `claude -p`, install_skills, parse_result/parse_session_result,
+    claude_code.py    # ClaudeCodeProvider: comando `claude -p`, prepare_sandbox, parse_result/parse_session_result,
                       # stop_session (pkill); SKILLS_DIR, BYPASS_PERMISSIONS
     claude_stream.py  # stream-json do Claude: TokenMeter (tokens, custo, modelo, janela) e UsageWatcher (rate_limit_event → UsageAlert)
   orchestration/

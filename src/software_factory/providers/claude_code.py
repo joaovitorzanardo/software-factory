@@ -2,12 +2,10 @@
 
 import json
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
 from temporalio.exceptions import ApplicationError
 
-import software_factory.orchestration as orchestration
 from software_factory.config import FactorySettings
 from software_factory.orchestration.models import Denial, SessionResult
 from software_factory.providers import claude_stream
@@ -15,13 +13,12 @@ from software_factory.providers.base import (
     DENIAL_PATH_CAP,
     SESSION_SUMMARY_CAP,
     Access,
+    SessionMeter,
     Tool,
     redact,
+    write_vendored_skills,
 )
 
-# Skills do superpowers (writing-plans, systematic-debugging, ...) vendorizadas, sem instalar
-# plugin via rede.
-SKILLS_SOURCE_DIR = Path(orchestration.__file__).parent / "skills"
 SKILLS_DIR = "/home/user/.claude/skills"
 # Sessões que escrevem código: bypass, porque `--allowedTools` não libera caminhos protegidos do
 # Claude Code (`.claude/`, ...) e em `-p` a escrita neles é negada. Elas já têm Bash irrestrito
@@ -84,6 +81,7 @@ def parse_session_result(stdout: str, repo_dir: str) -> SessionResult:
 
 
 class ClaudeCodeProvider:
+    name = "claude"
     skills_dir = SKILLS_DIR
 
     def __init__(self, auth_env: Mapping[str, str], repo_dir: str) -> None:
@@ -113,13 +111,18 @@ class ClaudeCodeProvider:
         tools.extend(_TOOL_NAMES[t] for t in access.extra_tools)
         return cmd + f' --allowedTools "{",".join(tools)}"'
 
-    async def install_skills(self, sandbox: Any) -> None:
+    async def prepare_sandbox(self, sandbox: Any) -> None:
         """Copia as skills vendorizadas para ~/.claude/skills/ do sandbox."""
-        for source in sorted(SKILLS_SOURCE_DIR.rglob("*")):
-            if source.is_dir() or "__pycache__" in source.parts:
-                continue
-            relative = source.relative_to(SKILLS_SOURCE_DIR).as_posix()
-            await sandbox.files.write(f"{SKILLS_DIR}/{relative}", source.read_text())
+        await write_vendored_skills(sandbox, SKILLS_DIR)
+
+    def output_path(self, editable_file: str) -> str:
+        return editable_file
+
+    async def finish_session(self, sandbox: Any, meter: SessionMeter) -> str:
+        return ""
+
+    def check_usage_limit(self, stdout: str, log: str) -> None:
+        """No-op: a detecção do limite do Claude é da PER-20."""
 
     def token_meter(self) -> claude_stream.TokenMeter:
         return claude_stream.TokenMeter()

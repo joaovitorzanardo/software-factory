@@ -90,18 +90,24 @@ def plan_access(identifier: str) -> Access:
 
 
 # Análise da falha: pode rodar testes e escrever em FIX_DIR; as mudanças no repo são descartadas.
-ANALYZE_ACCESS = read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL)
+ANALYZE_ACCESS = read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL, output_dir=FIX_DIR)
 # Sessões que escrevem código (implement_plan, implement_fix, resolve_conflicts,
 # implement_review_fix): bypass no Claude (ver BYPASS_PERMISSIONS em providers/claude_code.py).
 WRITE_ACCESS = write()
 
 
-def build_plan_prompt(issue: PlanIssueInput) -> str:
-    path = plan_path(issue.identifier)
+def build_plan_prompt(issue: PlanIssueInput, output_path: str | None = None) -> str:
+    if output_path:
+        where = (
+            f"- Salve o plano exatamente em `{output_path}` (substitui o caminho padrão da skill)."
+            f"\n- O repositório está em `{REPO_DIR}` (só leitura)."
+        )
+    else:
+        where = f"- Salve o plano exatamente em `{plan_path(issue.identifier)}` (substitui o caminho padrão da skill)."
     return f"""Use a skill `writing-plans` para escrever o plano de implementação da issue abaixo.
 
 - A issue é a spec: no campo **Spec:** do cabeçalho, use "Issue {issue.identifier} ({issue.url or "-"})".
-- Salve o plano exatamente em `{path}` (substitui o caminho padrão da skill).
+{where}
 - Não altere nenhum outro arquivo.
 - Pule a seção "Execution Handoff": não faça perguntas; termine assim que o plano
   estiver salvo e revisado.
@@ -332,9 +338,18 @@ class SandboxActivities:
             except Exception:
                 activity.logger.warning("falha ao ler o uso da sessão", exc_info=True)
 
+        stdout, failure, result = "", None, None
+        log = ""
         try:
-            return await _run_with_heartbeat(sandbox, cmd, timeout, on_line=on_line)
+            result = await _run_with_heartbeat(sandbox, cmd, timeout, on_line=on_line)
+            stdout = result.stdout
+        except CommandExitException as error:
+            stdout, failure = error.stdout or "", error
         finally:
+            # Também em timeout e cancelamento: o log final ainda conta tokens e uso.
+            log = await self._finish(sandbox, meter)
+            if log:
+                on_line(log + "\n")
             await self._record_session(meter, info)
             if tasks:
                 # O aviso nunca derruba a sessão: erros e demora ficam só no log.
@@ -346,6 +361,18 @@ class SandboxActivities:
                         activity.logger.warning(
                             "aviso de uso falhou: %r", task.exception()
                         )
+        self.provider.check_usage_limit(stdout, log)
+        if failure:
+            raise failure
+        return result
+
+    async def _finish(self, sandbox: Any, meter: SessionMeter) -> str:
+        """JSONL extra do fim da sessão; nunca levanta."""
+        try:
+            return await self.provider.finish_session(sandbox, meter)
+        except Exception:
+            activity.logger.warning("falha ao ler o fim da sessão", exc_info=True)
+            return ""
 
     async def _record_session(self, meter: SessionMeter, info: Any) -> None:
         """Grava o uso da sessão; nunca levanta (timeout e erro da sessão também gravam)."""
@@ -410,21 +437,33 @@ class SandboxActivities:
     @activity.defn
     async def generate_plan(self, request: PlanRequest) -> str:
         path = plan_path(request.issue.identifier)
+        repo_file = f"{REPO_DIR}/{path}"
+        out = self.provider.output_path(repo_file)
         sandbox = await self._connect(request.sandbox_id)
-        await self.provider.install_skills(sandbox)
+        await self.provider.prepare_sandbox(sandbox)
         # Plano de uma tentativa anterior: o Write do Claude exigiria Read antes; recomeça limpo.
-        if await sandbox.files.exists(f"{REPO_DIR}/{path}"):
-            await sandbox.files.remove(f"{REPO_DIR}/{path}")
-        await sandbox.files.write(PROMPT_PATH, build_plan_prompt(request.issue))
+        if await sandbox.files.exists(out):
+            await sandbox.files.remove(out)
+        if out != repo_file:
+            await sandbox.commands.run(
+                f"mkdir -p {shlex.quote(out.rsplit('/', 1)[0])}", timeout=GIT_COMMAND_TIMEOUT_S
+            )
+        await sandbox.files.write(
+            PROMPT_PATH,
+            build_plan_prompt(request.issue, output_path=out if out != repo_file else None),
+        )
         result = await self._run_session(
             sandbox, PROMPT_PATH, plan_access(request.issue.identifier), PLAN_COMMAND_TIMEOUT_S
         )
         # O texto final do Claude é só um resumo; o plano é o arquivo salvo.
         self.provider.parse_result(result.stdout)
         try:
-            return await sandbox.files.read(f"{REPO_DIR}/{path}")
+            text = await sandbox.files.read(out)
         except FileNotFoundException:
             raise ApplicationError(f"Claude Code não salvou o plano em {path}") from None
+        if out != repo_file:
+            await sandbox.files.write(repo_file, text)
+        return text
 
     @activity.defn
     async def commit_plan(self, request: CommitPlanRequest) -> str:
@@ -502,6 +541,7 @@ class SandboxActivities:
     @activity.defn
     async def implement_plan(self, request: ImplementRequest) -> SessionResult:
         sandbox = await self._connect(request.sandbox_id)
+        await self.provider.prepare_sandbox(sandbox)
         await sandbox.files.write(
             IMPLEMENT_PROMPT_PATH,
             build_implement_prompt(
@@ -517,7 +557,7 @@ class SandboxActivities:
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         """Acha a causa raiz da falha e escreve o plano de correção (ou uma pergunta)."""
         sandbox = await self._connect(request.sandbox_id)
-        await self.provider.install_skills(sandbox)
+        await self.provider.prepare_sandbox(sandbox)
         # Retry e sessões novas não herdam arquivos velhos de análise.
         await sandbox.commands.run(
             f"rm -rf {FIX_DIR} && mkdir -p {FIX_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -550,7 +590,7 @@ class SandboxActivities:
     @activity.defn
     async def implement_fix(self, request: FixRequest) -> SessionResult:
         sandbox = await self._connect(request.sandbox_id)
-        await self.provider.install_skills(sandbox)
+        await self.provider.prepare_sandbox(sandbox)
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
         await sandbox.files.write(FIX_PLAN_PATH, request.plan)
         await sandbox.files.write(
@@ -591,6 +631,7 @@ class SandboxActivities:
         conflicted = await lines(unmerged)
         if not conflicted:
             return ConflictResolution()
+        await self.provider.prepare_sandbox(sandbox)
         await sandbox.files.write(
             CONFLICT_PROMPT_PATH, build_resolve_conflicts_prompt(request, conflicted)
         )
