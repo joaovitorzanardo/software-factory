@@ -8,14 +8,11 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from software_factory.orchestration.activities import (
-    BYPASS_PERMISSIONS,
     GIT_COMMAND_TIMEOUT_S,
     IMPLEMENT_COMMAND_TIMEOUT_S,
     REPO_DIR,
+    WRITE_ACCESS,
     SandboxActivities,
-    install_skills,
-    parse_result,
-    parse_session_result,
 )
 from software_factory.orchestration.models import (
     ReviewFixRequest,
@@ -35,6 +32,7 @@ from software_factory.orchestration.review_prompts import (
     parse_review,
     sensitive_files,
 )
+from software_factory.providers.base import Tool, read_only
 
 CORRECTNESS_PROMPT_PATH = "/home/user/review-correctness-prompt.md"
 SECURITY_PROMPT_PATH = "/home/user/review-security-prompt.md"
@@ -43,32 +41,10 @@ REVIEW_FIX_PROMPT_PATH = "/home/user/review-fix-prompt.md"
 # Cabe no sandbox de 55 min: clone + fetch + lentes em paralelo + triagem.
 REVIEW_LENS_TIMEOUT_S = 12 * 60
 REVIEW_TRIAGE_TIMEOUT_S = 10 * 60
-REVIEW_TOOLS = "Read,Grep,Glob,Skill,Bash,Write"
+# Lentes e triagem: só leitura, com Bash (git diff) e Write (arquivos em REVIEW_DIR).
+REVIEW_ACCESS = read_only(Tool.SHELL, Tool.WRITE)
 # O SHA vai para comando shell e prompts: só hex.
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
-
-
-def _claude_command(prompt_path: str, tools: str) -> str:
-    return (
-        f"cat {prompt_path} | claude -p --output-format stream-json --verbose"
-        f' --allowedTools "{tools}"'
-    )
-
-
-def review_lens_command(prompt_path: str) -> str:
-    return _claude_command(prompt_path, REVIEW_TOOLS)
-
-
-def review_triage_command() -> str:
-    return _claude_command(TRIAGE_PROMPT_PATH, REVIEW_TOOLS)
-
-
-def review_fix_command() -> str:
-    # Escreve código como a correção do loop: bypass (ver BYPASS_PERMISSIONS).
-    return (
-        f"cat {REVIEW_FIX_PROMPT_PATH} | claude -p --output-format stream-json --verbose"
-        f" {BYPASS_PERMISSIONS}"
-    )
 
 
 class ReviewActivities:
@@ -81,7 +57,7 @@ class ReviewActivities:
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await install_skills(sandbox)
+        await self.sandbox.provider.install_skills(sandbox)
         # Retry e rodadas novas não herdam relatórios velhos.
         await sandbox.commands.run(
             f"rm -rf {REVIEW_DIR} && mkdir -p {REVIEW_DIR}", timeout=GIT_COMMAND_TIMEOUT_S
@@ -108,7 +84,7 @@ class ReviewActivities:
 
         lenses = [
             asyncio.create_task(
-                self.sandbox._run_claude(sandbox, review_lens_command(path), REVIEW_LENS_TIMEOUT_S)
+                self.sandbox._run_session(sandbox, path, REVIEW_ACCESS, REVIEW_LENS_TIMEOUT_S)
             )
             for path in (CORRECTNESS_PROMPT_PATH, SECURITY_PROMPT_PATH)
         ]
@@ -119,15 +95,15 @@ class ReviewActivities:
             for task in lenses:
                 task.cancel()
         for result in results:
-            parse_result(result.stdout)
+            self.sandbox.provider.parse_result(result.stdout)
         for path in (CORRECTNESS_PATH, SECURITY_PATH):
             if not await sandbox.files.exists(path):
                 raise ApplicationError(f"Claude Code não salvou o relatório em {path}")
 
-        result = await self.sandbox._run_claude(
-            sandbox, review_triage_command(), REVIEW_TRIAGE_TIMEOUT_S
+        result = await self.sandbox._run_session(
+            sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
         )
-        parse_result(result.stdout)
+        self.sandbox.provider.parse_result(result.stdout)
         try:
             text = await sandbox.files.read(REVIEW_JSON_PATH)
         except FileNotFoundException:
@@ -141,12 +117,12 @@ class ReviewActivities:
         """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
         negativas de permissão."""
         sandbox = await self.sandbox._connect(request.sandbox_id)
-        await install_skills(sandbox)
+        await self.sandbox.provider.install_skills(sandbox)
         await sandbox.files.write(
             REVIEW_FIX_PROMPT_PATH,
             build_review_fix_prompt(request, request.target.test_command),
         )
-        result = await self.sandbox._run_claude(
-            sandbox, review_fix_command(), IMPLEMENT_COMMAND_TIMEOUT_S
+        result = await self.sandbox._run_session(
+            sandbox, REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
-        return parse_session_result(result.stdout)
+        return self.sandbox.provider.parse_session_result(result.stdout)

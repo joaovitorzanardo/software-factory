@@ -3,11 +3,8 @@ import unittest
 from typing import Any
 
 from software_factory.orchestration.models import UsageAlert
-from software_factory.orchestration.usage import (
-    UsageWatcher,
-    session_usage,
-    usage_alert_workflow_id,
-)
+from software_factory.orchestration.usage import usage_alert_workflow_id
+from software_factory.providers.claude_stream import UsageWatcher, session_usage
 
 RESET = 1795440000
 

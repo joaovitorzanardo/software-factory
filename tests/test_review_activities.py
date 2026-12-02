@@ -10,9 +10,10 @@ from temporalio.testing import ActivityEnvironment
 from software_factory.orchestration.activities import (
     IMPLEMENT_COMMAND_TIMEOUT_S,
     REPO_DIR,
-    SKILLS_DEST_DIR,
     SandboxActivities,
 )
+from software_factory.providers.claude_code import SKILLS_DIR as SKILLS_DEST_DIR
+from software_factory.providers.claude_code import ClaudeCodeProvider
 from software_factory.orchestration.models import (
     Denial,
     RepoTarget,
@@ -275,9 +276,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.denied, (Denial("Edit", ".claude/commands/research-week.md"),))
 
     async def test_install_skills_copies_review_skills(self) -> None:
-        from software_factory.orchestration.activities import install_skills
-
-        await install_skills(FakeSandbox.instance)
+        await ClaudeCodeProvider({}, REPO_DIR).install_skills(FakeSandbox.instance)
         written = FakeSandbox.instance.files.written
         for path in (
             "requesting-code-review/SKILL.md",

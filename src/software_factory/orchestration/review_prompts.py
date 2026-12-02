@@ -6,7 +6,6 @@ from typing import Any
 from temporalio.exceptions import ApplicationError
 
 from software_factory.orchestration.activities import (
-    SKILLS_DEST_DIR,
     _clarifications_section,
     _fence,
     _issue_section,
@@ -14,6 +13,7 @@ from software_factory.orchestration.activities import (
     PROTECTED_AGENT_CONFIG,
     plan_path,
 )
+from software_factory.providers.claude_code import SKILLS_DIR as SKILLS_DEST_DIR
 from software_factory.orchestration.models import (
     REVIEW_DECISIONS,
     REVIEW_LENSES,
