@@ -392,4 +392,61 @@ exec' || true`.
 
 ## Skills
 
+**Resposta:** o Codex lê `SKILL.md` nativamente, sem feature flag: skills em
+`$CODEX_HOME/skills/<nome>/SKILL.md` aparecem na lista de skills e o modelo lê o arquivo quando o
+prompt pede a skill. As skills vendorizadas funcionam como estão (mesmo frontmatter `name` /
+`description`). Não foi preciso embutir no prompt nem usar `AGENTS.md`. Atenção: sem
+`--disable plugins`, o Codex baixa os **plugins da conta ChatGPT** para o sandbox.
+
+**Comando testado** (um sandbox, as skills `writing-plans` e `systematic-debugging` extraídas em
+`$CODEX_HOME/skills/`):
+
+```bash
+tar xzf skills.tgz -C $CODEX_HOME/skills
+echo "$P" | codex exec --json --disable plugins --sandbox read-only -
+```
+
+Prompt: "Quais skills você tem disponíveis? ... use a skill writing-plans para planejar: adicionar
+um endpoint GET /version ... entregue o plano completo na mensagem final."
+
+**Saída relevante:**
+
+- Primeiro comando: `cat /home/user/.codex-factory/skills/writing-plans/SKILL.md`.
+- Mensagem final: "Skills disponíveis: `imagegen`, `openai-docs`, `skill-creator`,
+  `skill-installer`, `systematic-debugging`, `writing-plans`", seguida do plano. As quatro primeiras
+  são **skills de sistema** embutidas no binário, que o Codex instala em `$CODEX_HOME/skills/.system`
+  (`codex-rs/skills/src/lib.rs`, `install_system_skills`).
+- Com `--disable plugins`, `$CODEX_HOME/plugins` não existe depois da sessão. **Sem** a flag (todas
+  as sessões das Tasks 4 a 6), o Codex baixou os plugins remotos da conta para
+  `$CODEX_HOME/plugins/cache/openai-curated-remote/` (aqui, `superpowers/7.0.1`), e o modelo abriu
+  `using-superpowers/SKILL.md` e `verification-before-completion` por conta própria em sessões que
+  não pediam skill nenhuma. Isso muda o comportamento conforme a conta de quem roda o worker.
+
+**Ponta a ponta do planejamento** (prompt real de `build_plan_prompt`, issue fictícia `SPK-1`
+"Endpoint GET /version", com o caminho trocado para `/home/user/plan-out/SPK-1.md` e a linha "O
+repositório está em `/home/user/repo` (só leitura)"; modo da Task 6):
+
+```bash
+cat plan_prompt.md | codex exec --json --disable plugins --skip-git-repo-check -C /home/user/plan-out --sandbox workspace-write -o last.txt -
+```
+
+Exit 0. `SPK-1.md` (69 linhas) em `/home/user/plan-out`, `git status --porcelain` do repo vazio, o
+`SKILL.md` lido no stream. Estrutura da skill: título `# GET /version Implementation Plan`, o bloco
+"> **For agentic workers:** REQUIRED SUB-SKILL: ...", `**Goal:**`, `**Architecture:**`,
+`**Tech Stack:**`, `**Spec:** Issue SPK-1 (-)`, `## Global Constraints`, `## Review Focus` e 6 passos
+`- [ ]`. Diferença: a tarefa veio como `### Tarefa 1 — ...` em vez de `### Task 1: ...` (o modelo
+traduziu o cabeçalho). Tokens: 97 484 de entrada (79 232 em cache), 1 166 de saída.
+
+**Análise de falha** (`systematic-debugging`, `-C /home/user/fix --skip-git-repo-check --sandbox
+workspace-write`, prompt com um `test_command` que falha por falta de `VERSION`): exit 0,
+`analysis.md` (13 linhas: reprodução, causa confirmada com `git ls-tree`, hipótese verificada num
+diretório temporário) e `plan.md` (11 linhas) em `/home/user/fix`, repo intacto. A leitura do
+`SKILL.md` aparece no rollout, mas **não** no `--json` (mesma lacuna da seção Permissões).
+
+**Implicação para a PER-39:** o `install_skills` do Codex copia `orchestration/skills/*` para
+`$CODEX_HOME/skills/` (o mesmo código do Claude com outra raiz), e toda sessão leva `--disable
+plugins`. As skills não entram no prompt (o tamanho do prompt não muda; os `SKILL.md` somam ~29 KB
+se um dia precisarem ir embutidos). Se o cabeçalho `### Task N:` importar para alguém, o prompt do
+plano pede o cabeçalho em inglês.
+
 ## Comando de referência
