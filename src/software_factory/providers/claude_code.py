@@ -15,6 +15,7 @@ from software_factory.providers.base import (
     SessionMeter,
     Tool,
     redact,
+    usage_limit_error,
     write_vendored_skills,
 )
 
@@ -117,7 +118,11 @@ class ClaudeCodeProvider:
         return ""
 
     def check_usage_limit(self, stdout: str, log: str) -> None:
-        """No-op: a detecção do limite do Claude é da PER-20."""
+        """Levanta `ProviderUsageLimit` se o stream-json mostra que a conta bateu o limite."""
+        found = claude_stream.usage_limit(stdout)
+        if found is not None:
+            message, resets_at = found
+            raise usage_limit_error(self.name, resets_at, message)
 
     def token_meter(self) -> claude_stream.TokenMeter:
         return claude_stream.TokenMeter()
