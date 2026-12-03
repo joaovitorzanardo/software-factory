@@ -80,6 +80,8 @@ from software_factory.orchestration.models import (
     ResolveConflictsRequest,
     RunTestsRequest,
     SessionResult,
+    ProviderAvailability,
+    ProviderAvailabilityRequest,
     StopSessionRequest,
     TestRunResult,
     UsageAlert,
@@ -865,6 +867,14 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
             result = await self.implement()
         self.assertIsNotNone(result)
 
+    async def test_availability_with_fixed_provider_blocks_the_failed_one(self) -> None:
+        reset = int(time.time()) + 3600
+        result = await self.env.run(
+            self.activities.provider_availability,
+            ProviderAvailabilityRequest("claude", "five_hour", reset),
+        )
+        self.assertEqual(result, ProviderAvailability(None, None, reset, False, ("claude",)))
+
     async def test_without_limit_store_nothing_is_recorded(self) -> None:
         self.provider.limit_error = usage_limit_error("claude", None, "l", reason=LimitReason.API_CREDIT)
         FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
@@ -1198,6 +1208,47 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         await env.run(activities.stop_session, StopSessionRequest("sbx-1"))
         cmds = [r["cmd"] for r in FakeSandbox.instance.commands.runs]
         self.assertEqual(len([c for c in cmds if "pkill" in c]), 1)
+
+    async def test_availability_points_to_fallback_after_primary_limit(self) -> None:
+        activities, env, _, _ = self.failover_activities()
+        reset = int(time.time()) + 3600
+        result = await env.run(
+            activities.provider_availability,
+            ProviderAvailabilityRequest("claude", "five_hour", reset),
+        )
+        self.assertEqual(result, ProviderAvailability("codex", "claude", None, False, ("claude",)))
+
+    async def test_availability_treats_failed_provider_as_blocked_without_store(self) -> None:
+        registry = registry_for(SETTINGS)
+        registry.save_config(ProviderConfig("claude"))
+        activities = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry)
+        reset = int(time.time()) + 3600
+        result = await self.env.run(
+            activities.provider_availability,
+            ProviderAvailabilityRequest("claude", "five_hour", reset),
+        )
+        self.assertEqual(result, ProviderAvailability(None, None, reset, False, ("claude",)))
+
+    async def test_availability_drops_implausible_failed_reset(self) -> None:
+        registry = registry_for(SETTINGS)
+        activities = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry)
+        result = await self.env.run(
+            activities.provider_availability,
+            ProviderAvailabilityRequest("claude", "bogus", int(time.time() * 1000)),
+        )
+        self.assertIsNone(result.provider)
+        self.assertIsNone(result.resets_at)
+        self.assertTrue(result.credit_retry)
+
+    async def test_availability_without_failed_provider_reads_store(self) -> None:
+        activities, env, _, limits = self.failover_activities()
+        self.record_limit(limits, "claude", 3600)
+        self.record_limit(limits, "codex", 7200)
+        result = await env.run(
+            activities.provider_availability, ProviderAvailabilityRequest(None, "unknown", None)
+        )
+        self.assertIsNone(result.provider)
+        self.assertEqual(result.blocked, ("claude", "codex"))
 
     def test_requires_provider_or_registry(self) -> None:
         with self.assertRaises(ValueError):

@@ -167,6 +167,26 @@ class TestRunResult:
 
 
 @dataclass(frozen=True)
+class ProviderAvailabilityRequest:
+    """O limite que acabou de acontecer (dos `details` do erro); vale mesmo se não foi gravado."""
+
+    failed_provider: str | None
+    failed_reason: str
+    failed_resets_at: int | None
+
+
+@dataclass(frozen=True)
+class ProviderAvailability:
+    """Provedor elegível agora (PER-41): espelho serializável de `ProviderChoice`."""
+
+    provider: str | None
+    failover_from: str | None
+    resets_at: int | None
+    credit_retry: bool
+    blocked: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class StopSessionRequest:
     """Encerra o processo da IA no sandbox antes do checkpoint de uma sessão interrompida."""
 

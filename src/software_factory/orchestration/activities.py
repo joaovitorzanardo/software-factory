@@ -31,12 +31,14 @@ from software_factory.providers.base import (
     usage_limit_error,
     write,
 )
-from software_factory.providers.config_store import MasterKeyMissing
+from software_factory.providers.config_store import MasterKeyMissing, ProviderConfig
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.providers.secrets import SecretDecryptError
 from software_factory.providers.selection import ProviderChoice, choose_provider
 from software_factory.orchestration.models import (
+    ProviderAvailability,
+    ProviderAvailabilityRequest,
     AnalyzeRequest,
     CloneBranchRequest,
     CloneRepoRequest,
@@ -380,6 +382,13 @@ async def prepare_with_heartbeat(provider: AIProvider, sandbox: Any) -> None:
         await provider.prepare_sandbox(sandbox)
 
 
+def _plausible_reset(resets_at: int | None, now: datetime) -> int | None:
+    """`resets_at` ausente, passado ou além de `USAGE_LIMIT_MAX_AHEAD` (ms, lixo) vira None."""
+    if resets_at is not None and now.timestamp() < resets_at <= (now + USAGE_LIMIT_MAX_AHEAD).timestamp():
+        return resets_at
+    return None
+
+
 @dataclass(frozen=True)
 class SessionProvider:
     """Provedor escolhido para a sessão; `failover_from` é o primário pulado por limite (PER-41)."""
@@ -427,7 +436,9 @@ class SandboxActivities:
         `failed` sobrepõe o limite gravado do seu provedor: o erro que acabou de acontecer vale
         mesmo se não foi gravado. Com `provider` fixo (testes), devolve sempre ele."""
         if self._provider is not None:
-            return ProviderChoice(self._provider.name, None, None, False, ())
+            config = ProviderConfig(self._provider.name)
+            fixed = {failed.provider: failed} if failed is not None else {}
+            return choose_provider(config, fixed, datetime.now(UTC), usable=lambda _: False)
         assert self.registry is not None
         config = self.registry.config()
         now = datetime.now(UTC)
@@ -555,12 +566,7 @@ class SandboxActivities:
         try:
             info = parse_usage_limit(error)
             now = datetime.now(UTC)
-            resets_at = info.resets_at
-            if resets_at is not None and not (
-                now.timestamp() < resets_at <= (now + USAGE_LIMIT_MAX_AHEAD).timestamp()
-            ):
-                resets_at = None
-            limit = ProviderLimit(provider.name, info.reason, resets_at, now)
+            limit = ProviderLimit(provider.name, info.reason, _plausible_reset(info.resets_at, now), now)
             await asyncio.to_thread(self.limit_store.record, limit)
         except Exception:
             activity.logger.warning("falha ao gravar o limite do provedor", exc_info=True)
@@ -1041,6 +1047,34 @@ class SandboxActivities:
             f"{GIT_NO_HOOKS} push {url} HEAD:refs/heads/{branch}", envs=token_env
         )
         return local_sha
+
+    @activity.defn
+    async def provider_availability(
+        self, request: ProviderAvailabilityRequest
+    ) -> ProviderAvailability:
+        """Qual provedor está elegível depois de um limite (PER-41). O provedor que falhou conta
+        como bloqueado pelo próprio erro, mesmo que o limite não tenha sido gravado."""
+        failed = None
+        if request.failed_provider is not None:
+            now = datetime.now(UTC)
+            try:
+                reason = LimitReason(request.failed_reason)
+            except ValueError:
+                reason = LimitReason.UNKNOWN
+            failed = ProviderLimit(
+                request.failed_provider,
+                reason,
+                _plausible_reset(request.failed_resets_at, now),
+                now,
+            )
+        choice = await asyncio.to_thread(self._choose, failed)
+        return ProviderAvailability(
+            choice.provider,
+            choice.failover_from,
+            choice.resets_at,
+            choice.credit_retry,
+            choice.blocked,
+        )
 
     @activity.defn
     async def stop_session(self, request: StopSessionRequest) -> None:
