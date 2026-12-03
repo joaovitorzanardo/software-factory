@@ -105,6 +105,14 @@ def _error_message(response: httpx.Response) -> str:
     return f"HTTP {response.status_code}"
 
 
+def _is_json(response: httpx.Response) -> bool:
+    try:
+        response.json()
+    except ValueError:
+        return False
+    return True
+
+
 def _json(response: httpx.Response) -> dict[str, Any]:
     try:
         data = response.json()
@@ -172,6 +180,12 @@ class _Tester:
             response = await self.http.get(url, headers=headers, timeout=TIMEOUT_S)
         except httpx.HTTPError as error:
             return self.result(False, message=f"falha de rede: {type(error).__name__}")
+        if response.status_code == 403 and not _is_json(response):
+            # Página de bloqueio (ex.: Cloudflare na frente do chatgpt.com): não é o provedor
+            # recusando a credencial.
+            return self.result(
+                False, message="HTTP 403: bloqueado antes do provedor (resposta não JSON)"
+            )
         if response.status_code in (401, 403):
             return self.result(False, True, _error_message(response))
         if not response.is_success:
@@ -193,7 +207,12 @@ class _Tester:
                 "Authorization": f"Bearer {credential.value}",
                 "anthropic-beta": ANTHROPIC_OAUTH_BETA,
             }
-            return await self.call(ANTHROPIC_PROFILE_URL, headers, profile=True)
+            result = await self.call(ANTHROPIC_PROFILE_URL, headers, profile=True)
+            if not result.auth_error:
+                return result
+            # Token sem o escopo do perfil (ex.: `claude setup-token`): confere a credencial em
+            # /v1/models, sem conta nem plano.
+            return await self.call(ANTHROPIC_MODELS_URL, headers)
         if credential.kind is CredentialKind.API_KEY:
             headers = {"Authorization": f"Bearer {credential.value}"}
             return await self.call(OPENAI_MODELS_URL, headers)

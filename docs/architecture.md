@@ -507,9 +507,12 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   no servidor, sem Temporal:** é interativo e de segundos (`httpx`, timeout 15 s); uma activity
   obrigaria a API a esperar um workflow. Endpoints: `GET api.anthropic.com/v1/models` (`x-api-key`),
   `GET api.anthropic.com/api/oauth/profile` (Bearer + `anthropic-beta: oauth-2025-04-20`; conta em
-  `account.email`, plano de `has_claude_max`/`has_claude_pro` ou `organization.organization_type`),
+  `account.email`, plano de `has_claude_max`/`has_claude_pro` ou `organization.organization_type`; se o perfil
+  recusa, como um token de `claude setup-token` sem esse escopo, confere em `/v1/models` com o mesmo
+  Bearer, sem conta nem plano),
   `GET api.openai.com/v1/models` (Bearer) e, para a conta ChatGPT, conta e plano do `id_token` e
-  `GET chatgpt.com/backend-api/wham/usage` (Bearer + `ChatGPT-Account-Id`). Os endpoints de conta não
+  `GET chatgpt.com/backend-api/wham/usage` (Bearer + `ChatGPT-Account-Id`). 403 sem corpo JSON (página de bloqueio, ex.: Cloudflare) é
+  `test_failed`, não `expired`. Os endpoints de conta não
   foram conferidos com credenciais reais (spike da Task 1 do plano pendente). **A API nunca renova o
   `auth.json` do Codex:** o lock do `CodexAuth` é por processo e renovar aqui correria contra o
   worker e queimaria o refresh token; access token vencido devolve `ok` com aviso e o worker renova

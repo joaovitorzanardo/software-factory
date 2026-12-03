@@ -108,6 +108,32 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.headers["authorization"], f"Bearer {token}")
         self.assertEqual(request.headers["anthropic-beta"], "oauth-2025-04-20")
 
+    async def test_claude_account_profile_refused_falls_back_to_models(self) -> None:
+        responses = [httpx.Response(403, json={"error": {"message": "missing scope"}}), httpx.Response(200, json={"data": []})]
+        token = "sk-ant-oat01-tokentokentoken"
+        result = await self.run_test(cred("claude", "account", token), lambda r: responses.pop(0))
+        self.assertTrue(result.ok)
+        self.assertEqual((result.account, result.plan), (None, None))
+        self.assertEqual([r.url.path for r in self.requests], ["/api/oauth/profile", "/v1/models"])
+        fallback = self.requests[1]
+        self.assertEqual(fallback.headers["authorization"], f"Bearer {token}")
+        self.assertEqual(fallback.headers["anthropic-beta"], "oauth-2025-04-20")
+        self.assertNotIn("x-api-key", fallback.headers)
+
+    async def test_claude_account_refused_twice_is_auth_error(self) -> None:
+        token = "sk-ant-oat01-tokentokentoken"
+        result = await self.run_test(cred("claude", "account", token), lambda r: httpx.Response(401, json={}))
+        self.assertFalse(result.ok)
+        self.assertTrue(result.auth_error)
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_html_403_is_not_auth_error(self) -> None:
+        page = httpx.Response(403, text="<html>Just a moment...</html>", headers={"content-type": "text/html"})
+        result = await self.run_test(cred("codex", "account", auth_json(FUTURE)), lambda r: page)
+        self.assertFalse(result.ok)
+        self.assertFalse(result.auth_error)
+        self.assertEqual(result.message, "HTTP 403: bloqueado antes do provedor (resposta não JSON)")
+
     async def test_codex_api_key_ok(self) -> None:
         result = await self.run_test(cred("codex", "api_key", "sk-proj-abc"), lambda r: httpx.Response(200, json={}))
         self.assertTrue(result.ok)
