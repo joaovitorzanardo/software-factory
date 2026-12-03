@@ -502,8 +502,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   credencial (ou ilegível: chave mestra ausente/errada, com `error`) → `disconnected`; teste da
   **mesma** credencial (impressão digital sha256 de 16 hex; para a conta do Codex, do
   `account_id`/`sub`, porque o `auth.json` muda a cada renovação) que falhou → `expired` se 401/403,
-  senão `test_failed`; senão `connected`. Nenhuma credencial atual tem data de expiração conhecida:
-  "expirada" vem só do teste. Corpos validados à mão (o 422 padrão do FastAPI ecoaria o segredo);
+  senão `test_failed`; senão `connected`. `expires_at` gravado no passado (token do sign-in do Claude,
+  cerca de 1 ano) também dá `expired`, antes de olhar o teste; sem data (credencial colada, conta do
+  Codex), "expirada" vem só do teste. Corpos validados à mão (o 422 padrão do FastAPI ecoaria o segredo);
   respostas só levam a máscara; mensagens do teste passam por `redact()`, trocam o valor literal da
   credencial e levam no máximo `error.message` cortado em 300 caracteres. **Teste de conexão direto
   no servidor, sem Temporal:** é interativo e de segundos (`httpx`, timeout 15 s); uma activity
@@ -521,6 +522,35 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   na próxima sessão. No compose, o `api` monta `./secrets/codex:/codex` como o worker, porque com o
   token ligado ele valida o `CODEX_AUTH_FILE` na subida. **Deploy PER-42:** sem restrição (nenhum
   workflow nem assinatura de activity muda).
+- **Sign-in dos provedores pela API (PER-43):** quatro rotas novas no mesmo router (mesmo Bearer):
+  `POST /{id}/signin` (abre o fluxo: Claude devolve `{signin_id, method: "oauth_code", url,
+  expires_at}`; Codex, `{signin_id, method: "device_code", url, user_code, interval, expires_at}`),
+  `GET /{id}/signin/{signin_id}` (estado; no Codex faz o poll do device code),
+  `POST /{id}/signin/{signin_id}/code` (só Claude, corpo `{code}` = `código#state`; Codex responde
+  404) e `DELETE /{id}/signin/{signin_id}` (204). Estados: `pending`, `connected`, `expired`,
+  `denied`, `failed` (+ `message`); `connected` traz também `provider`, a view do `GET /api/providers`
+  já com conta e plano. Código recusado: 400 `{detail: {state: "pending", error: "invalid_code",
+  message}}` e o fluxo continua `pending`. Credencial do env: 409 e sem chave mestra: 503, como no
+  `PUT /credential` (mesmas mensagens, checadas **antes** de falar com o provedor). Rede e qualquer
+  status inesperado do provedor (5xx, 429, o 404 do Claude etc.) ao abrir o fluxo ou trocar o código:
+  502 com mensagem fixa mais o diagnóstico seguro (status HTTP ou tipo do erro, nunca o corpo), e o
+  fluxo segue `pending`; 404 no `usercode` do Codex diz "login por device code não habilitado";
+  no poll do Codex vira `pending` com `message`. Corpos validados à mão (422 sem ecoar o código).
+  **Fluxo em memória, perdido num restart:** `PendingSignIns` (`providers/signin.py`) guarda um fluxo
+  por provedor (um novo `POST /signin` substitui o anterior; id antigo dá 404) com `asyncio.Lock`
+  por fluxo. Toda operação roda sob esse lock: o poll em paralelo chama o provedor uma vez, o
+  `interval` do Codex é respeitado (consulta mais rápida volta `pending` sem rede) e estado terminal
+  fica em `outcome` (GET repetido não grava nem testa de novo). Antes de gravar, a rota confere sob o
+  lock que o fluxo ainda é o atual: um fluxo substituído ou cancelado durante a chamada responde 404
+  e nunca grava. Fluxo terminado ou expirado fica consultável por `RETENTION` (10 min). O sign-in
+  que conecta grava a credencial `account` (substitui até uma `api_key`) com `expires_at`
+  (Claude: `now + expires_in`; Codex: `NULL`, o worker renova) e roda o teste de conexão, gravando em
+  `provider_tests`; o estado `connected` é guardado logo após a gravação e falha (ou exceção) do teste
+  não o muda. O "agora" da API vem de
+  `ProvidersBackend.clock` (testes injetam um relógio). A API grava um `auth.json` novo no Codex mas
+  nunca o renova. Origem dos client IDs e endpoints (CLI 2.1.335 e `codex-rs` `rust-v0.173.0`): seção
+  "Sign-in dos provedores (PER-43)" abaixo. **Deploy PER-43:** sem restrição (nenhum workflow nem
+  assinatura de activity muda).
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
@@ -600,3 +630,85 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   visibility. Dev server em memória reiniciado → runs falhos voltam a rodar. A varredura cobre todos
   os times que a `LINEAR_API_KEY` enxerga.
 
+
+## Sign-in dos provedores (PER-43)
+
+Spike offline (2026-12-03): os valores abaixo vêm do binário da Claude Code CLI 2.1.335 (`strings` em
+`~/.local/share/claude/versions/2.1.335`) e do código do Codex em `openai/codex`, tag `rust-v0.173.0`
+(`codex-rs/login/src/...`). Nada foi enviado aos endpoints de autenticação e nenhuma credencial real foi
+lida. O que depende de conta real está marcado "a confirmar com conta real".
+
+### Claude (OAuth PKCE, código colado)
+
+| Constante | Valor confirmado | Origem |
+|---|---|---|
+| `CLAUDE_CLIENT_ID` | `9d1c250a-e61b-44d9-88ed-5944d1962f5e` | CLI 2.1.335, config OAuth `prod` (`CLIENT_ID`) |
+| `CLAUDE_AUTHORIZE_URL` | `https://claude.com/cai/oauth/authorize` (`CLAUDE_AI_AUTHORIZE_URL`; o `setup-token` usa `loginWithClaudeAi`). A CLI só usa `https://claude.ai/oauth/authorize` para alguns usuários de organização (flag `tengu_valiant_quilt`) | CLI 2.1.335, `$fi` (montagem da URL). `claude.ai/oauth/authorize` ainda responde: a confirmar com conta real |
+| `CLAUDE_TOKEN_URL` | `https://platform.claude.com/v1/oauth/token` (não mais `console.anthropic.com`) | CLI 2.1.335, `TOKEN_URL` |
+| `CLAUDE_REDIRECT_URI` | `https://platform.claude.com/oauth/code/callback` (`MANUAL_REDIRECT_URL`, usado no modo manual) | CLI 2.1.335, `YWa` |
+| `CLAUDE_SCOPES` | `user:inference` (o `setup-token` roda com `inferenceOnly: true`, que pede só `[user:inference]`; o login completo pede mais escopos, incluindo `user:profile`) | CLI 2.1.335, `$fi` e `Lt` do `setup-token` |
+| `CLAUDE_TOKEN_TTL_S` | `31536000` (365 dias), enviado como `expires_in` na troca | CLI 2.1.335, `X5e` (`setup-token` passa `expiresIn: X5e`) |
+
+Parâmetros da URL de autorização (CLI 2.1.335, `$fi`): `code=true`, `client_id`, `response_type=code`,
+`redirect_uri`, `scope` (separado por espaço), `code_challenge`, `code_challenge_method=S256`, `state`.
+
+Troca do código (CLI 2.1.335, `YWa`): `POST` em `TOKEN_URL`, `Content-Type: application/json`, timeout de
+30 s, corpo JSON `{grant_type: "authorization_code", code, redirect_uri, client_id, code_verifier, state,
+expires_in}` (`expires_in` só no `setup-token`). A CLI trata `200` como sucesso, `401` como código
+inválido (`oauth_exchange_invalid_code`) e qualquer outro status como erro HTTP. A resposta traz
+`access_token`, `scope` e `expires_in` (a CLI lê `scope`; `refresh_token` pode vir no login completo).
+
+Código colado (CLI 2.1.335): a página de callback mostra `<code>#<state>`; a CLI faz `split("#")` e recusa
+texto sem as duas partes ou só com 4 a 10 dígitos (código de verificação, não o de autorização).
+
+A confirmar com conta real: status do código recusado (a CLI só distingue `401`; o plano usa 400/401/403
+como `invalid_code`), se `claude.ai/oauth/authorize` e `console.anthropic.com` ainda aceitam o fluxo, se o
+token de 1 ano responde em `api/oauth/profile` (pedir `user:inference user:profile` também), TTL real do
+código (para `CLAUDE_FLOW_TTL`) e se o corpo da resposta traz `expires_in` com o valor pedido.
+
+### Codex (device code)
+
+| Constante | Valor confirmado | Origem |
+|---|---|---|
+| `DEVICE_USERCODE_URL` | `https://auth.openai.com/api/accounts/deviceauth/usercode` | `codex-rs/login/src/device_code_auth.rs` linhas 68 e 167 (`{issuer}/api/accounts` + `/deviceauth/usercode`); `DEFAULT_ISSUER` em `server.rs:78` |
+| `DEVICE_TOKEN_URL` | `https://auth.openai.com/api/accounts/deviceauth/token` | `device_code_auth.rs:107` |
+| `DEVICE_VERIFY_URL` | `https://auth.openai.com/codex/device` | `device_code_auth.rs:175` |
+| `DEVICE_REDIRECT_URI` | `https://auth.openai.com/deviceauth/callback` | `device_code_auth.rs:206` |
+| `CLIENT_ID` | `app_EMoamEEZ73f0CkXaXp7hrann` (o mesmo de `codex_auth.py`) | `codex-rs/login/src/auth/manager.rs:1897` |
+| Troca do código | `POST https://auth.openai.com/oauth/token`, `application/x-www-form-urlencoded`: `grant_type=authorization_code`, `client_id`, `code`, `redirect_uri`, `code_verifier` | `server.rs:714-745` (`TokenEncoding::Form`), `oauth/client.rs:79-95` |
+
+Protocolo (`device_code_auth.rs`):
+
+- `usercode`: `POST` JSON `{client_id}` (linhas 36-39 e 69-72). Resposta `{device_auth_id, user_code
+  (alias `usercode`), interval}` (27-34). `interval` é **texto**: `deserialize_interval` faz
+  `String::deserialize` e `parse::<u64>` (47-53); um número JSON falharia na CLI. O teste da CLI usa
+  `"interval": "0"` (`tests/suite/device_code_login.rs:46`). Tratar `interval` aceitando texto e número.
+  `404` significa "device code não habilitado" (83-88); outro não-2xx é falha (90-92).
+- `token` (poll): `POST` JSON `{device_auth_id, user_code}` (41-45 e 112-124). `2xx` devolve
+  `{authorization_code, code_challenge, code_verifier}` (55-60 e 127-129). `403` ou `404` = ainda pendente:
+  espera `interval` e repete (131-140). Qualquer outro status é falha imediata (142-145). A CLI desiste
+  depois de 15 min (`max_wait`, linha 108; o prompt diz "expires in 15 minutes", linha 155).
+- Troca: usa `redirect_uri = {issuer}/deviceauth/callback` e o `code_verifier` devolvido no poll (202-215).
+  Resposta: `{id_token, access_token, refresh_token}` (`server.rs:702-706`, `ExchangedTokens`).
+
+Mapeamento de estados (do código da CLI): pendente = `403`/`404`; aprovado = `2xx` com `authorization_code`;
+negado e expirado **não têm sinal definido no cliente**: qualquer outro status vira erro ("device auth failed
+with status ..."), e a expiração só é decidida pelo relógio local de 15 min. O corpo de erro de negado e
+expirado e o tipo de `error` (`access_denied`, `expired_token` ou outro) ficam **a confirmar com conta real**;
+o plano deve tratar outro 4xx do poll como `failed` com `HTTP <status>` e só mapear `denied`/`expired` se o
+spike real mostrar o código. Sobre `slow_down`: o cliente da CLI não o trata, então respeitar o `interval`
+(o front consultando mais rápido recebe `pending` sem chamar a OpenAI) continua necessário.
+
+Formato do `auth.json` gravado pela CLI (`server.rs:835-893`, `auth/storage.rs:52-77`, `token_data.rs:11-40`):
+`auth_mode` (`"chatgpt"`, minúsculo, `codex-rs/protocol/src/auth.rs:7`), `OPENAI_API_KEY` (`null`),
+`tokens` = `{id_token, access_token, refresh_token, account_id, oauth_provenance: {issuer, client_id},
+login_owner_id}` e `last_refresh` (ISO 8601 UTC). `oauth_provenance` e `login_owner_id` são opcionais
+(`serde(default)`), então o `auth.json` do plano (`OPENAI_API_KEY`, `tokens`, `last_refresh`) é aceito; vale
+acrescentar `auth_mode: "chatgpt"` (como o `codex_auth.py` já grava) e, de preferência,
+`oauth_provenance = {issuer: "https://auth.openai.com", client_id: <CLIENT_ID>}`. O `id_token` é gravado como
+o JWT original (a CLI o lê em `IdTokenInfo`). `account_id` vem da claim `chatgpt_account_id` dentro de
+`https://api.openai.com/auth` do `id_token` (`server.rs:162-167`).
+
+A confirmar com conta real: status e corpo de negado e de expirado; se o poll devolve `2xx` uma única vez ou
+permite repetir; o TTL real do `user_code` (a CLI assume 15 min); aceitação do `auth.json` montado à mão por
+uma sessão do worker.

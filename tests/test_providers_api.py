@@ -14,7 +14,7 @@ from software_factory.config import Settings
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.providers.base import LimitReason
 from software_factory.providers.config_store import ProviderStore
-from software_factory.providers.credentials import EnvCredentials
+from software_factory.providers.credentials import CredentialKind, EnvCredentials
 from software_factory.providers.http_api import ProvidersBackend
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.providers.registry import ProviderRegistry
@@ -83,6 +83,14 @@ class ProvidersApiTests(unittest.TestCase):
         self.assertEqual((claude["role"], codex["role"]), ("primary", None))
         self.assertEqual((claude["status"], codex["status"]), ("disconnected", "disconnected"))
         self.assertEqual(claude["label"], "Claude Code")
+
+    def test_list_shows_expires_at(self) -> None:
+        client = self.client()
+        when = datetime.now(UTC) + timedelta(days=30)
+        ProviderStore(self.path, SecretBox(self.key)).set_credential("claude", CredentialKind.ACCOUNT, "tok", when)
+        self.assertEqual(self.providers(client)["claude"]["expires_at"], when.isoformat())
+        self.assertEqual(self.set_secret(client).status_code, 200)
+        self.assertIsNone(self.providers(client)["claude"]["expires_at"])
 
     def test_save_and_read_config(self) -> None:
         client = self.client()

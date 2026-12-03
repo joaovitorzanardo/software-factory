@@ -3,6 +3,7 @@
 As chamadas são síncronas: em código async, use `asyncio.to_thread`.
 """
 
+import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ CREATE TABLE IF NOT EXISTS provider_config(
     fallback_provider TEXT, failover INTEGER NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_credentials(
     provider TEXT PRIMARY KEY, kind TEXT NOT NULL, ciphertext TEXT NOT NULL,
-    updated_at TEXT NOT NULL);
+    updated_at TEXT NOT NULL, expires_at TEXT);
 """
 
 
@@ -48,10 +49,16 @@ class StoredCredential:
     kind: CredentialKind
     value: str = field(repr=False)
     updated_at: str
+    expires_at: datetime | None = None
 
 
 class MasterKeyMissing(Exception):
     """Há credencial no banco (ou gravação pedida), mas `FACTORY_CREDENTIALS_KEY` não está definida."""
+
+
+def _utc(moment: datetime) -> datetime:
+    """Datas sem fuso são tratadas como UTC (não como horário local)."""
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
 def _now() -> str:
@@ -64,6 +71,14 @@ class ProviderStore:
         self._box = box
         with closing(connect(path)) as conn, conn:
             conn.executescript(_SCHEMA)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(provider_credentials)")}
+            if "expires_at" not in columns:
+                try:
+                    conn.execute("ALTER TABLE provider_credentials ADD COLUMN expires_at TEXT")
+                except sqlite3.OperationalError as error:
+                    # Outro processo migrou entre o PRAGMA e o ALTER.
+                    if "duplicate column" not in str(error):
+                        raise
 
     def get_config(self) -> ProviderConfig:
         with closing(connect(self._path)) as conn:
@@ -87,14 +102,17 @@ class ProviderStore:
     def get_credential(self, provider: str) -> StoredCredential | None:
         with closing(connect(self._path)) as conn:
             row = conn.execute(
-                "SELECT kind, ciphertext, updated_at FROM provider_credentials WHERE provider = ?",
+                "SELECT kind, ciphertext, updated_at, expires_at FROM provider_credentials WHERE provider = ?",
                 (provider,),
             ).fetchone()
         if row is None:
             return None
         if self._box is None:
             raise MasterKeyMissing("FACTORY_CREDENTIALS_KEY não está definida")
-        return StoredCredential(provider, CredentialKind(row[0]), self._box.decrypt(row[1]), row[2])
+        expires_at = datetime.fromisoformat(row[3]) if row[3] else None
+        return StoredCredential(
+            provider, CredentialKind(row[0]), self._box.decrypt(row[1]), row[2], expires_at
+        )
 
     def has_credential(self, provider: str) -> bool:
         with closing(connect(self._path)) as conn:
@@ -111,7 +129,12 @@ class ProviderStore:
             ).fetchone()
         return CredentialKind(row[0]) if row else None
 
-    def set_credential(self, provider: str, kind: CredentialKind, value: str) -> None:
+    def can_write(self) -> bool:
+        return self._box is not None
+
+    def set_credential(
+        self, provider: str, kind: CredentialKind, value: str, expires_at: datetime | None = None
+    ) -> None:
         if provider not in PROVIDERS:
             raise ValueError(f"provedor inválido: {provider!r}")
         if not value:
@@ -121,10 +144,17 @@ class ProviderStore:
         ciphertext = self._box.encrypt(value)
         with closing(connect(self._path)) as conn, conn:
             conn.execute(
-                "INSERT INTO provider_credentials(provider, kind, ciphertext, updated_at) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET "
-                "kind=excluded.kind, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at",
-                (provider, str(kind), ciphertext, _now()),
+                "INSERT INTO provider_credentials(provider, kind, ciphertext, updated_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET "
+                "kind=excluded.kind, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at, "
+                "expires_at=excluded.expires_at",
+                (
+                    provider,
+                    str(kind),
+                    ciphertext,
+                    _now(),
+                    _utc(expires_at).isoformat() if expires_at else None,
+                ),
             )
 
     def delete_credential(self, provider: str) -> bool:

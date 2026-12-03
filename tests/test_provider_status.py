@@ -1,5 +1,6 @@
 import unittest
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 from software_factory.orchestration.token_usage import WindowSample
 from software_factory.providers.base import LimitReason
@@ -23,7 +24,7 @@ def test_of(credential: Credential, ok: bool, auth_error: bool = False, fp: str 
 
 
 def view(credential=CRED, credential_error=None, last_test=None, window=None, limit=None, config=CONFIG, provider="claude", managed_by_env=False):
-    return provider_view(provider, config, credential, credential_error, managed_by_env, last_test, window, limit)
+    return provider_view(provider, config, credential, credential_error, managed_by_env, last_test, window, limit, NOW)
 
 
 class ProviderStatusTests(unittest.TestCase):
@@ -77,6 +78,21 @@ class ProviderStatusTests(unittest.TestCase):
         self.assertEqual(view(config=config, provider="codex").role, "primary")
         self.assertEqual(view(config=config, provider="claude").role, "fallback")
         self.assertIsNone(view(config=ProviderConfig("claude"), provider="codex", credential=None).role)
+
+    def test_past_expires_at_is_expired_without_test(self) -> None:
+        cred = replace(CRED, kind=CredentialKind.ACCOUNT, expires_at=NOW - timedelta(seconds=1))
+        self.assertIs(view(credential=cred).status, ProviderStatus.EXPIRED)
+
+    def test_future_expires_at_is_connected_and_exposed(self) -> None:
+        when = NOW + timedelta(days=1)
+        cred = replace(CRED, kind=CredentialKind.ACCOUNT, expires_at=when)
+        result = view(credential=cred)
+        self.assertIs(result.status, ProviderStatus.CONNECTED)
+        self.assertEqual(result.expires_at, when)
+
+    def test_past_expires_at_wins_over_ok_test(self) -> None:
+        cred = replace(CRED, kind=CredentialKind.ACCOUNT, expires_at=NOW - timedelta(days=1))
+        self.assertIs(view(credential=cred, last_test=test_of(cred, True)).status, ProviderStatus.EXPIRED)
 
 
 if __name__ == "__main__":

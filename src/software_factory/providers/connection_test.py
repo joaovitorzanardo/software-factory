@@ -52,7 +52,7 @@ def mask(credential: Credential) -> str:
     return _MASK + text[-4:] if len(text) >= 12 else _MASK
 
 
-def _jwt_payload(token: Any) -> dict[str, Any]:
+def jwt_payload(token: Any) -> dict[str, Any]:
     """Payload do JWT sem verificar assinatura; {} se ilegível."""
     try:
         part = token.split(".")[1]
@@ -91,7 +91,7 @@ def fingerprint(credential: Credential) -> str:
         tokens = _auth_tokens(text)
     except _InvalidAuth:
         return _hash(text)
-    account = tokens.get("account_id") or _jwt_payload(tokens.get("id_token")).get("sub")
+    account = tokens.get("account_id") or jwt_payload(tokens.get("id_token")).get("sub")
     return _hash(f"codex-account:{account}") if account else _hash(text)
 
 
@@ -228,13 +228,13 @@ class _Tester:
         if not isinstance(access, str) or not access:
             return self.result(False, True, "auth.json inválido")
         self.secrets += [text, access, str(tokens.get("refresh_token") or "")]
-        identity = _jwt_payload(tokens.get("id_token"))
+        identity = jwt_payload(tokens.get("id_token"))
         email = identity.get("email")
         claim = identity.get(_OPENAI_AUTH_CLAIM)
         plan = claim.get("chatgpt_plan_type") if isinstance(claim, dict) else None
         account = email if isinstance(email, str) else None
         plan = plan if isinstance(plan, str) else None
-        exp = _jwt_payload(access).get("exp")
+        exp = jwt_payload(access).get("exp")
         if isinstance(exp, int | float) and exp <= self.now.timestamp():
             return self.result(
                 True,
