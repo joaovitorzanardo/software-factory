@@ -36,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from software_factory.orchestration.repo_resolution import resolve_target
     from software_factory.orchestration.token_reporting import publish_token_usage
+    from software_factory.orchestration.interruptions import SessionInterruption
     from software_factory.orchestration.sessions import (
         SessionOutcome,
         SessionWorkflow,
@@ -215,6 +216,8 @@ class ReviewIssueWorkflow(SessionWorkflow):
 
             number = len(rounds) + 1
             reviewed = await self._review_session(issue, pull, rounds)
+            if reviewed is None:
+                return await self._stopped(issue, follow_ups)
             if isinstance(reviewed, TestRunResult):
                 # Head vermelho (checkpoint wip, push humano...): corrige antes de revisar; a
                 # review e o merge só acontecem sobre um sha com os testes verdes.
@@ -263,6 +266,8 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 continue
             if fixes:
                 outcome = await self._review_fix_session(issue, number, fixes)
+                if outcome is None:
+                    return await self._stopped(issue, follow_ups)
                 if outcome.session is not None:
                     notes = outcome.session.summary
                 else:
@@ -391,10 +396,22 @@ class ReviewIssueWorkflow(SessionWorkflow):
 
     async def _review_session(
         self, issue: PlanIssueInput, pull: PullInfo, rounds: list[ReviewRound]
-    ) -> tuple[ReviewReport, str] | str | TestRunResult:
+    ) -> tuple[ReviewReport, str] | str | TestRunResult | None:
         """Roda os testes no head clonado e, se verde, faz a review da PR; devolve o relatório
         e o sha revisado, o TestRunResult vermelho (sem review) ou a mensagem de falha da sessão
-        do Claude. Falhas de sandbox/clone/testes ainda falham o workflow."""
+        do Claude. Falhas de sandbox/clone/testes ainda falham o workflow. Testes interrompidos
+        (queda do worker) repetem a sessão num sandbox novo, sem checkpoint (só leitura) e sem
+        contar rodada. None = a issue saiu de In Review (parou)."""
+        return await self._with_interruptions(
+            issue,
+            STATE_IN_REVIEW,
+            "review",
+            lambda: self._review_session_once(issue, pull, rounds),
+        )
+
+    async def _review_session_once(
+        self, issue: PlanIssueInput, pull: PullInfo, rounds: list[ReviewRound]
+    ) -> tuple[ReviewReport, str] | str | TestRunResult:
         sandbox_id = await self._create_sandbox(issue)
         try:
             reviewed_sha = await self._clone_branch(sandbox_id, issue)
@@ -425,10 +442,22 @@ class ReviewIssueWorkflow(SessionWorkflow):
 
     async def _review_fix_session(
         self, issue: PlanIssueInput, round: int, findings: list[ReviewFinding]
-    ) -> SessionOutcome:
+    ) -> SessionOutcome | None:
         """Corrige os achados `fix` da rodada, roda os testes e empurra o resultado. Falha da
-        sessão do Claude vira vermelho (alimenta o loop) com checkpoint de melhor esforço."""
+        sessão do Claude vira vermelho (alimenta o loop) com checkpoint de melhor esforço.
+        Testes interrompidos (queda do worker) fazem checkpoint e repetem a sessão num sandbox
+        novo, sem contar rodada. None = a issue saiu de In Review (parou)."""
         stage = f"correção da review {round}"
+        return await self._with_interruptions(
+            issue,
+            STATE_IN_REVIEW,
+            stage,
+            lambda: self._review_fix_session_once(issue, round, findings, stage),
+        )
+
+    async def _review_fix_session_once(
+        self, issue: PlanIssueInput, round: int, findings: list[ReviewFinding], stage: str
+    ) -> SessionOutcome:
         sandbox_id = await self._create_sandbox(issue)
         try:
             base_sha = await self._clone_branch(sandbox_id, issue)
@@ -465,7 +494,12 @@ class ReviewIssueWorkflow(SessionWorkflow):
                         failure_message(commit_error),
                     )
                 return SessionOutcome(TestRunResult(passed=False, output=message), stage)
-            tests = await self._run_tests(sandbox_id)
+            try:
+                tests = await self._run_tests(sandbox_id)
+            except SessionInterruption:
+                # Antes do kill_sandbox do finally: guarda o que a correção mudou.
+                await self._checkpoint_interrupted(sandbox_id, issue, base_sha, stage)
+                raise
             if session.permission_denied:
                 message = f"wip: review {round} de {issue.identifier} (edição negada)"
             elif tests.passed:

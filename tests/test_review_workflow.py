@@ -1,6 +1,8 @@
 import asyncio
 import unittest
 import uuid
+from datetime import timedelta
+from unittest import mock
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
@@ -8,6 +10,7 @@ from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+from software_factory.orchestration import interruptions
 from software_factory.orchestration.models import (
     ConflictResolution,
     ResolveConflictsRequest,
@@ -37,6 +40,7 @@ from software_factory.orchestration.models import (
     ReviewResult,
     RunTestsRequest,
     SessionResult,
+    StopSessionRequest,
     TestRunResult,
     UsageReportRequest,
 )
@@ -58,6 +62,8 @@ ISSUE = PlanIssueInput(
 )
 PR_URL = "https://github.com/acme/app/pull/7"
 TARGET = RepoTarget("acme/app", "pytest")
+# Execução "travada" (sem heartbeat) por mais que o heartbeat timeout de 1 s dos testes.
+HANG_S = 3
 NO_CONFIRM = RepoTarget("acme/app", "pytest", confirm_sensitive_files=False)
 PULL = PullInfo(
     number=7, url=PR_URL, head_sha="head-1", base_ref="main", base_sha="a" * 40
@@ -98,7 +104,13 @@ class FakeReviewActivities:
         fix_denials: list[tuple[Denial, ...]] | None = None,
         unchanged_commits: set[int] | None = None,
         target: RepoTarget = None,  # type: ignore[assignment]
+        hang_test_runs: tuple[int, ...] = (),
+        hang_fix_times: int = 0,
     ) -> None:
+        # Execuções de run_tests (1, 2, ...) que ficam sem heartbeat (queda do worker).
+        self.hang_test_runs = hang_test_runs
+        # Primeiras execuções de implement_fix que ficam sem heartbeat.
+        self.hang_fix_times = hang_fix_times
         self.repo_problem = repo_problem
         # Negativas de cada execução de implement_review_fix / implement_fix, em ordem.
         self.review_fix_denials = list(review_fix_denials or [])
@@ -219,6 +231,9 @@ class FakeReviewActivities:
     @activity.defn(name="implement_fix")
     async def implement_fix(self, request: FixRequest) -> SessionResult:
         self.calls.append("implement_fix")
+        if self.hang_fix_times > 0:
+            self.hang_fix_times -= 1
+            await asyncio.sleep(HANG_S)
         denied = self.fix_denials.pop(0) if self.fix_denials else ()
         return SessionResult("Corrigido.", denied)
 
@@ -243,6 +258,8 @@ class FakeReviewActivities:
         self.calls.append("run_tests")
         self.test_requests.append(request)
         self.test_runs += 1
+        if self.test_runs in self.hang_test_runs:
+            await asyncio.sleep(HANG_S)
         return TestRunResult(
             passed=self.test_runs not in self.red_test_runs, output="FAILED test_a"
         )
@@ -277,6 +294,10 @@ class FakeReviewActivities:
     async def kill_sandbox(self, sandbox_id: str) -> None:
         self.calls.append("kill_sandbox")
 
+    @activity.defn(name="stop_session")
+    async def stop_session(self, request: StopSessionRequest) -> None:
+        self.calls.append("stop_session")
+
     @activity.defn(name="token_usage_report")
     async def token_usage_report(self, request: UsageReportRequest) -> str:
         self.calls.append(f"token_usage_report:final={request.final}")
@@ -307,6 +328,7 @@ def activities(fake: FakeReviewActivities) -> list:
         fake.run_tests,
         fake.commit_implementation,
         fake.kill_sandbox,
+        fake.stop_session,
         fake.sync_branch,
         fake.resolve_conflicts,
         fake.token_usage_report,
@@ -317,6 +339,10 @@ def activities(fake: FakeReviewActivities) -> list:
 class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
     async def run_workflow(self, fake: FakeReviewActivities) -> ReviewResult:
         task_queue = f"test-{uuid.uuid4()}"
+        with mock.patch.object(interruptions, "SESSION_HEARTBEAT_TIMEOUT", timedelta(seconds=1)):
+            return await self._run_workflow(fake, task_queue)
+
+    async def _run_workflow(self, fake: FakeReviewActivities, task_queue: str) -> ReviewResult:
         async with await WorkflowEnvironment.start_time_skipping() as env:
             fake.client = env.client
             async with Worker(
@@ -414,6 +440,44 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         result = await self.run_workflow(fake)
         self.assertEqual(result, ReviewResult("ENG-12", "merged", PR_URL))
         self.assertEqual(fake.moves[-1].to_state, "Done")
+
+    async def test_tests_heartbeat_timeout_before_review_repeats_round_without_counting(
+        self,
+    ) -> None:
+        fake = FakeReviewActivities(hang_test_runs=(1,))
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "review_pull"), 1)
+        self.assertEqual(self.count(fake, "run_tests"), 2)
+        self.assertNotIn("stop_session", fake.calls)  # sem checkpoint na review só leitura
+        self.assertEqual(fake.questions, [])
+
+    async def test_tests_heartbeat_timeout_after_review_fix_checkpoints(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Um bug.", (finding("fix", "bug"),))], hang_test_runs=(2,)
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(
+            [c.message for c in fake.commits],
+            [
+                "wip: correção da review 1 de ENG-12 (sessão interrompida)",
+                "fix: review 1 de ENG-12",
+            ],
+        )
+        self.assertEqual(self.count(fake, "implement_review_fix"), 2)
+        self.assertLess(fake.calls.index("stop_session"), fake.calls.index("commit_implementation"))
+
+    async def test_fix_loop_inside_review_survives_heartbeat_timeout(self) -> None:
+        fake = FakeReviewActivities(red_test_runs=(1,), hang_fix_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "implement_fix"), 2)
+        self.assertEqual(self.count(fake, "analyze_failure"), 1)
+        self.assertIn(
+            "wip: correção (tentativa 1) de ENG-12 (sessão interrompida)",
+            [c.message for c in fake.commits],
+        )
 
     async def test_fix_findings_trigger_fix_session_and_rereview(self) -> None:
         fix = finding("fix", "bug")
