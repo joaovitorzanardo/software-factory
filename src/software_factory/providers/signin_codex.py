@@ -109,6 +109,9 @@ class CodexDeviceSignIn:
             )
         except httpx.HTTPError as exc:
             raise SignInUnavailable(f"{_MSG_NETWORK} ({type(exc).__name__})") from None
+        if response.status_code == 404:
+            # codex-rs device_code_auth.rs:83-88: 404 no usercode = device code não habilitado.
+            raise SignInUnavailable("login por device code não habilitado (HTTP 404)")
         if not response.is_success:
             raise SignInUnavailable(f"HTTP {response.status_code}")
         try:
@@ -140,6 +143,8 @@ class CodexDeviceSignIn:
             return SignInResult(SignInState.EXPIRED)
         if self._last_poll is not None and now < self._last_poll + timedelta(seconds=self.interval):
             return SignInResult(SignInState.PENDING)
+        # Marcado antes da requisição de propósito: nunca consulta mais rápido que o `interval`,
+        # nem depois de um erro de rede.
         self._last_poll = now
         try:
             response = await http.post(

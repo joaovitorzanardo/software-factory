@@ -4,6 +4,7 @@ import unittest
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from cryptography.fernet import Fernet
 
@@ -27,6 +28,32 @@ class ProviderStoreTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = str(Path(tmp.name) / "t.db")
         self.store = ProviderStore(self.path, SecretBox(KEY))
+
+    def test_migration_race_duplicate_column_is_ignored(self):
+        # Outro processo migrou entre o PRAGMA e o ALTER: simula o PRAGMA sem a coluna.
+        class Racy:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, *args):
+                if sql.startswith("PRAGMA table_info(provider_credentials)"):
+                    return iter([])
+                return self._conn.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def __enter__(self):
+                self._conn.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._conn.__exit__(*exc)
+
+        with mock.patch(
+            "software_factory.providers.config_store.connect", lambda path: Racy(connect(path))
+        ):
+            ProviderStore(self.path, SecretBox(KEY))
 
     def test_default_config_without_row(self):
         self.assertEqual(self.store.get_config(), DEFAULT_PROVIDER_CONFIG)

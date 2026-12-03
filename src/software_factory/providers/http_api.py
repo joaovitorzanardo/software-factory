@@ -8,6 +8,7 @@ FastAPI); a de teste é `async` e leva o banco para `asyncio.to_thread`.
 
 import asyncio
 import hmac
+import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
@@ -45,6 +46,8 @@ from software_factory.providers.status import ProviderView, provider_view
 from software_factory.providers.test_store import ConnectionTest, ProviderTestStore
 
 PREFIX = "/api/providers"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -291,15 +294,22 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
     signins = backend.signins
     assert signins is not None  # __post_init__
 
+    def view_now(provider: str) -> dict[str, Any]:
+        return view(provider, registry.config(), backend.clock())
+
     async def current(provider: str, signin_id: str) -> PendingSignIn:
         pending = await signins.find(provider, signin_id)
         if pending is None:
             raise HTTPException(404, _MSG_SIGNIN_GONE)
         return pending
 
-    async def save(provider: str, result: SignInResult, http: httpx.AsyncClient) -> SignInResult:
+    async def save(
+        pending: PendingSignIn, provider: str, result: SignInResult, http: httpx.AsyncClient
+    ) -> SignInResult:
         """Grava a credencial do sign-in e roda o teste de conexão (cujo resultado não muda o
         estado). Devolve o resultado sem a credencial."""
+        # Janela residual: um DELETE ou POST /signin que chegue durante este `to_thread` ainda vê
+        # a credencial do fluxo antigo gravada (o re-find acima não cobre a gravação em si).
         try:
             await asyncio.to_thread(
                 registry.set_credential,
@@ -314,11 +324,17 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
             return SignInResult(SignInState.FAILED, _MSG_NO_KEY)
         except ValueError:
             return SignInResult(SignInState.FAILED, "credencial recebida inválida")
-        credential, _ = await asyncio.to_thread(_read_credential, registry, provider)
-        if credential is not None:
-            tested = await test_connection(credential, http, backend.clock())
-            await asyncio.to_thread(backend.tests.record, tested)
-        return replace(result, credential=None)
+        done = replace(result, credential=None)
+        # Já gravou: o estado terminal vale mesmo que o teste de conexão estoure.
+        pending.outcome = done
+        try:
+            credential, _ = await asyncio.to_thread(_read_credential, registry, provider)
+            if credential is not None:
+                tested = await test_connection(credential, http, backend.clock())
+                await asyncio.to_thread(backend.tests.record, tested)
+        except Exception as error:
+            logger.warning("teste de conexão após o sign-in falhou (%s)", type(error).__name__)
+        return done
 
     async def advance(
         provider: str,
@@ -340,12 +356,12 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
                     async with _http(backend) as http:
                         try:
                             result = await step(pending.flow, http, backend.clock())
-                        except SignInUnavailable:
-                            raise HTTPException(502, _MSG_SIGNIN_UNAVAILABLE) from None
+                        except SignInUnavailable as error:
+                            raise HTTPException(502, f"{_MSG_SIGNIN_UNAVAILABLE} ({error})") from None
                         if result.state is SignInState.CONNECTED:
                             if await signins.find(provider, signin_id) is not pending:
                                 raise HTTPException(404, _MSG_SIGNIN_GONE)
-                            result = await save(provider, result, http)
+                            result = await save(pending, provider, result, http)
                     if result.state is SignInState.PENDING:
                         return await signin_json(provider, result)
                     pending.outcome = replace(result, credential=None)
@@ -354,9 +370,7 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
     async def signin_json(provider: str, result: SignInResult) -> dict[str, Any]:
         body: dict[str, Any] = {"state": str(result.state), "message": result.message}
         if result.state is SignInState.CONNECTED:
-            body["provider"] = await asyncio.to_thread(
-                view, provider, registry.config(), backend.clock()
-            )
+            body["provider"] = await asyncio.to_thread(view_now, provider)
         return body
 
     @router.post("/{provider}/signin")
@@ -371,8 +385,8 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
             try:
                 async with _http(backend) as http:
                     flow = await CodexDeviceSignIn.start(http, now)
-            except SignInUnavailable:
-                raise HTTPException(502, _MSG_SIGNIN_UNAVAILABLE) from None
+            except SignInUnavailable as error:
+                raise HTTPException(502, f"{_MSG_SIGNIN_UNAVAILABLE} ({error})") from None
         pending = await signins.open(flow)
         return {"signin_id": pending.id, **flow.describe()}
 

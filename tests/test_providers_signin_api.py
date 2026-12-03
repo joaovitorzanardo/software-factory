@@ -193,14 +193,43 @@ class SignInApiTests(unittest.TestCase):
             f"/api/providers/claude/signin/{signin_id}/code", headers=AUTH, json={"code": f"abc#{state}"}
         )
         self.assertEqual(response.status_code, 502)
-        self.assertNotIn("503", response.text)
+        self.assertIn("HTTP 503", response.json()["detail"])
+        self.assertNotIn("boom", response.text)
         got = client.get(f"/api/providers/claude/signin/{signin_id}", headers=AUTH)
         self.assertEqual(got.json()["state"], "pending")
 
     def test_codex_start_unavailable_502(self) -> None:
         client = self.client()
         self.respond(DEVICE_USERCODE_URL, httpx.Response(500))
-        self.assertEqual(client.post("/api/providers/codex/signin", headers=AUTH).status_code, 502)
+        response = client.post("/api/providers/codex/signin", headers=AUTH)
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("HTTP 500", response.json()["detail"])
+
+    def test_codex_start_404_says_device_code_disabled(self) -> None:
+        client = self.client()
+        self.respond(DEVICE_USERCODE_URL, httpx.Response(404, text="corpo-secreto"))
+        response = client.post("/api/providers/codex/signin", headers=AUTH)
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("não habilitado", response.json()["detail"])
+        self.assertNotIn("corpo-secreto", response.text)
+
+    def test_connection_test_crash_keeps_connected_and_outcome(self) -> None:
+        client = self.client()
+        signin_id, _ = self.start_codex(client)
+        self.codex_approved()
+
+        def boom(_test):
+            raise RuntimeError("falha no registro")
+
+        self.backend.tests.record = boom  # type: ignore[method-assign]
+        first = self.get(client, "codex", signin_id)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["state"], "connected")
+        sent = len(self.requests)
+        self.clock.advance(minutes=1)
+        again = self.get(client, "codex", signin_id)
+        self.assertEqual(again.json()["state"], "connected")
+        self.assertEqual(len(self.requests), sent)
 
     def test_claude_code_on_codex_404(self) -> None:
         client = self.client()

@@ -397,7 +397,7 @@ em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 s
 | `PUT /api/providers/{id}/credential` | `{kind: "api_key" \| "account", value}` | 200 = o provedor; 409 credencial do ambiente; 422 inválida; 503 sem `FACTORY_CREDENTIALS_KEY` |
 | `DELETE /api/providers/{id}/credential` | — | 204 (também se não existia); 409 credencial do ambiente |
 | `POST /api/providers/{id}/test` | — | 200 `{ok, auth_error, message, tested_at, account, plan}`; 409 sem credencial |
-| `POST /api/providers/{id}/signin` | — | 200 `{signin_id, method, url, expires_at, ...}`; 409 credencial do ambiente; 502 provedor fora; 503 sem `FACTORY_CREDENTIALS_KEY` |
+| `POST /api/providers/{id}/signin` | — | 200 `{signin_id, method, url, expires_at, ...}`; 409 credencial do ambiente; 502 provedor fora ou resposta inesperada (com o status HTTP ou tipo do erro; Codex 404 = device code não habilitado); 503 sem `FACTORY_CREDENTIALS_KEY` |
 | `GET /api/providers/{id}/signin/{signin_id}` | — | 200 `{state, message, provider?}`; 404 id desconhecido |
 | `POST /api/providers/claude/signin/{signin_id}/code` | `{code}` | 200 como o GET; 400 `invalid_code` (continua `pending`); 422 corpo inválido |
 | `DELETE /api/providers/{id}/signin/{signin_id}` | — | 204; 404 id desconhecido |

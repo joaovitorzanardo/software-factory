@@ -106,6 +106,14 @@ class ClaudeSignInTests(unittest.IsolatedAsyncioTestCase):
             result = await flow.submit_code(http, f"abc#{_state(flow)}", NOW)
         self.assertEqual(result.expires_at, NOW + timedelta(seconds=CLAUDE_TOKEN_TTL_S))
 
+    async def test_absurd_expires_in_falls_back_to_default_ttl(self):
+        for value in (10**15, 10**400, 2 * CLAUDE_TOKEN_TTL_S + 1):
+            flow = ClaudeSignIn.start(NOW)
+            rec = Recorder(ok(expires_in=value))
+            async with rec.client() as http:
+                result = await flow.submit_code(http, f"abc#{_state(flow)}", NOW)
+            self.assertEqual(result.expires_at, NOW + timedelta(seconds=CLAUDE_TOKEN_TTL_S), value)
+
     async def test_pasted_code_is_stripped(self):
         flow = ClaudeSignIn.start(NOW)
         rec = Recorder(ok())

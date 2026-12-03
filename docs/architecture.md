@@ -529,8 +529,10 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `denied`, `failed` (+ `message`); `connected` traz também `provider`, a view do `GET /api/providers`
   já com conta e plano. Código recusado: 400 `{detail: {state: "pending", error: "invalid_code",
   message}}` e o fluxo continua `pending`. Credencial do env: 409 e sem chave mestra: 503, como no
-  `PUT /credential` (mesmas mensagens, checadas **antes** de falar com o provedor). Rede, 5xx ou 429
-  do provedor ao abrir o fluxo ou trocar o código: 502 com mensagem fixa (o fluxo segue `pending`);
+  `PUT /credential` (mesmas mensagens, checadas **antes** de falar com o provedor). Rede e qualquer
+  status inesperado do provedor (5xx, 429, o 404 do Claude etc.) ao abrir o fluxo ou trocar o código:
+  502 com mensagem fixa mais o diagnóstico seguro (status HTTP ou tipo do erro, nunca o corpo), e o
+  fluxo segue `pending`; 404 no `usercode` do Codex diz "login por device code não habilitado";
   no poll do Codex vira `pending` com `message`. Corpos validados à mão (422 sem ecoar o código).
   **Fluxo em memória, perdido num restart:** `PendingSignIns` (`providers/signin.py`) guarda um fluxo
   por provedor (um novo `POST /signin` substitui o anterior; id antigo dá 404) com `asyncio.Lock`
@@ -541,7 +543,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   e nunca grava. Fluxo terminado ou expirado fica consultável por `RETENTION` (10 min). O sign-in
   que conecta grava a credencial `account` (substitui até uma `api_key`) com `expires_at`
   (Claude: `now + expires_in`; Codex: `NULL`, o worker renova) e roda o teste de conexão, gravando em
-  `provider_tests`; falha do teste não muda o estado. O "agora" da API vem de
+  `provider_tests`; o estado `connected` é guardado logo após a gravação e falha (ou exceção) do teste
+  não o muda. O "agora" da API vem de
   `ProvidersBackend.clock` (testes injetam um relógio). A API grava um `auth.json` novo no Codex mas
   nunca o renova. Origem dos client IDs e endpoints (CLI 2.1.335 e `codex-rs` `rust-v0.173.0`): seção
   "Sign-in dos provedores (PER-43)" abaixo. **Deploy PER-43:** sem restrição (nenhum workflow nem

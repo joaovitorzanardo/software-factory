@@ -101,6 +101,12 @@ class CodexSignInTests(unittest.IsolatedAsyncioTestCase):
                 await CodexDeviceSignIn.start(Recorder(item).client(), NOW)
             self.assertNotIn("secret", str(ctx.exception))
 
+    async def test_start_404_says_device_code_disabled(self):
+        with self.assertRaises(SignInUnavailable) as ctx:
+            await CodexDeviceSignIn.start(Recorder(httpx.Response(404, text="corpo-secreto")).client(), NOW)
+        self.assertIn("não habilitado", str(ctx.exception))
+        self.assertNotIn("corpo-secreto", str(ctx.exception))
+
     async def test_poll_pending(self):
         flow, _ = await start_flow()
         rec = Recorder(httpx.Response(403))

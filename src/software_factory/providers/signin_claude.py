@@ -125,7 +125,11 @@ class ClaudeSignIn:
             raise SignInUnavailable(_MSG_RESPONSE) from None
         if not isinstance(token, str) or not token:
             raise SignInUnavailable(_MSG_RESPONSE)
-        if isinstance(expires_in, bool) or not isinstance(expires_in, int | float) or expires_in <= 0:
+        if (
+            isinstance(expires_in, bool)
+            or not isinstance(expires_in, int | float)
+            or not 0 < expires_in <= 2 * CLAUDE_TOKEN_TTL_S  # também descarta NaN e infinito
+        ):
             expires_in = CLAUDE_TOKEN_TTL_S
         return SignInResult(
             SignInState.CONNECTED,

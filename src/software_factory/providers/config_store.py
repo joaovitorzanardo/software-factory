@@ -3,6 +3,7 @@
 As chamadas são síncronas: em código async, use `asyncio.to_thread`.
 """
 
+import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -72,7 +73,12 @@ class ProviderStore:
             conn.executescript(_SCHEMA)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(provider_credentials)")}
             if "expires_at" not in columns:
-                conn.execute("ALTER TABLE provider_credentials ADD COLUMN expires_at TEXT")
+                try:
+                    conn.execute("ALTER TABLE provider_credentials ADD COLUMN expires_at TEXT")
+                except sqlite3.OperationalError as error:
+                    # Outro processo migrou entre o PRAGMA e o ALTER.
+                    if "duplicate column" not in str(error):
+                        raise
 
     def get_config(self) -> ProviderConfig:
         with closing(connect(self._path)) as conn:
