@@ -27,7 +27,12 @@ from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError,
 
 from software_factory.notify.email import DEFAULT_ALERT_TIMEZONE
 from software_factory.orchestration.cancellation import is_cancellation
-from software_factory.providers.base import PROVIDER_USAGE_LIMIT
+from software_factory.providers.base import (
+    PROVIDER_USAGE_LIMIT,
+    LimitReason,
+    UsageLimitInfo,
+    parse_usage_limit,
+)
 
 T = TypeVar("T")
 
@@ -94,21 +99,17 @@ def _is_usage_limit(error: ActivityError) -> bool:
     return isinstance(cause, ApplicationError) and cause.type == PROVIDER_USAGE_LIMIT
 
 
-def _limit_details(error: ActivityError) -> tuple[str, int | None]:
-    """`(provedor, resets_at)` do erro de limite, tolerante a `details` vazio ou malformado."""
+def _limit_details(error: ActivityError) -> UsageLimitInfo:
+    """Os `details` do erro de limite, tolerante a `details` vazio ou malformado."""
     cause = error.cause
-    details = cause.details if isinstance(cause, ApplicationError) else ()
-    info = details[0] if details and isinstance(details[0], dict) else {}
-    provider = info.get("provider")
-    resets_at = info.get("resets_at")
-    if isinstance(resets_at, bool) or not isinstance(resets_at, int):
-        resets_at = None
-    return (provider if isinstance(provider, str) and provider else "do provedor"), resets_at
+    if isinstance(cause, ApplicationError):
+        return parse_usage_limit(cause)
+    return UsageLimitInfo(None, LimitReason.UNKNOWN, None)
 
 
 def _usable_reset(error: ActivityError, now: datetime) -> datetime | None:
     """O horário do reset, se informado e plausível (não além de `USAGE_LIMIT_MAX_AHEAD`)."""
-    _, resets_at = _limit_details(error)
+    resets_at = _limit_details(error).resets_at
     if resets_at is None:
         return None
     try:
@@ -129,21 +130,27 @@ def usage_limit_wait(error: ActivityError, now: datetime) -> timedelta:
 
 def usage_limit_notice(error: ActivityError, resume_at: datetime, stage: str, now: datetime) -> str:
     """O aviso no Linear com o horário de retomada no fuso `RESUME_TIMEZONE`."""
-    provider, _ = _limit_details(error)
+    info = _limit_details(error)
+    provider = info.provider or "do provedor"
     local = resume_at.astimezone(RESUME_TIMEZONE)
     same_day = local.date() == now.astimezone(RESUME_TIMEZONE).date()
     hour = local.strftime("%H:%M" if same_day else "%d/%m %H:%M")
     zone = RESUME_TIMEZONE_NAME
-    head = (
-        f"**software-factory: limite de uso atingido.** A sessão de {stage} parou no limite de"
-        f" uso da conta {provider}"
-    )
+    head = f"**software-factory: limite de uso atingido.** A sessão de {stage} parou"
+    head += _REASON_TEXT[info.reason].format(provider=provider)
     if _usable_reset(error, now) is not None:
         return f"{head}. Retomo sozinho às {hour} ({zone}), depois do reset, sem contar tentativa."
-    return (
-        f"{head}, que não informou o horário do reset. Tento de novo às {hour} ({zone}), sem"
-        " contar tentativa."
-    )
+    if info.reason != LimitReason.API_CREDIT:
+        head += ", que não informou o horário do reset"
+    return f"{head}. Tento de novo às {hour} ({zone}), sem contar tentativa."
+
+
+_REASON_TEXT = {
+    LimitReason.FIVE_HOUR: " no limite da janela de 5 horas da conta {provider}",
+    LimitReason.SEVEN_DAY: " no limite semanal da conta {provider}",
+    LimitReason.API_CREDIT: " porque o crédito de API da conta {provider} acabou",
+    LimitReason.UNKNOWN: " no limite de uso da conta {provider}",
+}
 
 
 WORKER_DOWN = InterruptionPolicy(
