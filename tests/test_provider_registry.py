@@ -139,10 +139,6 @@ class TestProviderRegistry(unittest.TestCase):
         settings = replace(with_env(anthropic_api_key="a"), credentials_key=None)
         self.assertIsInstance(registry_for(settings).resolve(), ClaudeCodeProvider)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_credential_carries_expires_at(self) -> None:
         reg = registry_for(SETTINGS)
         when = datetime.now(UTC) + timedelta(days=1)
@@ -159,3 +155,7 @@ if __name__ == "__main__":
         with self.assertRaises(MasterKeyMissing):
             reg.ensure_writable("claude")
         registry_for(SETTINGS).ensure_writable("claude")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -55,6 +55,11 @@ class MasterKeyMissing(Exception):
     """Há credencial no banco (ou gravação pedida), mas `FACTORY_CREDENTIALS_KEY` não está definida."""
 
 
+def _utc(moment: datetime) -> datetime:
+    """Datas sem fuso são tratadas como UTC (não como horário local)."""
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -142,7 +147,7 @@ class ProviderStore:
                     str(kind),
                     ciphertext,
                     _now(),
-                    expires_at.astimezone(UTC).isoformat() if expires_at else None,
+                    _utc(expires_at).isoformat() if expires_at else None,
                 ),
             )
 

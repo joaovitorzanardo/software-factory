@@ -119,10 +119,6 @@ class ProviderStoreTest(unittest.TestCase):
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_expires_at_round_trip(self):
         when = datetime(2027, 1, 2, 3, 4, 5, tzinfo=UTC)
         self.store.set_credential("claude", CredentialKind.ACCOUNT, "k", expires_at=when)
@@ -153,3 +149,7 @@ if __name__ == "__main__":
     def test_can_write(self):
         self.assertFalse(ProviderStore(self.path, None).can_write())
         self.assertTrue(self.store.can_write())
+
+
+if __name__ == "__main__":
+    unittest.main()

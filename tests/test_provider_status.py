@@ -79,10 +79,6 @@ class ProviderStatusTests(unittest.TestCase):
         self.assertEqual(view(config=config, provider="claude").role, "fallback")
         self.assertIsNone(view(config=ProviderConfig("claude"), provider="codex", credential=None).role)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_past_expires_at_is_expired_without_test(self) -> None:
         cred = replace(CRED, kind=CredentialKind.ACCOUNT, expires_at=NOW - timedelta(seconds=1))
         self.assertIs(view(credential=cred).status, ProviderStatus.EXPIRED)
@@ -97,3 +93,7 @@ if __name__ == "__main__":
     def test_past_expires_at_wins_over_ok_test(self) -> None:
         cred = replace(CRED, kind=CredentialKind.ACCOUNT, expires_at=NOW - timedelta(days=1))
         self.assertIs(view(credential=cred, last_test=test_of(cred, True)).status, ProviderStatus.EXPIRED)
+
+
+if __name__ == "__main__":
+    unittest.main()
