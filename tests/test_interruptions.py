@@ -13,6 +13,8 @@ from temporalio.exceptions import (
 from software_factory.orchestration import interruptions
 from software_factory.orchestration.interruptions import (
     USAGE_LIMIT,
+    USAGE_LIMIT_MARGIN,
+    USAGE_LIMIT_MIN_WAIT,
     WORKER_DOWN,
     WORKER_SHUTDOWN,
     InterruptionPolicy,
@@ -22,14 +24,14 @@ from software_factory.orchestration.interruptions import (
     usage_limit_notice,
     usage_limit_wait,
 )
-from software_factory.providers.base import usage_limit_error
+from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.test_sessions import activity_error
 
 NOW = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
 
 
 def limit_error(resets_at: int | None) -> ActivityError:
-    return activity_error(usage_limit_error("claude", resets_at, "limite"))
+    return activity_error(usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR))
 
 
 class ClassifyTests(unittest.TestCase):
@@ -81,7 +83,8 @@ class UsageLimitTests(unittest.TestCase):
         self.assertIs(classify(limit_error(1)), USAGE_LIMIT)
 
     def test_codex_usage_limit_is_usage_limit(self) -> None:
-        self.assertIs(classify(activity_error(usage_limit_error("codex", None, "x"))), USAGE_LIMIT)
+        error = usage_limit_error("codex", None, "x", reason=LimitReason.FIVE_HOUR)
+        self.assertIs(classify(activity_error(error)), USAGE_LIMIT)
 
     def test_wait_until_reset_plus_margin(self) -> None:
         resets = int((NOW + timedelta(hours=2)).timestamp())
@@ -128,6 +131,34 @@ class UsageLimitTests(unittest.TestCase):
     def test_notice_without_resets_at_says_so(self) -> None:
         text = usage_limit_notice(limit_error(None), NOW + timedelta(minutes=15), "review", NOW)
         self.assertIn("não informou o horário do reset", text)
+
+    def test_notice_five_hour_says_window(self) -> None:
+        text = usage_limit_notice(limit_error(1), NOW + timedelta(hours=2), "implementação", NOW)
+        self.assertIn("parou no limite da janela de 5 horas da conta claude", text)
+
+    def test_notice_old_error_without_reason_keeps_generic_text(self) -> None:
+        old = activity_error(
+            ApplicationError("x", {"provider": "claude", "resets_at": None}, type="ProviderUsageLimit")
+        )
+        text = usage_limit_notice(old, NOW + timedelta(minutes=15), "review", NOW)
+        self.assertIn("parou no limite de uso da conta claude, que não informou", text)
+
+    def test_seven_day_wait_goes_to_reset_and_notice_says_weekly(self) -> None:
+        now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+        reset = now + timedelta(days=5)
+        error = activity_error(
+            usage_limit_error("claude", int(reset.timestamp()), "x", reason=LimitReason.SEVEN_DAY)
+        )
+        self.assertEqual(usage_limit_wait(error, now), reset + USAGE_LIMIT_MARGIN - now)
+        self.assertIn("limite semanal da conta claude", usage_limit_notice(error, reset, "implementação", now))
+
+    def test_api_credit_waits_minimum_and_notice_says_credit(self) -> None:
+        error = activity_error(usage_limit_error("claude", None, "x", reason=LimitReason.API_CREDIT))
+        self.assertEqual(usage_limit_wait(error, NOW), USAGE_LIMIT_MIN_WAIT)
+        text = usage_limit_notice(error, NOW + USAGE_LIMIT_MIN_WAIT, "implementação", NOW)
+        self.assertIn("crédito de API da conta claude acabou", text)
+        self.assertIn("Tento de novo às", text)
+        self.assertNotIn("não informou o horário do reset", text)
 
 
 if __name__ == "__main__":

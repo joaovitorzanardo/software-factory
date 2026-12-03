@@ -7,6 +7,7 @@ from temporalio.exceptions import ApplicationError
 from software_factory.orchestration.models import SessionResult
 from software_factory.orchestration.token_usage import TokenCounts, WindowSample
 from software_factory.providers import base
+from software_factory.providers.base import LimitReason
 from software_factory.providers.codex_stream import (
     TokenMeter,
     UsageWatcher,
@@ -113,15 +114,21 @@ class CodexStreamTest(unittest.TestCase):
     def test_usage_limit_chatgpt_message(self):
         message = "You’ve hit your usage limit. Try again later."
         found = usage_limit(error_stdout(message), token_count(100.0) + "\n")
-        self.assertEqual(found, (message, 1796241185))
+        self.assertEqual(found, (message, 1796241185, LimitReason.FIVE_HOUR))
 
     def test_usage_limit_ascii_apostrophe_and_quota(self):
-        self.assertEqual(usage_limit(error_stdout("You've hit your usage limit."), ""), ("You've hit your usage limit.", None))
-        self.assertEqual(usage_limit(error_stdout("Quota exceeded. Check your plan."), ""), ("Quota exceeded. Check your plan.", None))
+        self.assertEqual(usage_limit(error_stdout("You've hit your usage limit."), ""), ("You've hit your usage limit.", None, LimitReason.UNKNOWN))
+        self.assertEqual(usage_limit(error_stdout("Quota exceeded. Check your plan."), ""), ("Quota exceeded. Check your plan.", None, LimitReason.UNKNOWN))
 
     def test_usage_limit_uses_latest_window_at_100(self):
         log = token_count(100.0) + "\n" + token_count(100.0, 1796241185, secondary=100.0) + "\n"
-        self.assertEqual(usage_limit(error_stdout("Quota exceeded"), log)[1], 1796241186)
+        self.assertEqual(usage_limit(error_stdout("Quota exceeded"), log)[1:], (1796241186, LimitReason.SEVEN_DAY))
+
+    def test_usage_limit_reason_from_full_window(self):
+        stdout = error_stdout("Quota exceeded")
+        self.assertEqual(usage_limit(stdout, token_count(100.0) + "\n")[2], LimitReason.FIVE_HOUR)
+        self.assertEqual(usage_limit(stdout, token_count(50.0, secondary=100.0) + "\n")[1:], (1796241186, LimitReason.SEVEN_DAY))
+        self.assertEqual(usage_limit(stdout, "")[2], LimitReason.UNKNOWN)
 
     def test_retried_error_before_turn_completed_is_not_failure(self):
         stdout = (

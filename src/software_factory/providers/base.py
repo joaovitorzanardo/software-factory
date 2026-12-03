@@ -138,11 +138,45 @@ def not_configured_error(provider: str, reason: str) -> ApplicationError:
     )
 
 
-def usage_limit_error(provider: str, resets_at: int | None, message: str) -> ApplicationError:
+class LimitReason(StrEnum):
+    """Por que o provedor parou: valores gravados nos `details` do erro e em `provider_limits`."""
+
+    FIVE_HOUR = "five_hour"
+    SEVEN_DAY = "seven_day"
+    API_CREDIT = "api_credit"
+    UNKNOWN = "unknown"
+
+
+def usage_limit_error(
+    provider: str, resets_at: int | None, message: str, *, reason: LimitReason
+) -> ApplicationError:
     """Erro sem retry: a conta do provedor bateu o limite de uso (`resets_at` em epoch s)."""
     return ApplicationError(
         redact(message)[:SESSION_SUMMARY_CAP],
-        {"provider": provider, "resets_at": resets_at},
+        {"provider": provider, "resets_at": resets_at, "reason": str(reason)},
         type=PROVIDER_USAGE_LIMIT,
         non_retryable=True,
     )
+
+
+@dataclass(frozen=True)
+class UsageLimitInfo:
+    provider: str | None
+    reason: LimitReason
+    resets_at: int | None
+
+
+def parse_usage_limit(error: ApplicationError) -> UsageLimitInfo:
+    """Os `details` de um `usage_limit_error`, tolerante a `details` vazio, malformado ou sem
+    `reason` (erro gravado antes da PER-44): o que faltar vira None/`UNKNOWN`."""
+    details = error.details
+    info = details[0] if details and isinstance(details[0], dict) else {}
+    provider = info.get("provider")
+    resets_at = info.get("resets_at")
+    if isinstance(resets_at, bool) or not isinstance(resets_at, int):
+        resets_at = None
+    try:
+        reason = LimitReason(info.get("reason"))
+    except ValueError:
+        reason = LimitReason.UNKNOWN
+    return UsageLimitInfo(provider if isinstance(provider, str) and provider else None, reason, resets_at)

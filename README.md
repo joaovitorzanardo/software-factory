@@ -282,7 +282,7 @@ temporal operator namespace update --namespace default --retention 30d
 | `ALERT_EMAIL_TO` | worker | destinatário do aviso; obrigatória com `SMTP_HOST` |
 | `ALERT_TIMEZONE` | worker | fuso do horário do reset no email e no aviso de limite no Linear (default `America/Sao_Paulo`) |
 | `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
-| `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens e da config/credenciais de provedores (WAL; o worker e a CLI gravam, a `api` passará a gravar na PER-42; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
+| `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens, da config/credenciais e do limite atual de cada provedor (WAL; o worker e a CLI gravam, a `api` passará a gravar na PER-42; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
 ### GitHub App
 
@@ -411,6 +411,9 @@ sqlite3 token_usage.db "SELECT issue_id, stage, COUNT(*) sessoes,
 sqlite3 token_usage.db "SELECT AVG(t / (s*100)) FROM (SELECT SUM(input_tokens+output_tokens+cache_creation_tokens+cache_read_tokens) t,
   MAX(w.util_last)-MIN(w.util_first) s FROM sessions JOIN session_windows w ON w.session_key = sessions.key
   GROUP BY sessions.issue_id, sessions.stage, w.resets_at HAVING s > 0)"
+# limite atual de cada provedor (motivo five_hour/seven_day/api_credit/unknown; resets_at vazio = até
+# uma sessão terminar sem limite)
+sqlite3 token_usage.db "SELECT * FROM provider_limits"
 ```
 
 ## Worker (Temporal + E2B)

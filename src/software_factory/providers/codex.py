@@ -134,8 +134,8 @@ class CodexProvider:
     def check_usage_limit(self, stdout: str, log: str) -> None:
         found = codex_stream.usage_limit(stdout, log)
         if found is not None:
-            message, resets_at = found
-            raise usage_limit_error("codex", resets_at, message)
+            message, resets_at, reason = found
+            raise usage_limit_error("codex", resets_at, message, reason=reason)
 
     def token_meter(self) -> codex_stream.TokenMeter:
         return codex_stream.TokenMeter(self.model)

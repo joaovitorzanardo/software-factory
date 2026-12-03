@@ -32,7 +32,7 @@ from software_factory.orchestration.dependencies import (
 )
 from software_factory.orchestration.repo_resolution import repo_problem_comment
 from software_factory.orchestration.workflow import PlanIssueWorkflow
-from software_factory.providers.base import usage_limit_error
+from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -177,7 +177,7 @@ class FakeActivities:
             if self.usage_limit_resets_in is not None:
                 scheduled = activity.info().scheduled_time
                 resets_at = int((scheduled + self.usage_limit_resets_in).timestamp())
-            raise usage_limit_error("claude", resets_at, "limite")
+            raise usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR)
         if self.fail_plan_times > 0:
             self.fail_plan_times -= 1
             raise RuntimeError("claude falhou uma vez")

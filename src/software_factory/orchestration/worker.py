@@ -31,6 +31,7 @@ from software_factory.orchestration.unblock_workflow import UnblockDependentsWor
 from software_factory.orchestration.usage_alert_workflow import UsageAlertWorkflow
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 from software_factory.providers.config_store import MasterKeyMissing, ProviderStore
+from software_factory.providers.limit_store import ProviderLimitStore
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.providers.secrets import SecretDecryptError
 
@@ -105,6 +106,7 @@ async def run_worker(settings: FactorySettings) -> None:
         usage_notifier=notifier,
         token_store=token_store,
         registry=registry,
+        limit_store=ProviderLimitStore(settings.token_usage_db),
     )
     tokens = TokenUsageActivities(token_store)
     review = ReviewActivities(activities)

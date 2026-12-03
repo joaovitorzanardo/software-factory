@@ -8,7 +8,7 @@ from temporalio.exceptions import ApplicationError
 
 from software_factory.orchestration.models import SessionResult, UsageAlert
 from software_factory.orchestration.token_usage import SessionUsage, TokenCounts, WindowSample
-from software_factory.providers.base import SESSION_SUMMARY_CAP, redact
+from software_factory.providers.base import SESSION_SUMMARY_CAP, LimitReason, redact
 
 # (entrada, entrada em cache, saída) em USD por 1M de tokens. Modelo fora da tabela: sem custo.
 PRICES_USD_PER_MTOK: dict[str, tuple[float, float, float]] = {"gpt-6.2-sol": (2.00, 0.10, 10.00)}
@@ -227,8 +227,11 @@ def parse_session_result(stdout: str) -> SessionResult:
     return SessionResult(redact(parse_result(stdout))[:SESSION_SUMMARY_CAP], ())
 
 
-def usage_limit(stdout: str, log: str) -> tuple[str, int | None] | None:
-    """`(mensagem, resets_at)` se a sessão parou no limite de uso da conta; senão None."""
+def usage_limit(stdout: str, log: str) -> tuple[str, int | None, LimitReason] | None:
+    """`(mensagem, resets_at, motivo)` se a sessão parou no limite de uso da conta; senão None.
+
+    O motivo vem da janela cheia (≥ 100%) de maior `resets_at`: `primary` → 5h, `secondary` →
+    semanal; sem janela cheia, `UNKNOWN`."""
     message = next(
         (
             m
@@ -244,8 +247,9 @@ def usage_limit(stdout: str, log: str) -> tuple[str, int | None] | None:
         payload = _token_count(event)
         if payload is not None and isinstance(payload.get("rate_limits"), dict):
             limits = payload["rate_limits"]
+    reasons = {"primary": LimitReason.FIVE_HOUR, "secondary": LimitReason.SEVEN_DAY}
     resets = [
-        int(window["resets_at"])
+        (int(window["resets_at"]), reasons[name])
         for name in ("primary", "secondary")
         if limits is not None
         and isinstance(window := limits.get(name), dict)
@@ -253,4 +257,7 @@ def usage_limit(stdout: str, log: str) -> tuple[str, int | None] | None:
         and window["used_percent"] >= 100
         and _number(window.get("resets_at"))
     ]
-    return message, max(resets) if resets else None
+    if not resets:
+        return message, None, LimitReason.UNKNOWN
+    resets_at, reason = max(resets, key=lambda item: item[0])
+    return message, resets_at, reason
