@@ -139,15 +139,15 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
 
     async def test_review_pull_uses_one_provider_for_lenses_and_triage(self) -> None:
         registry = registry_for(SETTINGS)
-        resolve = registry.resolve
+        build = registry.build
         calls: list[Any] = []
 
-        def counting_resolve() -> Any:
-            provider = resolve()
+        def counting_build(name: str) -> Any:
+            provider = build(name)
             calls.append(provider)
             return provider
 
-        registry.resolve = counting_resolve  # type: ignore[method-assign]
+        registry.build = counting_build  # type: ignore[method-assign]
         sandbox = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry)
         self.claude_reviews()
         await self.env.run(ReviewActivities(sandbox).review_pull, self.request)

@@ -1,3 +1,4 @@
+import dataclasses
 import sqlite3
 import tempfile
 import unittest
@@ -148,9 +149,26 @@ class TestTokenStore(unittest.TestCase):
         self.assertEqual(stage.providers, ("claude",))
         conn = sqlite3.connect(path)
         self.addCleanup(conn.close)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         columns = [row[1] for row in conn.execute("PRAGMA table_info(session_windows)")]
         self.assertIn("provider", columns)
+
+    def test_failover_from_round_trip_and_migration(self) -> None:
+        path = str(Path(self._tmp.name) / "v2.db")
+        TokenStore(path)
+        conn = sqlite3.connect(path)
+        conn.execute("ALTER TABLE sessions DROP COLUMN failover_from")
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+        conn.close()
+        store = TokenStore(path)
+        store.record(dataclasses.replace(record("a", "implement", usage()), provider="codex", failover_from="claude"))
+        store.record(record("b", "implement", usage()))
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+        rows = conn.execute("SELECT key, provider, failover_from FROM sessions ORDER BY key").fetchall()
+        self.assertEqual(rows, [("a", "codex", "claude"), ("b", "claude", None)])
 
     def test_record_is_idempotent_by_key(self) -> None:
         w = WindowSample(100, 0.1, 0.2)

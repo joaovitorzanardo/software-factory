@@ -4,6 +4,12 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
+import tempfile
+from unittest import mock
+
+import software_factory.orchestration.worker as worker_module
+from software_factory.config import FactorySettings
+from software_factory.providers.credentials import EnvCredentials
 from software_factory.orchestration.worker import (
     WORKER_GRACEFUL_SHUTDOWN,
     install_shutdown_handlers,
@@ -37,6 +43,36 @@ class ShutdownHandlerTests(unittest.IsolatedAsyncioTestCase):
         loop.handlers[signal.SIGINT]()
         await asyncio.sleep(0)
         self.assertEqual(worker.shutdowns, 1)
+
+
+class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_availability_is_registered(self) -> None:
+        captured: dict = {}
+
+        class CapturingWorker:
+            def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+                captured.update(kwargs)
+
+            async def run(self) -> None:
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = FactorySettings(
+                e2b_api_key="e2b",
+                credentials=EnvCredentials(anthropic_api_key="k"),
+                github_app_id="1",
+                github_app_private_key="-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----",
+                linear_api_key="lin",
+                token_usage_db=str(Path(tmp) / "t.db"),
+            )
+            with (
+                mock.patch.object(worker_module.Client, "connect", mock.AsyncMock()),
+                mock.patch.object(worker_module, "Worker", CapturingWorker),
+                mock.patch.object(worker_module, "install_shutdown_handlers"),
+            ):
+                await worker_module.run_worker(settings)
+        names = [getattr(fn, "__name__", "") for fn in captured["activities"]]
+        self.assertIn("provider_availability", names)
 
 
 class ComposeTests(unittest.TestCase):

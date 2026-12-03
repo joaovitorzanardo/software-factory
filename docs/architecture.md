@@ -28,11 +28,11 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   skills, mede tokens/uso e faz o parse do resultado. Há duas implementações, `ClaudeCodeProvider`
   (`providers/claude_code.py`) e `CodexProvider` (`providers/codex.py`).
 - **Config de provedores e credenciais (PER-40):** o provedor primário (`claude`, default, ou `codex`;
-  mais `fallback`/`failover`, ainda sem efeito: failover é a PER-41) fica na tabela `provider_config`
+  mais `fallback`/`failover`, usados pelo failover da PER-41) fica na tabela `provider_config`
   do SQLite e as credenciais, cifradas com Fernet (`cryptography`, chave mestra
   `FACTORY_CREDENTIALS_KEY`, opcional; chave inválida falha na inicialização), em
-  `provider_credentials`, tipos `api_key` ou `account`. `ProviderRegistry.resolve()`
-  (`providers/registry.py`) roda **no início de cada activity de sessão** (config nova vale na sessão
+  `provider_credentials`, tipos `api_key` ou `account`. A escolha do provedor (`choose_provider`,
+  PER-41) e o `ProviderRegistry.build()` (`providers/registry.py`) rodam **no início de cada activity de sessão** (config nova vale na sessão
   seguinte, sem reiniciar). Por provedor, se **qualquer** variável de env dele está definida
   (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `CODEX_AUTH_FILE`; duas do mesmo
   provedor falham na inicialização), o banco é ignorado e a credencial é somente leitura
@@ -70,7 +70,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   `ApplicationError` não retentável. No compose o arquivo vem de um bind mount do **diretório** (ver README). Sessão que bate
   o limite da conta falha com `ApplicationError` não retentável de tipo `ProviderUsageLimit`
   (`usage_limit_error`, `PROVIDER_USAGE_LIMIT` em `base.py`; `check_usage_limit` do provedor); o
-  workflow espera o reset (ver "Limite de uso (PER-20)"); failover é da PER-41. Spike: `docs/codex-cli-spike.md`.
+  workflow troca de provedor ou espera (ver "Limite de uso (PER-20)" e "Failover entre provedores (PER-41)"). Spike: `docs/codex-cli-spike.md`.
 - **Git/PR:** GitHub; o repo alvo é **resolvido por issue** (activity `resolve_repo`, ver "Repo de
   cada issue"), clonado no sandbox com um token de instalação de um **GitHub App**
   (`GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PATH`; JWT RS256 com `pyjwt[crypto]`, permissões
@@ -107,8 +107,9 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
   `.gitignore`, o nome não mudou). O worker e a CLI gravam hoje (`storage.connect`: WAL, `timeout=30`); a API passa a gravar na PER-42. Tudo
   no mesmo host e volume local (no compose, o volume `token-data` já é compartilhado com o serviço `api`).
-  Schema v2 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
-  `session_windows`, adicionada por `ALTER TABLE` em banco antigo. O comentário de tokens rotula o
+  Schema v3 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
+  `session_windows` (v2) e `failover_from` em `sessions` (v3, PER-41: o primário pulado por limite,
+  `NULL` se a sessão rodou no primário), adicionadas por `ALTER TABLE` em banco antigo. O comentário de tokens rotula o
   provedor "(Codex)" e a parcela "% da sessão do Codex". **Deploy:** não há downgrade para código
   anterior ao schema v2 (o `INSERT` antigo em `session_windows` falha sem a coluna `provider`).
   **Deploy PER-40:** muda a assinatura interna das activities de sessão (sem mudar entradas/saídas) e onde
@@ -152,6 +153,7 @@ src/software_factory/
     codex_auth.py     # CodexAuthFile: cópia do auth.json da conta ChatGPT, renovação central sob lock e write-back
     credentials.py    # CredentialKind (api_key/account), Credential, EnvCredentials (credenciais do env, no máximo uma por provedor)
     secrets.py        # SecretBox (Fernet), SecretDecryptError
+    selection.py      # choose_provider, ProviderChoice: provedor elegível pela config e pelos limites (PER-41)
     limit_store.py    # ProviderLimitStore (SQLite: provider_limits, o limite atual de cada provedor), ProviderLimit
     config_store.py   # ProviderStore (SQLite: provider_config e provider_credentials cifradas), ProviderConfig, MasterKeyMissing
     registry.py       # ProviderRegistry: config, credential (env vence o banco), build, resolve() por sessão; EnvManagedCredential
@@ -422,15 +424,16 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   evento rejeitado. No Codex, `primary` cheia → 5h, `secondary` → semanal. O aviso no Linear cita
   o motivo ("janela de 5 horas", "limite semanal", "o crédito de API … acabou"). **Política:** `USAGE_LIMIT` em
   `INTERRUPTION_POLICIES` (`interruptions.py`), pelo tipo do erro, de qualquer provedor, contador
-  próprio `usage_limit` (não usa `MAX_INTERRUPTIONS`). Espera =
-  `max(resets_at + USAGE_LIMIT_MARGIN (2 min) - agora, USAGE_LIMIT_MIN_WAIT (15 min))`; `resets_at`
-  ausente ou além de `USAGE_LIMIT_MAX_AHEAD` (8 dias; ex.: milissegundos) = espera mínima. Cada
-  espera posta um aviso no Linear ("limite de uso atingido", id `workflow.uuid4()`) com o horário de
+  próprio `usage_limit` (não usa `MAX_INTERRUPTIONS`). Desde a PER-41 a espera sai de
+  `usage_limit_step` (ver "Failover entre provedores (PER-41)"): até o menor reset entre os
+  provedores bloqueados, `max(resets_at + USAGE_LIMIT_MARGIN (2 min) - agora, USAGE_LIMIT_MIN_WAIT (15 min))`;
+  `resets_at` ausente ou além de `USAGE_LIMIT_MAX_AHEAD` (8 dias; ex.: milissegundos) = espera
+  indefinida em intervalos de `CREDIT_RETRY_INTERVAL`. Cada espera com reset posta um aviso no Linear ("limite de uso atingido", id `workflow.uuid4()`) com o horário de
   retomada no fuso `ALERT_TIMEZONE` (`RESUME_TIMEZONE`, resolvido no import; sem dados de fuso, UTC; `%H:%M` no mesmo dia,
   `%d/%m %H:%M` em outro) e como parar. A espera é um timer durável em fatias de
   `ANSWER_POLL_INTERVAL` (1 h), conferindo o status da etapa a cada fatia (também no fim, antes do sandbox novo): mover a issue para fora
   para o workflow (`OUTCOME_STOPPED`; no planejamento, `PlanResult.stopped`) sem criar sandbox.
-  **Teto:** depois de `MAX_USAGE_LIMIT_WAITS = 3` esperas seguidas na mesma sessão, o 4º limite
+  **Teto:** depois de `MAX_USAGE_LIMIT_WAITS = 3` esperas seguidas com reset na mesma sessão, o 4º limite
   pergunta no Linear em vez de esperar (a resposta zera o contador e repete); planejamento de issue
   que não foi para In Planning não confere status durante a espera e falha nesse teto. Limite não
   conta para `MAX_FIX_ATTEMPTS` nem `MAX_REVIEW_ROUNDS`. **Checkpoint `wip`** só nas sessões que
@@ -449,8 +452,38 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `USAGE_LIMIT_MAX_AHEAD` é gravado como `NULL`: ativo até uma sessão terminar sem limite (como o
   crédito zerado). `active(provider, now)` devolve o limite se `resets_at` é `NULL` ou ainda não
   passou (é a consulta da PER-41). Falha do banco ao gravar ou limpar vira warning e não muda o
-  resultado da sessão. A espera da PER-20 não muda. **Deploy PER-44:** sem restrição (só
-  activities).
+  resultado da sessão. **Deploy PER-44:** sem restrição (só activities).
+- **Failover entre provedores (PER-41):** a escolha do provedor sai do `registry.resolve()` (só o
+  primário) e vai para `choose_provider` (`providers/selection.py`, pura): elegíveis são o
+  `primary` e, com `failover`, o `fallback` se tiver credencial utilizável (`MasterKeyMissing` e
+  `SecretDecryptError` contam como sem credencial; o primário sem credencial ainda falha com
+  `ProviderNotConfigured`). Vence o primeiro elegível sem limite ativo; o primário sempre tem
+  preferência e volta a ser usado assim que o limite dele deixa de valer. Um limite vale até o
+  `resets_at` ou, sem ele (crédito zerado), por `CREDIT_RETRY_INTERVAL` (30 min, `providers/base.py`)
+  desde `detected_at`; depois disso o provedor é testado de novo, então crédito zerado no primário
+  não prende a factory no fallback. **Início de cada sessão:** `SandboxActivities._session_provider`
+  lê config e `provider_limits` e devolve `SessionProvider(provider, failover_from)`; a sessão grava
+  `failover_from` no `SessionRecord`. Sem nenhum elegível (limites gravados por outras issues),
+  `create_sandbox` e as activities de sessão levantam o mesmo `ProviderUsageLimit` (com o motivo e o
+  reset do primeiro bloqueado), sem gravar limite novo; no workflow, `_create_sandbox` transforma
+  esse erro em `SessionInterruption(USAGE_LIMIT)`, em todas as etapas (o planejamento passou a usar
+  `_create_sandbox`). **No workflow:** a política `USAGE_LIMIT` tem `consults_providers`; o
+  `_with_interruptions` chama a activity `provider_availability` (o provedor que falhou conta como
+  bloqueado pelo próprio erro, mesmo se o limite não foi gravado) e `usage_limit_step` decide:
+  com provedor elegível, repete a sessão já (failover, a partir do checkpoint `wip`, sem aviso no
+  Linear e sem contar no teto; se a sessão seguinte bate o limite de novo no provedor do qual o
+  failover fugiu, o limite não chegou ao banco e o workflow espera o reset dele em vez de repetir
+  sem parar); sem nenhum e todos com reset, espera o menor reset (conta no teto
+  `MAX_USAGE_LIMIT_WAITS`); se algum bloqueado não tem reset, espera `min(menor reset,
+  CREDIT_RETRY_INTERVAL)` sem teto, sem perguntar no Linear e com um aviso só por pausa ("tento de
+  novo às … e a cada 30 min"). Com mais de um bloqueado, o aviso diz que nenhum provedor
+  configurado tem crédito. O failover só dispara com `ProviderUsageLimit`: queda do worker, 5xx,
+  timeout e sessão quebrada seguem o fluxo de antes. Failover e espera não contam em
+  `MAX_FIX_ATTEMPTS` nem `MAX_REVIEW_ROUNDS`. `--resume` (PER-35) fica fora. **`stop_session`** (o
+  checkpoint) encerra o processo de todos os provedores que consegue construir, porque a sessão
+  pode ter rodado no fallback. **Deploy PER-41:** muda a sequência do `_with_interruptions` (activity
+  nova depois de um limite) e o `PlanIssueWorkflow` passa a usar `_create_sandbox`: drenar antes, sem
+  nenhum `plan-issue-*`, `implement-issue-*` ou `review-issue-*` rodando (sem `workflow.patched`).
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e

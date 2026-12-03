@@ -18,6 +18,8 @@ from software_factory.orchestration.interruptions import (
     session_interrupted_error,
 )
 from software_factory.providers.base import LimitReason, usage_limit_error
+from software_factory.providers.base import CREDIT_RETRY_INTERVAL
+from tests.provider_fakes import ProviderState
 from software_factory.orchestration.models import (
     ConflictResolution,
     ResolveConflictsRequest,
@@ -64,7 +66,7 @@ async def hang() -> None:
     await asyncio.sleep(HANG_S)
 
 
-class FakeActivities:
+class FakeActivities(ProviderState):
     def __init__(
         self,
         not_in_progress: bool = False,
@@ -97,7 +99,11 @@ class FakeActivities:
         usage_limit_fix_times: int = 0,
         usage_limit_resets_in: timedelta | None = None,
         resolve_usage_limit_times: int = 0,
+        config: tuple[str, str | None, bool] = ("claude", None, False),
+        limited: dict[str, timedelta | None] | None = None,
     ) -> None:
+        self.init_providers(config, limited)
+        self._current = "claude"
         self.resolve_usage_limit_times = resolve_usage_limit_times
         # Primeiras execuções de implement_plan / implement_fix que batem o limite de uso
         # (`resets_at` = agora + usage_limit_resets_in; None = sem horário).
@@ -167,10 +173,7 @@ class FakeActivities:
         self.test_runs = 0
 
     def usage_limit(self) -> ApplicationError:
-        resets_at = None
-        if self.usage_limit_resets_in is not None:
-            resets_at = int((activity.info().scheduled_time + self.usage_limit_resets_in).timestamp())
-        return usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR)
+        return self.hit_limit(self._current, self.usage_limit_resets_in)
 
     @property
     def sandboxes_created(self) -> int:
@@ -222,6 +225,7 @@ class FakeActivities:
     @activity.defn(name="create_sandbox")
     async def create_sandbox(self, issue_id: str) -> str:
         self.calls.append("create_sandbox")
+        self.check_eligible()
         return "sbx-1"
 
     @activity.defn(name="clone_branch")
@@ -234,6 +238,7 @@ class FakeActivities:
     @activity.defn(name="implement_plan")
     async def implement_plan(self, request: ImplementRequest) -> SessionResult:
         self.calls.append("implement_plan")
+        self._current = self.start_session()
         self.implement_requests.append(request)
         self.implement_times.append(activity.info().scheduled_time)
         if self.hang_implement_times > 0:
@@ -256,6 +261,7 @@ class FakeActivities:
     @activity.defn(name="analyze_failure")
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         self.calls.append("analyze_failure")
+        self._current = self.start_session()
         self.analyze_requests.append(request)
         if self.hang_analysis_times > 0:
             self.hang_analysis_times -= 1
@@ -270,6 +276,7 @@ class FakeActivities:
     @activity.defn(name="implement_fix")
     async def implement_fix(self, request: FixRequest) -> SessionResult:
         self.calls.append("implement_fix")
+        self._current = self.start_session()
         self.fix_requests.append(request)
         if self.hang_fix_times > 0:
             self.hang_fix_times -= 1
@@ -334,6 +341,7 @@ class FakeActivities:
     @activity.defn(name="resolve_conflicts")
     async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
         self.calls.append("resolve_conflicts")
+        self._current = self.start_session()
         self.conflict_requests.append(request)
         if self.resolve_usage_limit_times > 0:
             self.resolve_usage_limit_times -= 1
@@ -392,6 +400,7 @@ def activities(fake: FakeActivities) -> list:
         fake.open_pull_request,
         fake.token_usage_report,
         fake.upsert_comment,
+        fake.provider_availability,
     ]
 
 
@@ -1149,8 +1158,9 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
             answers=["pode seguir"],
         )
         result = await self.run_workflow(fake)
+        # A resposta não tira o limite: a próxima tentativa (create_sandbox) pausa até o reset.
         self.assertEqual(
-            len([c for c in fake.comments if "limite de uso atingido" in c.body]), 3
+            len([c for c in fake.comments if "limite de uso atingido" in c.body]), 4
         )
         self.assertTrue(any("interrompida 4 vezes seguidas" in c.body for c in fake.comments))
         self.assertEqual(result.outcome, "pr_opened")
@@ -1179,14 +1189,139 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ids), 2)
         self.assertEqual(len(set(ids)), 2)
 
-    async def test_usage_limit_without_reset_time_waits_minimum(self) -> None:
+    async def test_usage_limit_without_reset_time_waits_credit_interval(self) -> None:
         fake = FakeActivities(usage_limit_implement_times=1)
         result = await self.run_workflow(fake)
         self.assertEqual(result.outcome, "pr_opened")
         waited = fake.implement_times[1] - fake.implement_times[0]
-        self.assertGreaterEqual(waited, timedelta(minutes=15))
-        self.assertLess(waited, timedelta(minutes=30))
-        self.assertTrue(any("não informou o horário" in c.body for c in fake.comments))
+        self.assertGreaterEqual(waited, CREDIT_RETRY_INTERVAL)
+        self.assertLess(waited, CREDIT_RETRY_INTERVAL + timedelta(minutes=1))
+        self.assertTrue(any("e a cada 30 min" in c.body for c in fake.comments))
+
+    def limit_notices(self, fake: FakeActivities) -> list[CommentRequest]:
+        return [c for c in fake.comments if "limite de uso atingido" in c.body]
+
+    async def test_failover_reruns_session_on_fallback_and_keeps_it(self) -> None:
+        fake = FakeActivities(
+            config=("claude", "codex", True),
+            usage_limit_implement_times=1,
+            usage_limit_resets_in=timedelta(hours=3),
+            red_runs=1,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.providers_used, ["claude", "codex", "codex", "codex"])
+        self.assertEqual(self.limit_notices(fake), [])
+        self.assertEqual(
+            fake.commit_messages.count("wip: implementação de ENG-12 (sessão interrompida)"), 1
+        )
+        self.assertEqual(len(fake.analyze_requests), 1)
+        self.assertEqual(len(fake.fix_requests), 1)
+        self.assertLess(fake.implement_times[1] - fake.implement_times[0], timedelta(minutes=1))
+        (request,) = fake.availability_requests
+        self.assertEqual((request.failed_provider, request.failed_reason), ("claude", "five_hour"))
+
+    async def test_unrecorded_limit_does_not_loop_failover_without_waiting(self) -> None:
+        # O banco não gravou o limite: a sessão seguinte volta ao claude. A segunda falha
+        # seguida no mesmo provedor espera o reset dele em vez de repetir sem parar.
+        fake = FakeActivities(
+            config=("claude", "codex", True),
+            usage_limit_implement_times=2,
+            usage_limit_resets_in=timedelta(hours=1),
+        )
+        fake.record_limits = False
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.providers_used, ["claude", "claude", "claude"])
+        self.assertGreaterEqual(
+            fake.implement_times[2] - fake.implement_times[1],
+            timedelta(hours=1, minutes=2, seconds=-1),
+        )
+        self.assertEqual(len(self.limit_notices(fake)), 1)
+
+    async def test_non_limit_error_does_not_fail_over(self) -> None:
+        fake = FakeActivities(config=("claude", "codex", True), red_runs=1, fail_fix_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.availability_requests, [])
+        self.assertEqual(set(fake.providers_used), {"claude"})
+        self.assertEqual(len(fake.fix_requests), 2)
+
+    async def test_failover_off_pauses_until_reset_then_reruns_on_primary(self) -> None:
+        fake = FakeActivities(
+            config=("claude", "codex", False),
+            usage_limit_implement_times=1,
+            usage_limit_resets_in=timedelta(hours=3),
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.providers_used, ["claude", "claude"])
+        self.assertGreaterEqual(
+            fake.implement_times[1] - fake.implement_times[0],
+            timedelta(hours=3, minutes=2, seconds=-1),
+        )
+        self.assertEqual(len(self.limit_notices(fake)), 1)
+
+    async def test_both_limited_pause_until_first_back(self) -> None:
+        fake = FakeActivities(
+            config=("claude", "codex", True),
+            limited={"claude": timedelta(hours=5), "codex": timedelta(hours=1)},
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.providers_used, ["codex"])
+        (notice,) = self.limit_notices(fake)
+        self.assertIn("Nenhum provedor configurado tem crédito agora (Claude Code, Codex)", notice.body)
+        self.assertIn("Retomo sozinho", notice.body)
+        # Pausou ~1 h (o reset do codex), não as 5 h do claude.
+        (request,) = fake.availability_requests
+        self.assertEqual(request.failed_provider, "claude")
+        self.assertEqual(fake.calls.count("create_sandbox"), 2)
+
+    async def test_stops_when_issue_leaves_during_provider_pause(self) -> None:
+        fake = FakeActivities(
+            config=("claude", "codex", True),
+            limited={"claude": timedelta(hours=5), "codex": timedelta(hours=4)},
+            stop_after_checks=0,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertEqual(fake.providers_used, [])
+
+    async def test_failover_in_fix_loop_counts_no_attempt(self) -> None:
+        fake = FakeActivities(
+            config=("claude", "codex", True),
+            red_runs=1,
+            usage_limit_fix_times=1,
+            usage_limit_resets_in=timedelta(hours=1),
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(len(fake.analyze_requests), 1)
+        self.assertEqual(len(fake.fix_requests), 2)
+        self.assertEqual(fake.providers_used, ["claude", "claude", "claude", "codex"])
+        self.assertEqual(self.limit_notices(fake), [])
+
+    async def test_credit_without_reset_retries_at_fixed_interval_without_asking(self) -> None:
+        fake = FakeActivities(usage_limit_implement_times=5)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertFalse(any("precisa de uma decisão" in c.body for c in fake.comments))
+        (notice,) = self.limit_notices(fake)
+        self.assertIn("e a cada 30 min", notice.body)
+        self.assertEqual(len(fake.implement_times), 6)
+        for before, after in zip(fake.implement_times, fake.implement_times[1:]):
+            self.assertGreaterEqual(after - before, timedelta(minutes=30))
+            self.assertLess(after - before, timedelta(minutes=31))
+
+    async def test_no_eligible_provider_at_create_sandbox_pauses(self) -> None:
+        fake = FakeActivities(limited={"claude": timedelta(hours=2)})
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.providers_used, ["claude"])
+        self.assertEqual(len(self.limit_notices(fake)), 1)
+        self.assertEqual(fake.calls.count("create_sandbox"), 2)
+        self.assertEqual(fake.commit_messages, ["feat: implementa ENG-12"])
 
     async def cancel_workflow(
         self, fake: FakeActivities, started: asyncio.Event

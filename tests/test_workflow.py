@@ -33,6 +33,7 @@ from software_factory.orchestration.dependencies import (
 from software_factory.orchestration.repo_resolution import repo_problem_comment
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 from software_factory.providers.base import LimitReason, usage_limit_error
+from tests.provider_fakes import ProviderState
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -45,7 +46,7 @@ ISSUE = PlanIssueInput(
 TARGET = RepoTarget("acme/app", "pytest")
 
 
-class FakeActivities:
+class FakeActivities(ProviderState):
     def __init__(
         self,
         fail_plan: bool = False,
@@ -60,7 +61,10 @@ class FakeActivities:
         still_in_planning: bool = True,
         fail_plan_times: int = 0,
         answers: list[str] | None = None,
+        config: tuple[str, str | None, bool] = ("claude", None, False),
+        limited: dict[str, timedelta | None] | None = None,
     ) -> None:
+        self.init_providers(config, limited)
         # Primeiras execuções de generate_plan que batem o limite de uso.
         self.plan_usage_limit_times = plan_usage_limit_times
         self.usage_limit_resets_in = usage_limit_resets_in
@@ -161,6 +165,7 @@ class FakeActivities:
     @activity.defn(name="create_sandbox")
     async def create_sandbox(self, issue_id: str) -> str:
         self.calls.append("create_sandbox")
+        self.check_eligible()
         return "sbx-1"
 
     @activity.defn(name="clone_repo")
@@ -171,13 +176,10 @@ class FakeActivities:
     @activity.defn(name="generate_plan")
     async def generate_plan(self, request: PlanRequest) -> str:
         self.calls.append("generate_plan")
+        provider = self.start_session()
         if self.plan_usage_limit_times > 0:
             self.plan_usage_limit_times -= 1
-            resets_at = None
-            if self.usage_limit_resets_in is not None:
-                scheduled = activity.info().scheduled_time
-                resets_at = int((scheduled + self.usage_limit_resets_in).timestamp())
-            raise usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR)
+            raise self.hit_limit(provider, self.usage_limit_resets_in)
         if self.fail_plan_times > 0:
             self.fail_plan_times -= 1
             raise RuntimeError("claude falhou uma vez")
@@ -226,6 +228,7 @@ def activities(fake: FakeActivities) -> list:
         fake.kill_sandbox,
         fake.token_usage_report,
         fake.upsert_comment,
+        fake.provider_availability,
     ]
 
 
@@ -310,6 +313,19 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.moves[-1].to_state, "In Progress")
         self.assertEqual(fake.calls.count("commit_plan"), 1)
 
+    async def test_plan_failover_on_create_sandbox_limit(self) -> None:
+        fake = FakeActivities(
+            config=("claude", "codex", True),
+            limited={"claude": timedelta(hours=5), "codex": timedelta(hours=1)},
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.branch, "factory/ENG-12")
+        self.assertFalse(result.stopped)
+        self.assertEqual(fake.providers_used, ["codex"])
+        self.assertEqual(fake.calls.count("create_sandbox"), 2)
+        (notice,) = self.notices(fake)
+        self.assertIn("sessão de planejamento", notice.body)
+
     async def test_plan_generic_failure_still_retries_once(self) -> None:
         fake = FakeActivities(fail_plan_times=1)
         result = await self.run_workflow(fake)
@@ -339,7 +355,8 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         )
         result = await self.run_workflow(fake)
         self.assertEqual(result.branch, "factory/ENG-12")
-        self.assertEqual(len(self.notices(fake)), 3)
+        # A resposta não tira o limite: a próxima tentativa (create_sandbox) pausa até o reset.
+        self.assertEqual(len(self.notices(fake)), 4)
         self.assertTrue(any("interrompida 4 vezes seguidas" in c.body for c in fake.comments))
         self.assertEqual(fake.calls.count("generate_plan"), 5)
 

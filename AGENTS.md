@@ -44,6 +44,7 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 - Rodar a CLI de provedores contra o compose: `docker compose run --rm -T worker software-factory-providers ...` (o host usa outro banco).
 - Ao mudar comandos, stack ou comportamento, atualize `README.md` e `docs/architecture.md`.
 - Limite de cada provedor (motivos `five_hour`/`seven_day`/`api_credit`/`unknown`) fica em `provider_limits` no `TOKEN_USAGE_DB`; gravado e limpo só por `_run_session` (`providers/limit_store.py`).
+- Provedor de cada sessão sai de `choose_provider` (`providers/selection.py`: config + `provider_limits`); limite sem `resetsAt` vira espera indefinida a cada `CREDIT_RETRY_INTERVAL`, sem teto.
 - Docs, comentários de issue e commits em português.
 
 ## Git
