@@ -230,7 +230,7 @@ recebe SIGTERM, encerra a IA e empurra um checkpoint `wip` (cabe nos 90 s de `st
 Ao subir de novo, a sessão retoma do checkpoint.
 
 Para usar o Codex com a conta ChatGPT por `CODEX_AUTH_FILE`, copie o `~/.codex/auth.json` para
-`secrets/codex/auth.json` (o diretório `./secrets/codex` é montado gravável em `/codex` no worker) e
+`secrets/codex/auth.json` (o diretório `./secrets/codex` é montado gravável em `/codex` no worker e na `api`, que com `FACTORY_API_TOKEN` só o lê) e
 defina `CODEX_AUTH_FILE=/codex/auth.json` no `.env`. Monta-se o diretório, não o arquivo, porque o
 worker grava o token renovado com `os.replace`, que não funciona sobre um arquivo montado. O diretório
 precisa ser gravável pelo usuário do container; `secrets/` já está no `.gitignore`.
@@ -267,11 +267,12 @@ temporal operator namespace update --namespace default --retention 30d
 | `E2B_TEMPLATE` | worker | template do sandbox (default `claude`) |
 | `ANTHROPIC_API_KEY` | worker | opcional: auth do Claude Code via API (cobrança por token). Vence a credencial do banco; veja "Provedores de IA" |
 | `CLAUDE_CODE_OAUTH_TOKEN` | worker | opcional: alternativa, token da assinatura Claude (`claude setup-token`); defina só uma das duas |
-| `FACTORY_CREDENTIALS_KEY` | worker, CLI | opcional: chave mestra Fernet que cifra as credenciais guardadas no banco (gere com `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Sem ela só valem as credenciais do ambiente; chave inválida impede o worker de subir |
+| `FACTORY_CREDENTIALS_KEY` | worker, CLI, webhook | opcional: chave mestra Fernet que cifra as credenciais guardadas no banco (gere com `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Sem ela só valem as credenciais do ambiente; chave inválida impede o worker de subir |
+| `FACTORY_API_TOKEN` | webhook | opcional: liga a API de provedores (`/api/providers`, ver "Provedores de IA") e é o token Bearer dela; 32+ caracteres (gere com `python -c "import secrets; print(secrets.token_urlsafe(32))"`). Sem ela as rotas não existem; token curto impede o servidor de subir |
 | `FACTORY_PROVIDER` | worker | **removida**: se ainda estiver definida, o worker não sobe. Escolha o provedor com `software-factory-providers set-config --primary ...` |
 | `CODEX_API_KEY` | worker | opcional: auth do Codex via API; defina só uma entre esta e `CODEX_AUTH_FILE` |
 | `CODEX_AUTH_FILE` | worker | opcional: auth do Codex pela conta ChatGPT: caminho de uma cópia do `~/.codex/auth.json` (fora do repo; o worker renova o token e grava de volta o que o Codex renovar). No compose, use `/codex/auth.json` (ver "Docker") |
-| `CODEX_MODEL` | worker | modelo do Codex (default `gpt-6.2-sol`) |
+| `CODEX_MODEL` | worker, webhook | modelo do Codex (default `gpt-6.2-sol`) |
 | `GITHUB_APP_ID` | worker | id do GitHub App (ver "GitHub App") |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | worker | caminho do arquivo `.pem` com a private key do GitHub App |
 | `LINEAR_API_KEY` | worker | personal API key do Linear, com escrita em issues (muda o status) |
@@ -282,7 +283,7 @@ temporal operator namespace update --namespace default --retention 30d
 | `ALERT_EMAIL_TO` | worker | destinatário do aviso; obrigatória com `SMTP_HOST` |
 | `ALERT_TIMEZONE` | worker | fuso do horário do reset no email e no aviso de limite no Linear (default `America/Sao_Paulo`) |
 | `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
-| `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens, da config/credenciais e do limite atual de cada provedor (WAL; o worker e a CLI gravam, a `api` passará a gravar na PER-42; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
+| `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens, da config/credenciais e do limite atual de cada provedor (WAL; o worker, a CLI e a API de provedores gravam; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
 ### GitHub App
 
@@ -385,6 +386,34 @@ docker compose run --rm -T worker software-factory-providers set-credential code
 
 Rodar a CLI no host grava um `./token_usage.db` diferente, que o worker não lê (e o
 `CODEX_AUTH_FILE=/codex/auth.json` do `.env` do compose não vale fora do container).
+
+**API REST.** Com `FACTORY_API_TOKEN` definida, o servidor de webhooks expõe as mesmas operações
+em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 sem ele):
+
+| Método e caminho | Corpo | Resposta |
+| --- | --- | --- |
+| `GET /api/providers` | — | 200 `{config: {primary, fallback, failover}, providers: [...]}` |
+| `PUT /api/providers/config` | `{primary, fallback, failover}` | 200 = corpo do GET; 422 se inválida |
+| `PUT /api/providers/{id}/credential` | `{kind: "api_key" \| "account", value}` | 200 = o provedor; 409 credencial do ambiente; 422 inválida; 503 sem `FACTORY_CREDENTIALS_KEY` |
+| `DELETE /api/providers/{id}/credential` | — | 204 (também se não existia); 409 credencial do ambiente |
+| `POST /api/providers/{id}/test` | — | 200 `{ok, auth_error, message, tested_at, account, plan}`; 409 sem credencial |
+
+```bash
+curl -H "Authorization: Bearer $FACTORY_API_TOKEN" localhost:8000/api/providers
+```
+
+Cada provedor traz `status` (`connected`, `disconnected`, `expired`, `test_failed`), papel
+(`primary`/`fallback`), método e origem da credencial, a máscara (`••••1234`, ou `auth.json` para a
+conta ChatGPT; nunca o valor), conta e plano do último teste, a janela de 5h (`utilization` de 0 a 1 e
+`resets_at` da última amostra gravada pelas sessões; vazia se a janela já virou), o limite atual
+(`provider_limits`) e o último teste. Horários em ISO 8601 UTC. Nenhuma credencial atual expõe data
+de expiração: `expired` só aparece depois de um teste recusado (401/403) **da mesma credencial**;
+trocar a credencial descarta o resultado antigo. Rede fora ou erro do provedor é `test_failed`.
+O teste chama o provedor direto do servidor (leitura leve, sem sandbox) e nunca renova o `auth.json`
+do Codex: access token vencido só é anotado, e o worker renova na próxima sessão.
+
+Com o túnel ngrok ligado, essas rotas ficam públicas na internet, protegidas só pelo token (PER-30):
+use um token forte e não o reaproveite.
 
 ### Aviso de uso da sessão
 
