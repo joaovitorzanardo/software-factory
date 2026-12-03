@@ -152,6 +152,7 @@ src/software_factory/
     codex_auth.py     # CodexAuthFile: cópia do auth.json da conta ChatGPT, renovação central sob lock e write-back
     credentials.py    # CredentialKind (api_key/account), Credential, EnvCredentials (credenciais do env, no máximo uma por provedor)
     secrets.py        # SecretBox (Fernet), SecretDecryptError
+    limit_store.py    # ProviderLimitStore (SQLite: provider_limits, o limite atual de cada provedor), ProviderLimit
     config_store.py   # ProviderStore (SQLite: provider_config e provider_credentials cifradas), ProviderConfig, MasterKeyMissing
     registry.py       # ProviderRegistry: config, credential (env vence o banco), build, resolve() por sessão; EnvManagedCredential
     cli.py            # software-factory-providers: show, set-config, set-credential, delete-credential
@@ -412,8 +413,14 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`claude_stream.usage_limit`: sessão sem `result` de sucesso **e** `rate_limit_event` com
   `status: "rejected"` depois da última resposta da API (`assistant`) ou texto de limite no `result`; `resets_at` do `|<epoch>` do texto ou do
   `resetsAt` da janela rejeitada) e `ClaudeCodeProvider.check_usage_limit` levanta
-  `ProviderUsageLimit`, também quando o comando sai com erro; o Codex já levantava. Semanal e
-  crédito zerado com motivo próprio são da PER-44. **Política:** `USAGE_LIMIT` em
+  `ProviderUsageLimit`, também quando o comando sai com erro; o Codex já levantava. O erro leva
+  o motivo nos `details` (`reason`, PER-44): `five_hour` e `seven_day` pela janela rejeitada (com
+  duas, a de maior `resetsAt`; `seven_day*` → semanal) ou pelo texto ("weekly" → semanal),
+  `api_credit` quando o `result` diz "Credit balance is too low" ou um `assistant` traz
+  `error: "billing_error"` (sem reset; um evento rejeitado ainda valendo vence), `unknown` no
+  resto. O `assistant` sintético do CLI (`isApiErrorMessage`/`model: "<synthetic>"`) não apaga o
+  evento rejeitado. No Codex, `primary` cheia → 5h, `secondary` → semanal. O aviso no Linear cita
+  o motivo ("janela de 5 horas", "limite semanal", "o crédito de API … acabou"). **Política:** `USAGE_LIMIT` em
   `INTERRUPTION_POLICIES` (`interruptions.py`), pelo tipo do erro, de qualquer provedor, contador
   próprio `usage_limit` (não usa `MAX_INTERRUPTIONS`). Espera =
   `max(resets_at + USAGE_LIMIT_MARGIN (2 min) - agora, USAGE_LIMIT_MIN_WAIT (15 min))`; `resets_at`
@@ -433,6 +440,17 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   signal `human_answer` (o webhook sinaliza `plan-issue-<id>` também). **Deploy PER-20:** muda a
   sequência do `PlanIssueWorkflow`, do `ImplementIssueWorkflow` e do `ReviewIssueWorkflow`: drenar
   antes, sem nenhum `plan-issue-*`, `implement-issue-*` ou `review-issue-*` rodando.
+- **Estado do limite por provedor (PER-44):** tabela `provider_limits(provider PK, reason,
+  resets_at, detected_at)` no `TOKEN_USAGE_DB` (`providers/limit_store.py`, `ProviderLimitStore`),
+  com o último limite de cada provedor. Só `SandboxActivities._run_session` grava e limpa: grava
+  quando `check_usage_limit` levanta `ProviderUsageLimit` (provedor = o da sessão) e limpa quando a
+  sessão termina sem erro, apagando só o limite com `detected_at <= início da sessão` (uma sessão
+  em paralelo que começou antes do limite não o apaga). `resets_at` ausente, passado ou além de
+  `USAGE_LIMIT_MAX_AHEAD` é gravado como `NULL`: ativo até uma sessão terminar sem limite (como o
+  crédito zerado). `active(provider, now)` devolve o limite se `resets_at` é `NULL` ou ainda não
+  passou (é a consulta da PER-41). Falha do banco ao gravar ou limpar vira warning e não muda o
+  resultado da sessão. A espera da PER-20 não muda. **Deploy PER-44:** sem restrição (só
+  activities).
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
