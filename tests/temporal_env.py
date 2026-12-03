@@ -11,6 +11,10 @@ sem worker (``start_workflow`` sem esperar o resultado, um teste que falha no
 meio) prende o relógio do time-skipping, e o teste seguinte da classe que
 depende de pular o tempo fica parado até o timeout.
 
+Terminar o workflow não basta quando a activity segue em voo depois que ele
+fecha (cancelamento com ``TRY_CANCEL``): a trava que ela segura vaza no
+servidor. Esses testes usam ``isolated_client()``, um servidor só deles.
+
 Worker e task queue continuam sendo criados por teste.
 """
 
@@ -18,6 +22,8 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, ClassVar
 
 from temporalio.client import (
@@ -77,6 +83,19 @@ class SharedTemporalTestCase(unittest.IsolatedAsyncioTestCase):
         config["interceptors"] = [*config["interceptors"], started]
         self.client = Client(**config)
         self.addAsyncCleanup(self._terminate_started, started)
+
+    @asynccontextmanager
+    async def isolated_client(self) -> AsyncIterator[Client]:
+        """Client de um servidor time-skipping só deste bloco, fechado na saída.
+
+        Para testes que cancelam um workflow com a activity ainda em voo
+        (``TRY_CANCEL``): o workflow fecha antes da activity, o worker a
+        cancela ao desligar e o servidor recusa o resultado, de modo que a
+        trava de time-skipping que a activity segurava nunca é solta. No
+        servidor compartilhado, isso pararia o relógio para o resto da classe.
+        """
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            yield env.client
 
     async def _terminate_started(self, started: _StartedWorkflows) -> None:
         for workflow_id in started.ids:

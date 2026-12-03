@@ -6,7 +6,6 @@ from datetime import timedelta
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
 from temporalio.exceptions import ApplicationError, CancelledError
-from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from software_factory.orchestration.models import (
@@ -34,6 +33,7 @@ from software_factory.orchestration.repo_resolution import repo_problem_comment
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.provider_fakes import ProviderState
+from tests.temporal_env import SharedTemporalTestCase
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -232,23 +232,22 @@ def activities(fake: FakeActivities) -> list:
     ]
 
 
-class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
+class TestPlanIssueWorkflow(SharedTemporalTestCase):
     async def run_workflow(self, fake: FakeActivities) -> PlanResult:
         task_queue = f"test-{uuid.uuid4()}"
-        async with await WorkflowEnvironment.start_time_skipping() as env:
-            fake.client = env.client
-            async with Worker(
-                env.client,
+        fake.client = self.client
+        async with Worker(
+            self.client,
+            task_queue=task_queue,
+            workflows=[PlanIssueWorkflow],
+            activities=activities(fake),
+        ):
+            return await self.client.execute_workflow(
+                PlanIssueWorkflow.run,
+                ISSUE,
+                id=f"plan-issue-{uuid.uuid4()}",
                 task_queue=task_queue,
-                workflows=[PlanIssueWorkflow],
-                activities=activities(fake),
-            ):
-                return await env.client.execute_workflow(
-                    PlanIssueWorkflow.run,
-                    ISSUE,
-                    id=f"plan-issue-{uuid.uuid4()}",
-                    task_queue=task_queue,
-                )
+            )
 
     async def test_happy_path(self) -> None:
         fake = FakeActivities()
@@ -585,15 +584,15 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self, fake: FakeActivities, started: asyncio.Event
     ) -> WorkflowFailureError:
         task_queue = f"test-{uuid.uuid4()}"
-        async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with self.isolated_client() as client:
             async with Worker(
-                env.client,
+                client,
                 task_queue=task_queue,
                 workflows=[PlanIssueWorkflow],
                 activities=activities(fake),
             ):
                 return await cancel_after(
-                    env.client,
+                    client,
                     PlanIssueWorkflow.run,
                     ISSUE,
                     f"plan-issue-{uuid.uuid4()}",
