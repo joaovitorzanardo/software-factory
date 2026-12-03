@@ -2,6 +2,7 @@ import dataclasses
 import sqlite3
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 from software_factory.orchestration.token_store import SCHEMA_VERSION, SessionRecord, TokenStore
@@ -30,6 +31,10 @@ def record(
         key, issue_id, stage, f"{stage}-issue-{issue_id}", f"run-{key}", "act", 1,
         "2026-11-18T10:00:00Z", session, provider,
     )  # fmt: skip
+
+
+def epoch(seconds: int) -> datetime:
+    return datetime.fromtimestamp(seconds, UTC)
 
 
 V1_SCHEMA = """
@@ -186,6 +191,29 @@ class TestTokenStore(unittest.TestCase):
         self.store.record(record("b", "plan", usage(), issue_id="i2"))
         assert self.store.issue_usage("i1").total is not None
         self.assertEqual(self.store.issue_usage("i1").total.sessions, 1)
+
+    def _window(self, key: str, resets_at: int, last: float, provider: str = "claude") -> None:
+        self.store.record(
+            record(key, "plan", usage(windows=(WindowSample(resets_at, 0.1, last),)), provider=provider)
+        )
+
+    def test_latest_window_picks_highest_resets_at_then_highest_util(self) -> None:
+        self._window("a", 2000, 0.3)
+        self._window("b", 2000, 0.5)
+        self._window("c", 1000, 0.9)
+        self.assertEqual(self.store.latest_window("claude", epoch(1500)), WindowSample(2000, 0.1, 0.5))
+
+    def test_latest_window_ignores_other_provider(self) -> None:
+        self._window("a", 2000, 0.3)
+        self._window("b", 3000, 0.8, provider="codex")
+        self.assertEqual(self.store.latest_window("claude", epoch(1500)), WindowSample(2000, 0.1, 0.3))
+
+    def test_latest_window_none_when_reset_passed(self) -> None:
+        self._window("a", 2000, 0.3)
+        self.assertIsNone(self.store.latest_window("claude", epoch(2000)))
+
+    def test_latest_window_none_without_samples(self) -> None:
+        self.assertIsNone(self.store.latest_window("claude", epoch(1500)))
 
     def test_persists_across_instances(self) -> None:
         self.store.record(record("a", "plan", usage(42)))
