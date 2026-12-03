@@ -21,9 +21,13 @@ from software_factory.orchestration.interruptions import (
     SessionInterruption,
     classify,
     session_interrupted_error,
+    LimitStep,
     usage_limit_notice,
+    usage_limit_step,
     usage_limit_wait,
 )
+from software_factory.orchestration.models import ProviderAvailability
+from software_factory.providers.base import CREDIT_RETRY_INTERVAL
 from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.test_sessions import activity_error
 
@@ -70,6 +74,55 @@ class PolicyTests(unittest.TestCase):
     def test_usage_limit_has_own_counter_and_ceiling(self) -> None:
         self.assertEqual((USAGE_LIMIT.counter, USAGE_LIMIT.limit), ("usage_limit", 4))
         self.assertNotEqual(USAGE_LIMIT.counter, WORKER_DOWN.counter)
+
+    def test_only_usage_limit_consults_providers(self) -> None:
+        self.assertTrue(USAGE_LIMIT.consults_providers)
+        self.assertFalse(WORKER_DOWN.consults_providers)
+        self.assertFalse(WORKER_SHUTDOWN.consults_providers)
+
+
+def availability(
+    provider: str | None = None,
+    resets_at: datetime | None = None,
+    credit_retry: bool = False,
+    blocked: tuple[str, ...] = ("claude",),
+) -> ProviderAvailability:
+    reset = int(resets_at.timestamp()) if resets_at else None
+    failover_from = "claude" if provider == "codex" else None
+    return ProviderAvailability(provider, failover_from, reset, credit_retry, blocked)
+
+
+class UsageLimitStepTests(unittest.TestCase):
+    def test_step_failover_does_not_wait_or_count(self) -> None:
+        step = usage_limit_step(availability("codex"), NOW)
+        self.assertEqual(step, LimitStep(timedelta(0), "codex", False, False))
+
+    def test_step_waits_until_earliest_reset_with_ceiling(self) -> None:
+        step = usage_limit_step(availability(resets_at=NOW + timedelta(hours=2)), NOW)
+        self.assertEqual(step, LimitStep(timedelta(hours=2) + USAGE_LIMIT_MARGIN, None, True, True))
+
+    def test_step_near_reset_waits_minimum(self) -> None:
+        step = usage_limit_step(availability(resets_at=NOW + timedelta(minutes=1)), NOW)
+        self.assertEqual(step.wait, USAGE_LIMIT_MIN_WAIT)
+        self.assertTrue(step.known_reset)
+
+    def test_step_without_reset_waits_credit_interval_without_ceiling(self) -> None:
+        step = usage_limit_step(availability(credit_retry=True), NOW)
+        self.assertEqual(step, LimitStep(CREDIT_RETRY_INTERVAL, None, False, False))
+
+    def test_step_mixed_takes_the_sooner_and_is_uncapped(self) -> None:
+        step = usage_limit_step(
+            availability(resets_at=NOW + timedelta(hours=3), credit_retry=True), NOW
+        )
+        self.assertEqual(step, LimitStep(timedelta(minutes=30), None, False, False))
+
+    def test_step_mixed_with_sooner_reset_is_known(self) -> None:
+        step = usage_limit_step(
+            availability(resets_at=NOW + timedelta(minutes=20), credit_retry=True), NOW
+        )
+        self.assertEqual(step.wait, timedelta(minutes=22))
+        self.assertTrue(step.known_reset)
+        self.assertFalse(step.capped)
 
     def test_session_interruption_is_not_an_activity_error(self) -> None:
         error = SessionInterruption(WORKER_DOWN, activity_error(ApplicationError("x")))
@@ -152,13 +205,33 @@ class UsageLimitTests(unittest.TestCase):
         self.assertEqual(usage_limit_wait(error, now), reset + USAGE_LIMIT_MARGIN - now)
         self.assertIn("limite semanal da conta claude", usage_limit_notice(error, reset, "implementação", now))
 
-    def test_api_credit_waits_minimum_and_notice_says_credit(self) -> None:
+    def test_api_credit_notice_says_credit_and_retries_every_interval(self) -> None:
         error = activity_error(usage_limit_error("claude", None, "x", reason=LimitReason.API_CREDIT))
-        self.assertEqual(usage_limit_wait(error, NOW), USAGE_LIMIT_MIN_WAIT)
-        text = usage_limit_notice(error, NOW + USAGE_LIMIT_MIN_WAIT, "implementação", NOW)
+        step = usage_limit_step(availability(credit_retry=True), NOW)
+        text = usage_limit_notice(
+            error, NOW + step.wait, "implementação", NOW, known_reset=step.known_reset
+        )
         self.assertIn("crédito de API da conta claude acabou", text)
-        self.assertIn("Tento de novo às", text)
+        self.assertIn("Tento de novo às 12:30 (America/Sao_Paulo) e a cada 30 min", text)
+        self.assertNotIn("Retomo sozinho", text)
         self.assertNotIn("não informou o horário do reset", text)
+
+    def test_notice_known_reset_resumes_alone(self) -> None:
+        reset = NOW + timedelta(hours=2)
+        error = limit_error(int(reset.timestamp()))
+        text = usage_limit_notice(error, reset, "implementação", NOW, known_reset=True)
+        self.assertIn("Retomo sozinho às 14:00", text)
+
+    def test_notice_lists_all_blocked_providers(self) -> None:
+        text = usage_limit_notice(
+            limit_error(1), NOW + timedelta(hours=1), "review", NOW,
+            known_reset=True, blocked=("claude", "codex"),
+        )  # fmt: skip
+        self.assertIn("Nenhum provedor configurado tem crédito agora (Claude Code, Codex)", text)
+        single = usage_limit_notice(
+            limit_error(1), NOW + timedelta(hours=1), "review", NOW, known_reset=True, blocked=("claude",)
+        )
+        self.assertNotIn("Nenhum provedor", single)
 
 
 if __name__ == "__main__":
