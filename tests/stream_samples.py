@@ -120,3 +120,72 @@ USAGE_LIMIT_RESULT_EVENT = {
         "output_tokens": 0,
     },
 }
+
+# PROVISÓRIO: trocar pelo stream real (Task 1 da PER-44). Limite semanal montado a partir do
+# `USAGE_LIMIT_REJECTED_EVENT`: a janela `seven_day` rejeitada, a de 5h liberada, e o texto
+# que o CLI escreve no limite semanal (sem o epoch `|<n>` do formato antigo).
+WEEKLY_LIMIT_REJECTED_EVENT = {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+        "status": "rejected",
+        "resetsAt": 1795568400,
+        "rateLimitType": "seven_day",
+        "unifiedWindows": {
+            "five_hour": {"utilization": 0.2, "resetsAt": 1795065000, "status": "allowed"},
+            "seven_day": {"utilization": 1.0, "resetsAt": 1795568400, "status": "rejected"},
+        },
+    },
+}
+
+WEEKLY_LIMIT_RESULT_EVENT = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": True,
+    "result": "You've hit your weekly limit · resets 8pm",
+    "num_turns": 1,
+    "total_cost_usd": 0,
+    "usage": {
+        "input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 0,
+    },
+}
+
+# PROVISÓRIO: trocar pelo stream real (Task 1 da PER-44; capturar com uma API key de uma org do
+# Console sem saldo). Crédito de API zerado, montado a partir do formato conhecido dos erros de
+# API do Claude Code: um `assistant` sintético (`isApiErrorMessage`, `model == "<synthetic>"`,
+# `error == "billing_error"`) com o texto do erro, e o `result` de erro com o mesmo texto.
+# Sem `rate_limit_event` e sem horário de reset.
+CREDIT_ASSISTANT_EVENT = {
+    "type": "assistant",
+    "error": "billing_error",
+    "isApiErrorMessage": True,
+    "message": {
+        "id": "msg_synthetic_credit",
+        "model": "<synthetic>",
+        "role": "assistant",
+        "content": [{"type": "text", "text": "Credit balance is too low"}],
+        "usage": {
+            "input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 0,
+        },
+    },
+}
+
+CREDIT_RESULT_EVENT = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": True,
+    "result": "Credit balance is too low",
+    "num_turns": 1,
+    "total_cost_usd": 0,
+    "usage": {
+        "input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 0,
+    },
+}
