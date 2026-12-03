@@ -163,8 +163,11 @@ src/software_factory/
                       # da pausa PauseResult, SyncResult (+ SYNC_*), ResolveConflictsRequest e ConflictResolution), STATE_* e OUTCOME_*
     activities.py     # SandboxActivities: create_sandbox, clone_repo, generate_plan, commit_plan,
                       # clone_branch, implement_plan, analyze_failure, implement_fix, run_tests,
-                      # commit_implementation (commit de merge se há MERGE_HEAD), resolve_conflicts, kill_sandbox;
-                      # perfis plan_access/ANALYZE_ACCESS/WRITE_ACCESS; _run_session (sessão do provedor + aviso de uso + registro de tokens)
+                      # commit_implementation (commit de merge se há MERGE_HEAD), stop_session (encerra a IA antes do
+                      # checkpoint de sessão interrompida), resolve_conflicts, kill_sandbox;
+                      # perfis plan_access/ANALYZE_ACCESS/WRITE_ACCESS; _run_session (sessão do provedor + aviso de uso + registro de tokens);
+                      # _run_session_or_checkpoint (checkpoint `wip` da sessão cancelada por shutdown do worker); RESUME_NOTE
+    interruptions.py  # InterruptionPolicy, INTERRUPTION_POLICIES (WORKER_DOWN, WORKER_SHUTDOWN), SessionInterruption, classify, execute_session
     usage.py          # usage_alert_workflow_id
     notify_activities.py  # NotifyActivities.send_usage_alert; UsageAlertNotifier (inicia o workflow, dedup)
     usage_alert_workflow.py  # UsageAlertWorkflow: envia o email de 80% da sessão (retry do Temporal)
@@ -350,7 +353,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   fazem `ls-remote` e push pela URL autenticada com um token **pedido de novo** ao `TokenProvider`
   naquela activity (não dependem do token do clone). Defesa parcial: o push roda no mesmo sandbox em
   que o Claude teve `Bash`, então o token deve ser tratado como exposto (o alcance é um repo, por até 1h). Commit/push do orquestrador
-  (`commit_plan`, `commit_implementation`) rodam com `-c core.hooksPath=/dev/null`. Falha da sessão inicial (`implement_plan`) falha o workflow.
+  (`commit_plan`, `commit_implementation`) rodam com `-c core.hooksPath=/dev/null`. Falha (não interrupção, ver "Sessão interrompida") da sessão inicial (`implement_plan`) falha o workflow.
   Verde: push (`commit_implementation`, sem force push; falha se o Claude não mudou nada e não houve
   negativa; devolve o HEAD empurrado), abre a PR `factory/<ID>` → branch default (reaproveita PR
   aberta) e move para `In Review`.
@@ -379,6 +382,26 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   melhor esforço no mesmo sandbox; `analyze_failure` que falha registra a tentativa
   `análise falhou: <msg>` e reanalisa. Ambas contam para `MAX_FIX_ATTEMPTS`. Falhas de
   `create_sandbox`, `clone_branch`, commit e `post_comment` ainda falham o workflow.
+- **Sessão interrompida (PER-19):** queda do worker (o heartbeat para: `ActivityError` com
+  `TimeoutType.HEARTBEAT`; `START_TO_CLOSE` continua sendo falha) ou parada planejada (SIGTERM: a
+  activity termina com `ApplicationError(type="SessionInterrupted")`) não é falha nem tentativa. As
+  sessões `implement_plan`, `implement_fix`, `analyze_failure` e `run_tests` rodam por
+  `execute_session` (`interruptions.py`), que transforma a interrupção em `SessionInterruption`
+  segundo `INTERRUPTION_POLICIES` (detecção, espera, aviso, contador); cancelamento nunca é
+  interrupção. No `SessionWorkflow`, `_with_interruptions` repete a sessão inteira num sandbox novo
+  depois do checkpoint de melhor esforço: `stop_session` (encerra a IA; falha = sandbox expirado,
+  pula o commit) e commit `wip: <etapa> de <ID> (sessão interrompida)` antes do `kill_sandbox`. A
+  análise e os testes antes da review não commitam (repo descartável / só leitura). Interrupções não
+  contam para `MAX_FIX_ATTEMPTS` nem `MAX_REVIEW_ROUNDS`; depois de `MAX_INTERRUPTIONS = 3` seguidas
+  na mesma sessão, pergunta no Linear antes de repetir (a resposta zera só esse contador; mover a
+  issue para fora do status para). Na parada planejada, o worker trata SIGTERM/SIGINT com
+  `graceful_shutdown_timeout` de 20 s; depois o SDK cancela as sessões, que encerram a IA e fazem
+  commit e push elas mesmas (`wip: implementação|correção de <ID> (sessão interrompida)`) dentro do
+  `stop_grace_period: 90s` do compose. Matar o worker sem SIGTERM cai no heartbeat timeout. Os
+  prompts mandam conferir `git log`/`git status` e continuar dos commits `wip`. Ainda sem o helper
+  (PER-20): `review_pull`, `implement_review_fix`, `generate_plan` e `resolve_conflicts`.
+  **Deploy PER-19:** muda a sequência do `ImplementIssueWorkflow` e do `ReviewIssueWorkflow` e
+  registra a activity `stop_session`: só sem `implement-issue-*` ou `review-issue-*` rodando.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e

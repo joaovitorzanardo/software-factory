@@ -189,6 +189,10 @@ Toda pergunta vira um comentário na issue; a resposta é um **reply na thread d
 Sem resposta em 7 dias o workflow falha. Para parar uma etapa, mova a issue para fora do status
 dela.
 
+Se o worker cai ou é desligado no meio de uma sessão, o trabalho dela vira um checkpoint
+`wip: ... (sessão interrompida)` e a sessão se repete num sandbox novo, sem contar tentativa. Depois
+de 3 interrupções seguidas na mesma sessão, o workflow pergunta no Linear antes de repetir.
+
 ## Requisitos
 
 - Python 3.12+
@@ -220,6 +224,10 @@ vem do `.env`. Para expor o webhook ao Linear, `docker compose --profile tunnel 
 túnel ngrok com domínio fixo: defina `NGROK_AUTHTOKEN` e `NGROK_DOMAIN` (o domínio estático do painel
 do ngrok) no `.env` e cadastre `https://<NGROK_DOMAIN>/webhooks/linear` no Linear uma vez só; a URL
 não muda entre subidas. As requisições recebidas aparecem em http://localhost:4040.
+
+Parar com `docker compose down` (ou `stop`) salva o trabalho das sessões em andamento: o worker
+recebe SIGTERM, encerra a IA e empurra um checkpoint `wip` (cabe nos 90 s de `stop_grace_period`).
+Ao subir de novo, a sessão retoma do checkpoint.
 
 Para usar o Codex com a conta ChatGPT por `CODEX_AUTH_FILE`, copie o `~/.codex/auth.json` para
 `secrets/codex/auth.json` (o diretório `./secrets/codex` é montado gravável em `/codex` no worker) e
