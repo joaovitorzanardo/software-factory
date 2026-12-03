@@ -1,6 +1,8 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import TypeVar
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -35,10 +37,19 @@ with workflow.unsafe.imports_passed_through():
         ResolveConflictsRequest,
         RunTestsRequest,
         SessionResult,
+        StopSessionRequest,
         SyncResult,
         TestRunResult,
         format_denials,
     )
+    # Passa pelo sandbox: os testes trocam SESSION_HEARTBEAT_TIMEOUT e INTERRUPTION_POLICIES.
+    from software_factory.orchestration.interruptions import (
+        InterruptionPolicy,
+        SessionInterruption,
+        execute_session,
+    )
+
+T = TypeVar("T")
 
 # Correções seguidas sem verde antes de perguntar no Linear como seguir (trava de custo).
 MAX_FIX_ATTEMPTS = 5
@@ -159,6 +170,16 @@ def stuck_question(n: int, last: FixAttempt, output: str) -> str:
     )
 
 
+def interruption_question(stage: str, policy: InterruptionPolicy, n: int, state: str) -> str:
+    return (
+        f"A sessão de {stage} foi interrompida {n} vezes seguidas porque {policy.label}.\n\n"
+        "O trabalho de cada interrupção ficou em checkpoints `wip` na branch da issue quando o "
+        "sandbox ainda existia.\n\n"
+        f"Responda nesta thread para eu repetir a sessão, ou mova a issue para fora de {state} "
+        "para parar."
+    )
+
+
 def conflict_question(issue: PlanIssueInput, base: str, problem: str) -> str:
     branch = f"factory/{issue.identifier}"
     return (
@@ -236,14 +257,13 @@ class SessionWorkflow:
         )
 
     async def _run_tests(self, sandbox_id: str) -> TestRunResult:
-        # Uma tentativa só: timeout já vira vermelho dentro da activity.
-        return await workflow.execute_activity(
+        # Uma tentativa só: timeout já vira vermelho dentro da activity. Queda do worker vira
+        # SessionInterruption (o chamador faz o checkpoint e repete a sessão).
+        return await execute_session(
             "run_tests",
             RunTestsRequest(sandbox_id=sandbox_id, target=self.target),
-            start_to_close_timeout=timedelta(minutes=12),
-            heartbeat_timeout=timedelta(minutes=2),
-            retry_policy=RetryPolicy(maximum_attempts=1),
             result_type=TestRunResult,
+            start_to_close_timeout=timedelta(minutes=12),
         )
 
     async def _kill_sandbox(self, sandbox_id: str) -> None:
@@ -366,73 +386,133 @@ class SessionWorkflow:
         finally:
             await self._kill_sandbox(sandbox_id)
 
+    async def _with_interruptions(
+        self,
+        issue: PlanIssueInput,
+        state: str,
+        stage: str,
+        body: Callable[[], Awaitable[T]],
+    ) -> T | None:
+        """Roda `body` (uma sessão inteira, com sandbox próprio) e o repete quando a sessão é
+        interrompida (`SessionInterruption`): o corpo já fez o checkpoint; aqui espera o que a
+        política mandar, avisa no Linear se ela pedir e, depois de `policy.limit` interrupções
+        seguidas do mesmo contador, pergunta antes de repetir. Interrupção não conta tentativa.
+        None = a issue saiu de `state` durante a pergunta (parou)."""
+        counts: dict[str, int] = {}
+        while True:
+            try:
+                return await body()
+            except SessionInterruption as interruption:
+                policy = interruption.policy
+                counts[policy.counter] = counts.get(policy.counter, 0) + 1
+                workflow.logger.warning(
+                    "%s: sessão de %s interrompida (%s)", issue.identifier, stage, policy.name
+                )
+                if policy.notice is not None:
+                    await workflow.execute_activity(
+                        "post_comment",
+                        CommentRequest(
+                            issue.issue_id,
+                            str(workflow.uuid4()),
+                            policy.notice(interruption.error),
+                        ),
+                        start_to_close_timeout=timedelta(seconds=30),
+                        retry_policy=RetryPolicy(maximum_attempts=5),
+                        result_type=str,
+                    )
+                wait = policy.wait(interruption.error)
+                if wait > timedelta(0):
+                    await workflow.sleep(wait)
+                n = counts[policy.counter]
+                if n >= policy.limit:
+                    question = interruption_question(stage, policy, n, state)
+                    label = f"Sessão de {stage} interrompida {n} vezes seguidas"
+                    if not await self._ask(issue, question, state, label=label):
+                        return None
+                    counts[policy.counter] = 0
+
+    async def _checkpoint_interrupted(
+        self, sandbox_id: str, issue: PlanIssueInput, base_sha: str, stage: str
+    ) -> None:
+        """Checkpoint de melhor esforço de uma sessão interrompida: encerra a IA e empurra o
+        que ela mudou como `wip`. Sandbox morto (expirado) pula o commit; nenhuma falha aqui
+        falha o workflow, mas cancelamento propaga."""
+        try:
+            await workflow.execute_activity(
+                "stop_session",
+                StopSessionRequest(sandbox_id),
+                start_to_close_timeout=timedelta(seconds=90),
+                retry_policy=RetryPolicy(maximum_attempts=2),
+            )
+        except ActivityError as error:
+            workflow.logger.warning(
+                "%s: sessão interrompida sem checkpoint (sandbox inacessível): %s",
+                issue.identifier,
+                failure_message(error),
+            )
+            return
+        try:
+            await self._commit(
+                sandbox_id,
+                issue,
+                base_sha,
+                f"wip: {stage} de {issue.identifier} (sessão interrompida)",
+                require_changes=False,
+            )
+        except ActivityError as error:
+            workflow.logger.warning(
+                "%s: checkpoint da sessão interrompida não foi empurrado: %s",
+                issue.identifier,
+                failure_message(error),
+            )
+
     async def _implement_session(
-        self, issue: PlanIssueInput, attempt: int, fix: FixAnalysis | None = None
-    ) -> SessionOutcome:
+        self, issue: PlanIssueInput, state: str, attempt: int, fix: FixAnalysis | None = None
+    ) -> SessionOutcome | None:
         """Implementa o plano (attempt 0) ou a correção, roda os testes e empurra o resultado:
         commit final se verde, checkpoint `wip` se vermelho ou com negativa. Falha da sessão de
         correção vira resultado vermelho (alimenta o loop); a da implementação inicial falha o
-        workflow."""
+        workflow. Sessão interrompida (queda ou parada do worker) faz checkpoint e repete num
+        sandbox novo, sem contar tentativa. None = a issue saiu de `state` (parou)."""
+        stage = "implementação" if fix is None else f"correção (tentativa {attempt})"
+        return await self._with_interruptions(
+            issue, state, stage, lambda: self._implement_session_once(issue, attempt, fix)
+        )
+
+    async def _implement_session_once(
+        self, issue: PlanIssueInput, attempt: int, fix: FixAnalysis | None
+    ) -> SessionOutcome:
         sandbox_id = await self._create_sandbox(issue)
         try:
             base_sha = await self._clone_branch(sandbox_id, issue)
             if self._plan_sha is None:
                 self._plan_sha = base_sha
-            # Uma tentativa só: um retry não caberia na vida do sandbox (~55 min).
-            if fix is None:
-                stage = "implementação"
-                session: SessionResult = await workflow.execute_activity(
-                    "implement_plan",
-                    ImplementRequest(
-                        sandbox_id=sandbox_id,
-                        issue=issue,
-                        target=self.target,
-                        clarifications=tuple(self._clarifications),
-                    ),
-                    start_to_close_timeout=timedelta(minutes=35),
-                    heartbeat_timeout=timedelta(minutes=2),
-                    retry_policy=RetryPolicy(maximum_attempts=1),
-                    result_type=SessionResult,
-                )
-            else:
-                stage = f"correção (tentativa {attempt})"
+            stage = "implementação" if fix is None else f"correção (tentativa {attempt})"
+            try:
+                session_or_failure = await self._session_and_tests(sandbox_id, issue, attempt, fix)
+            except SessionInterruption:
+                # Antes do kill_sandbox do finally: guarda o que a sessão mudou.
+                await self._checkpoint_interrupted(sandbox_id, issue, base_sha, stage)
+                raise
+            if isinstance(session_or_failure, TestRunResult):
+                failed = session_or_failure
+                # Melhor esforço: guarda o que a sessão chegou a mudar; sem isso, segue.
                 try:
-                    session = await workflow.execute_activity(
-                        "implement_fix",
-                        FixRequest(
-                            sandbox_id=sandbox_id,
-                            issue=issue,
-                            analysis=fix.analysis,
-                            plan=fix.plan or "",
-                            target=self.target,
-                            clarifications=tuple(self._clarifications),
-                        ),
-                        start_to_close_timeout=timedelta(minutes=35),
-                        heartbeat_timeout=timedelta(minutes=2),
-                        retry_policy=RetryPolicy(maximum_attempts=1),
-                        result_type=SessionResult,
+                    await self._commit(
+                        sandbox_id,
+                        issue,
+                        base_sha,
+                        f"wip: tentativa {attempt} de {issue.identifier} (correção falhou)",
+                        require_changes=False,
                     )
-                except ActivityError as error:
-                    failed = TestRunResult(
-                        passed=False, output=f"implement_fix falhou: {failure_message(error)}"
+                except ActivityError as commit_error:
+                    workflow.logger.warning(
+                        "%s: checkpoint da correção que falhou não foi empurrado: %s",
+                        issue.identifier,
+                        failure_message(commit_error),
                     )
-                    # Melhor esforço: guarda o que a sessão chegou a mudar; sem isso, segue.
-                    try:
-                        await self._commit(
-                            sandbox_id,
-                            issue,
-                            base_sha,
-                            f"wip: tentativa {attempt} de {issue.identifier} (correção falhou)",
-                            require_changes=False,
-                        )
-                    except ActivityError as commit_error:
-                        workflow.logger.warning(
-                            "%s: checkpoint da correção que falhou não foi empurrado: %s",
-                            issue.identifier,
-                            failure_message(commit_error),
-                        )
-                    return SessionOutcome(failed, stage, attempt=attempt, fix=fix)
-            tests = await self._run_tests(sandbox_id)
+                return SessionOutcome(failed, stage, attempt=attempt, fix=fix)
+            session, tests = session_or_failure
             if session.permission_denied:
                 # Sem PR com trabalho bloqueado: o parcial vira checkpoint e a pessoa decide.
                 message = f"wip: tentativa {attempt} de {issue.identifier} (edição negada)"
@@ -455,16 +535,67 @@ class SessionWorkflow:
         finally:
             await self._kill_sandbox(sandbox_id)
 
+    async def _session_and_tests(
+        self, sandbox_id: str, issue: PlanIssueInput, attempt: int, fix: FixAnalysis | None
+    ) -> tuple[SessionResult, TestRunResult] | TestRunResult:
+        """Sessão de implementação ou correção seguida dos testes. Falha da correção devolve o
+        resultado vermelho (sem testes); interrupção levanta `SessionInterruption`."""
+        # Uma tentativa só: um retry não caberia na vida do sandbox (~55 min).
+        if fix is None:
+            session = await execute_session(
+                "implement_plan",
+                ImplementRequest(
+                    sandbox_id=sandbox_id,
+                    issue=issue,
+                    target=self.target,
+                    clarifications=tuple(self._clarifications),
+                ),
+                result_type=SessionResult,
+                start_to_close_timeout=timedelta(minutes=35),
+            )
+        else:
+            try:
+                session = await execute_session(
+                    "implement_fix",
+                    FixRequest(
+                        sandbox_id=sandbox_id,
+                        issue=issue,
+                        analysis=fix.analysis,
+                        plan=fix.plan or "",
+                        target=self.target,
+                        clarifications=tuple(self._clarifications),
+                    ),
+                    result_type=SessionResult,
+                    start_to_close_timeout=timedelta(minutes=35),
+                )
+            except ActivityError as error:
+                return TestRunResult(
+                    passed=False, output=f"implement_fix falhou: {failure_message(error)}"
+                )
+        return session, await self._run_tests(sandbox_id)
+
     async def _analysis_session(
+        self, issue: PlanIssueInput, state: str, test_output: str, attempts: list[FixAttempt]
+    ) -> FixAnalysis | str | None:
+        """Análise da falha; se a sessão falhar, devolve a mensagem (str) para o loop seguir.
+        Falhas de sandbox/clone ainda falham o workflow. Sessão interrompida repete num sandbox
+        novo, sem checkpoint (o repo da análise é descartável). None = a issue saiu de `state`
+        (parou)."""
+        return await self._with_interruptions(
+            issue,
+            state,
+            "análise",
+            lambda: self._analysis_session_once(issue, test_output, attempts),
+        )
+
+    async def _analysis_session_once(
         self, issue: PlanIssueInput, test_output: str, attempts: list[FixAttempt]
     ) -> FixAnalysis | str:
-        """Análise da falha; se a sessão do Claude falhar, devolve a mensagem (str) para o loop
-        seguir. Falhas de sandbox/clone ainda falham o workflow."""
         sandbox_id = await self._create_sandbox(issue)
         try:
             await self._clone_branch(sandbox_id, issue)
             try:
-                return await workflow.execute_activity(
+                return await execute_session(
                     "analyze_failure",
                     AnalyzeRequest(
                         sandbox_id=sandbox_id,
@@ -474,10 +605,8 @@ class SessionWorkflow:
                         attempts=tuple(attempts),
                         clarifications=tuple(self._clarifications),
                     ),
-                    start_to_close_timeout=timedelta(minutes=30),
-                    heartbeat_timeout=timedelta(minutes=2),
-                    retry_policy=RetryPolicy(maximum_attempts=1),
                     result_type=FixAnalysis,
+                    start_to_close_timeout=timedelta(minutes=30),
                 )
             except ActivityError as error:
                 return f"análise falhou: {failure_message(error)}"
@@ -542,7 +671,10 @@ class SessionWorkflow:
                 round_start = len(attempts)
                 fix = outcome.fix
                 attempt = 0 if fix is None else len(attempts) + 1
-                outcome = await self._implement_session(issue, attempt=attempt, fix=fix)
+                repeated = await self._implement_session(issue, state, attempt=attempt, fix=fix)
+                if repeated is None:
+                    return None
+                outcome = repeated
                 if fix is not None:
                     attempts.append(fix_attempt(attempt, fix, outcome))
                 continue
@@ -559,8 +691,10 @@ class SessionWorkflow:
                     return None
                 round_start = len(attempts)
             analysis = await self._analysis_session(
-                issue, tests.output, attempts[-ATTEMPTS_IN_PROMPT:]
+                issue, state, tests.output, attempts[-ATTEMPTS_IN_PROMPT:]
             )
+            if analysis is None:
+                return None
             if isinstance(analysis, str):
                 # Sessão de análise falhou: conta tentativa (trava de custo) e reanalisa.
                 attempts.append(
@@ -573,5 +707,8 @@ class SessionWorkflow:
                 # Reanalisa com a resposta; pergunta não conta tentativa.
                 continue
             attempt = len(attempts) + 1
-            outcome = await self._implement_session(issue, attempt=attempt, fix=analysis)
+            fixed = await self._implement_session(issue, state, attempt=attempt, fix=analysis)
+            if fixed is None:
+                return None
+            outcome = fixed
             attempts.append(fix_attempt(attempt, analysis, outcome))

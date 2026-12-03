@@ -96,12 +96,15 @@ class ImplementIssueWorkflow(SessionWorkflow):
             await publish_token_usage(issue.issue_id)
             return ImplementResult(issue.identifier, OUTCOME_STOPPED)
 
-        outcome = await self._implement_session(issue, attempt=0)
-        green = await self._fix_until_green(issue, outcome, STATE_IN_PROGRESS)
+        outcome = await self._implement_session(issue, STATE_IN_PROGRESS, attempt=0)
+        green = (
+            None
+            if outcome is None
+            else await self._fix_until_green(issue, outcome, STATE_IN_PROGRESS)
+        )
         if green is None:
             await publish_token_usage(issue.issue_id)
             return ImplementResult(issue.identifier, OUTCOME_STOPPED)
-
 
         # Verde: o commit final já foi empurrado pela última sessão.
         # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.

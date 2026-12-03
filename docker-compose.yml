@@ -53,6 +53,8 @@ services:
     depends_on:
       temporal:
         condition: service_healthy
+    # Cabe o checkpoint das sessões no SIGTERM; o depends_on faz o `down` parar o worker antes do Temporal.
+    stop_grace_period: 90s
 
   api:
     <<: *app

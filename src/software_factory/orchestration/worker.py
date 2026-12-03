@@ -1,5 +1,8 @@
 import asyncio
 import logging
+import signal
+from datetime import timedelta
+from typing import Any
 
 from dotenv import load_dotenv
 from temporalio.client import Client
@@ -30,6 +33,28 @@ from software_factory.orchestration.workflow import PlanIssueWorkflow
 from software_factory.providers.config_store import MasterKeyMissing, ProviderStore
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.providers.secrets import SecretDecryptError
+
+
+# Graça para as activities curtas terminarem no SIGTERM; depois o SDK cancela as sessões, que
+# encerram a IA e fazem o checkpoint dentro do `stop_grace_period: 90s` do compose.
+WORKER_GRACEFUL_SHUTDOWN = timedelta(seconds=20)
+
+
+def install_shutdown_handlers(worker: Any, loop: asyncio.AbstractEventLoop) -> None:
+    """SIGTERM e SIGINT pedem `worker.shutdown()` uma vez só (o segundo sinal não repete)."""
+    tasks: list[asyncio.Task[None]] = []
+
+    def on_signal() -> None:
+        if tasks:
+            return
+        logging.getLogger(__name__).info(
+            "desligando o worker: sessões em andamento fazem checkpoint"
+        )
+        # Referência guardada: a task não é coletada antes de terminar.
+        tasks.append(asyncio.ensure_future(worker.shutdown()))
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, on_signal)
 
 
 def warn_missing_credential(registry: ProviderRegistry, logger: logging.Logger) -> None:
@@ -104,6 +129,7 @@ async def run_worker(settings: FactorySettings) -> None:
             activities.implement_fix,
             activities.run_tests,
             activities.commit_implementation,
+            activities.stop_session,
             activities.resolve_conflicts,
             activities.kill_sandbox,
             review.review_pull,
@@ -129,7 +155,9 @@ async def run_worker(settings: FactorySettings) -> None:
             repo.resolve_repo,
             *alert_activities,
         ],
+        graceful_shutdown_timeout=WORKER_GRACEFUL_SHUTDOWN,
     )
+    install_shutdown_handlers(worker, asyncio.get_running_loop())
     logger.info("worker ouvindo task queue %s", settings.task_queue)
     await worker.run()
 

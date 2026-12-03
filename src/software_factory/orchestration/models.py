@@ -164,6 +164,13 @@ class TestRunResult:
 
 
 @dataclass(frozen=True)
+class StopSessionRequest:
+    """Encerra o processo da IA no sandbox antes do checkpoint de uma sessão interrompida."""
+
+    sandbox_id: str
+
+
+@dataclass(frozen=True)
 class CommitImplementationRequest:
     sandbox_id: str
     identifier: str
