@@ -46,7 +46,13 @@ from software_factory.orchestration.activities import (
     plan_path,
 )
 from software_factory.orchestration.review_activities import REVIEW_ACCESS
-from software_factory.providers.base import SESSION_SUMMARY_CAP, LimitReason, usage_limit_error
+from software_factory.providers.base import (
+    PROVIDER_USAGE_LIMIT,
+    SESSION_SUMMARY_CAP,
+    LimitReason,
+    parse_usage_limit,
+    usage_limit_error,
+)
 from software_factory.providers.claude_code import (
     SKILLS_DIR as SKILLS_DEST_DIR,
     ClaudeCodeProvider,
@@ -1090,6 +1096,108 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [row[0] for row in conn.execute("SELECT provider FROM sessions")], ["codex"]
         )
+
+    def failover_activities(
+        self, *, codex_credential: bool = True
+    ) -> tuple[SandboxActivities, ActivityEnvironment, TokenStore, ProviderLimitStore]:
+        settings = replace(SETTINGS, credentials_key=TEST_KEY)
+        registry = registry_for(settings)
+        if codex_credential:
+            registry.set_credential("codex", CredentialKind.API_KEY, "ck")
+        registry.save_config(ProviderConfig("claude", "codex", True))
+        store = self.new_store()
+        limits = ProviderLimitStore(store._path)
+        activities, env = self.with_store(store, registry=registry, limit_store=limits)
+        self.respond_both_providers()
+        return activities, env, store, limits
+
+    def record_limit(self, limits: ProviderLimitStore, provider: str, resets_in: int | None) -> None:
+        now = datetime.now(UTC)
+        resets_at = int(now.timestamp()) + resets_in if resets_in is not None else None
+        reason = LimitReason.FIVE_HOUR if resets_in is not None else LimitReason.API_CREDIT
+        limits.record(ProviderLimit(provider, reason, resets_at, now))
+
+    def limit_rows(self, store: TokenStore) -> list[tuple[Any, ...]]:
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        return conn.execute("SELECT * FROM provider_limits ORDER BY provider").fetchall()
+
+    def session_rows(self, store: TokenStore) -> list[tuple[Any, ...]]:
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        return conn.execute("SELECT provider, failover_from FROM sessions").fetchall()
+
+    async def test_session_starts_on_fallback_when_limit_recorded_by_other_run(self) -> None:
+        activities, env, store, limits = self.failover_activities()
+        self.record_limit(limits, "claude", 3600)
+        await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        self.assertEqual(self.session_runs("claude -p"), [])
+        self.assertEqual(len(self.session_runs("codex exec")), 1)
+        self.assertEqual(self.session_rows(store), [("codex", "claude")])
+
+    async def test_session_on_primary_has_no_failover_from(self) -> None:
+        activities, env, store, _ = self.failover_activities()
+        await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        self.assertEqual(self.session_rows(store), [("claude", None)])
+
+    async def test_no_eligible_provider_raises_usage_limit_without_recording(self) -> None:
+        activities, env, store, limits = self.failover_activities()
+        self.record_limit(limits, "claude", 5 * 3600)
+        self.record_limit(limits, "codex", 3600)
+        before = self.limit_rows(store)
+        with self.assertRaises(ApplicationError) as caught:
+            await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        self.assertEqual(caught.exception.type, PROVIDER_USAGE_LIMIT)
+        self.assertTrue(caught.exception.non_retryable)
+        info = parse_usage_limit(caught.exception)
+        codex_reset = next(row[2] for row in before if row[0] == "codex")
+        self.assertEqual((info.provider, info.resets_at), ("claude", codex_reset))
+        self.assertEqual(info.reason, LimitReason.FIVE_HOUR)
+        self.assertEqual(self.limit_rows(store), before)
+        self.assertEqual(self.session_runs("claude -p") + self.session_runs("codex exec"), [])
+
+    async def test_create_sandbox_with_no_eligible_provider_raises_usage_limit(self) -> None:
+        activities, env, _, limits = self.failover_activities()
+        self.record_limit(limits, "claude", 3600)
+        self.record_limit(limits, "codex", None)
+        with self.assertRaises(ApplicationError) as caught:
+            await env.run(activities.create_sandbox, "issue-1")
+        self.assertEqual(caught.exception.type, PROVIDER_USAGE_LIMIT)
+        self.assertEqual(FakeSandbox.create_calls, [])
+
+    async def test_unusable_fallback_pauses_instead_of_not_configured(self) -> None:
+        activities, env, _, limits = self.failover_activities(codex_credential=False)
+        self.record_limit(limits, "claude", 3600)
+        for run in (
+            lambda: env.run(activities.create_sandbox, "issue-1"),
+            lambda: env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)),
+        ):
+            with self.assertRaises(ApplicationError) as caught:
+                await run()
+            self.assertEqual(caught.exception.type, PROVIDER_USAGE_LIMIT)
+
+    async def test_wrong_master_key_fallback_pauses_instead_of_not_configured(self) -> None:
+        activities, env, _, limits = self.failover_activities()
+        assert activities.registry is not None
+        broken = ProviderStore(activities.registry.store._path, None)
+        activities.registry = ProviderRegistry(SETTINGS.credentials, broken, REPO_DIR, "m")
+        self.record_limit(limits, "claude", 3600)
+        with self.assertRaises(ApplicationError) as caught:
+            await env.run(activities.create_sandbox, "issue-1")
+        self.assertEqual(caught.exception.type, PROVIDER_USAGE_LIMIT)
+
+    async def test_stop_session_stops_every_buildable_provider(self) -> None:
+        activities, env, _, _ = self.failover_activities()
+        await env.run(activities.stop_session, StopSessionRequest("sbx-1"))
+        cmds = [r["cmd"] for r in FakeSandbox.instance.commands.runs]
+        self.assertTrue(any("pkill" in c and "laude -p" in c for c in cmds))
+        self.assertTrue(any("pkill" in c and "odex exec" in c for c in cmds))
+
+    async def test_stop_session_skips_provider_without_credential(self) -> None:
+        activities, env, _, _ = self.failover_activities(codex_credential=False)
+        await env.run(activities.stop_session, StopSessionRequest("sbx-1"))
+        cmds = [r["cmd"] for r in FakeSandbox.instance.commands.runs]
+        self.assertEqual(len([c for c in cmds if "pkill" in c]), 1)
 
     def test_requires_provider_or_registry(self) -> None:
         with self.assertRaises(ValueError):

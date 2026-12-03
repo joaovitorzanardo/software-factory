@@ -58,7 +58,8 @@ class ReviewActivities:
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
         # Um provedor só para as lentes e a triagem da rodada.
-        provider = await self.sandbox._session_provider()
+        session = await self.sandbox._session_provider()
+        provider = session.provider
         sandbox = await self.sandbox._connect(request.sandbox_id)
         await prepare_with_heartbeat(provider, sandbox)
         # Retry e rodadas novas não herdam relatórios velhos.
@@ -91,7 +92,7 @@ class ReviewActivities:
         lenses = [
             asyncio.create_task(
                 self.sandbox._run_session(
-                    provider, sandbox, path, REVIEW_ACCESS, REVIEW_LENS_TIMEOUT_S
+                    session, sandbox, path, REVIEW_ACCESS, REVIEW_LENS_TIMEOUT_S
                 )
             )
             for path in (CORRECTNESS_PROMPT_PATH, SECURITY_PROMPT_PATH)
@@ -109,7 +110,7 @@ class ReviewActivities:
                 raise ApplicationError(f"o agente não salvou o relatório em {path}")
 
         result = await self.sandbox._run_session(
-            provider, sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
+            session, sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
         )
         provider.parse_result(result.stdout)
         try:
@@ -124,7 +125,8 @@ class ReviewActivities:
     async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:
         """Corrige os achados `fix` da rodada; devolve o resumo final (as fix_notes) e as
         negativas de permissão."""
-        provider = await self.sandbox._session_provider()
+        session = await self.sandbox._session_provider()
+        provider = session.provider
         sandbox = await self.sandbox._connect(request.sandbox_id)
         await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(
@@ -132,6 +134,6 @@ class ReviewActivities:
             build_review_fix_prompt(request, request.target.test_command),
         )
         result = await self.sandbox._run_session(
-            provider, sandbox, REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            session, sandbox, REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
         return provider.parse_session_result(result.stdout)

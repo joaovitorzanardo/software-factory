@@ -15,7 +15,7 @@ from software_factory.orchestration.token_usage import (
 )
 from software_factory.storage import connect
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS sessions(
     workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, recorded_at TEXT,
     model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
     cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL,
-    provider TEXT NOT NULL DEFAULT 'claude');
+    provider TEXT NOT NULL DEFAULT 'claude', failover_from TEXT);
 CREATE TABLE IF NOT EXISTS session_windows(
     session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
     provider TEXT NOT NULL DEFAULT 'claude',
@@ -44,6 +44,7 @@ class SessionRecord:
     recorded_at: str
     usage: SessionUsage
     provider: str
+    failover_from: str | None = None  # primário pulado por limite (PER-41)
 
 
 @dataclass
@@ -89,6 +90,9 @@ class TokenStore:
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude'"
                     )
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(sessions)")]
+            if "failover_from" not in columns:
+                conn.execute("ALTER TABLE sessions ADD COLUMN failover_from TEXT")
             # Gancho para migrações futuras; PRAGMA não aceita parâmetros.
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -99,14 +103,15 @@ class TokenStore:
             inserted = conn.execute(
                 "INSERT OR IGNORE INTO sessions(key, issue_id, stage, workflow_id, run_id, activity,"
                 " attempt, recorded_at, model, complete, input_tokens, output_tokens,"
-                " cache_creation_tokens, cache_read_tokens, cost_usd, provider)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " cache_creation_tokens, cache_read_tokens, cost_usd, provider, failover_from)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     record.key, record.issue_id, record.stage, record.workflow_id,
                     record.run_id, record.activity, record.attempt, record.recorded_at,
                     usage.model, int(usage.complete), usage.tokens.input_tokens,
                     usage.tokens.output_tokens, usage.tokens.cache_creation_tokens,
                     usage.tokens.cache_read_tokens, usage.cost_usd, record.provider,
+                    record.failover_from,
                 ),
             ).rowcount  # fmt: skip
             if inserted:
