@@ -354,6 +354,20 @@ O valor da credencial vem por stdin ou prompt, nunca por argumento. `--kind` é 
 para gravar e para o worker lê-las. Sem config salva, o primário é `claude`. O worker resolve provedor
 e credencial no início de **cada sessão**, então mudar a config vale na sessão seguinte, sem reiniciar.
 
+**Quando o crédito acaba.** Sessão que bate o limite de uso da conta (janela de 5 horas, semanal
+ou crédito de API zerado) faz checkpoint e se repete sozinha, sem contar tentativa:
+
+- com `--failover` (e um `--fallback` com credencial), a sessão é refeita na hora no fallback, e as
+  seguintes também vão para ele enquanto o limite do primário valer; quando o limite do primário
+  passa, a próxima sessão volta para ele;
+- sem failover, ou com os dois provedores sem crédito, a issue pausa até o primeiro provedor voltar
+  (o menor horário de reset) e posta um aviso no Linear com o horário de retomada;
+- sem horário de reset (crédito de API zerado), a pausa não tem fim: tenta de novo a cada 30 min,
+  sem perguntar e com um aviso só.
+
+Para parar uma pausa, mova a issue para fora do status da etapa (`In Planning`, `In Progress` ou
+`In Review`).
+
 Credencial definida no ambiente (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`,
 `CODEX_AUTH_FILE`) vence a do banco para aquele provedor e é somente leitura: `set-credential` e
 `delete-credential` recusam. Sessão sem credencial utilizável (nenhuma, chave mestra ausente ou errada)
@@ -402,6 +416,8 @@ e tem granularidade de 1%. Sem o evento `result` do stream, os tokens vêm da so
 `assistant` (subconta output) e o registro aparece como `(parcial)`. O arquivo assume um único worker.
 
 ```bash
+# sessões que rodaram no fallback por limite do primário (PER-41)
+sqlite3 token_usage.db "SELECT issue_id, stage, provider, failover_from FROM sessions WHERE failover_from IS NOT NULL"
 # tokens e custo por etapa, por issue
 sqlite3 token_usage.db "SELECT issue_id, stage, COUNT(*) sessoes,
   SUM(input_tokens+output_tokens+cache_creation_tokens+cache_read_tokens) total,
