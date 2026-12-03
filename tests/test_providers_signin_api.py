@@ -343,7 +343,7 @@ class SignInApiTests(unittest.TestCase):
         self.assertEqual(self.get(client, "codex", signin_id).json()["state"], "denied")
         self.assertEqual(self.calls(DEVICE_TOKEN_URL), 1)
 
-    def test_concurrent_polls_call_provider_once(self) -> None:
+    def test_concurrent_codex_polls_call_provider_once_by_interval(self) -> None:
         client = self.client()
 
         async def slow(request: httpx.Request) -> None:
@@ -367,6 +367,39 @@ class SignInApiTests(unittest.TestCase):
                 thread.join()
         self.assertEqual(states, ["pending", "pending"])
         self.assertEqual(self.calls(DEVICE_TOKEN_URL), 1)
+
+    def test_concurrent_code_submissions_serialized_by_lock(self) -> None:
+        # Só há uma resposta de token na fila: sem o lock por fluxo, o segundo POST chamaria o
+        # provedor de novo e estouraria a fila vazia.
+        client = self.client()
+
+        async def slow(request: httpx.Request) -> None:
+            if str(request.url) == CLAUDE_TOKEN_URL:
+                await asyncio.sleep(0.2)
+
+        with client:
+            signin_id, state = self.start_claude(client)
+            self.claude_ok()
+            self.on_request = slow
+            bodies: list[dict] = []
+
+            def submit() -> None:
+                response = client.post(
+                    f"/api/providers/claude/signin/{signin_id}/code",
+                    headers=AUTH,
+                    json={"code": f"abc#{state}"},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                bodies.append(response.json())
+
+            threads = [threading.Thread(target=submit) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual([b["state"] for b in bodies], ["connected", "connected"])
+        self.assertEqual(self.calls(CLAUDE_TOKEN_URL), 1)
+        self.assertEqual(self.calls(ANTHROPIC_PROFILE_URL), 1)
 
     def test_replaced_flow_mid_poll_never_saves(self) -> None:
         client = self.client()

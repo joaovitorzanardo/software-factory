@@ -410,9 +410,10 @@ Cada provedor traz `status` (`connected`, `disconnected`, `expired`, `test_faile
 (`primary`/`fallback`), método e origem da credencial, a máscara (`••••1234`, ou `auth.json` para a
 conta ChatGPT; nunca o valor), conta e plano do último teste, a janela de 5h (`utilization` de 0 a 1 e
 `resets_at` da última amostra gravada pelas sessões; vazia se a janela já virou), o limite atual
-(`provider_limits`) e o último teste. Horários em ISO 8601 UTC. Nenhuma credencial atual expõe data
-de expiração: `expired` só aparece depois de um teste recusado (401/403) **da mesma credencial**;
-trocar a credencial descarta o resultado antigo. Rede fora ou erro do provedor é `test_failed`.
+(`provider_limits`) e o último teste. Horários em ISO 8601 UTC. `expired` vem de
+duas fontes: um `expires_at` gravado no passado (o token do sign-in do Claude, de cerca de 1 ano; colar
+token ou `auth.json` grava sem data) ou um teste recusado (401/403) **da mesma credencial**; trocar a
+credencial descarta o resultado antigo. Rede fora ou erro do provedor é `test_failed`.
 O teste chama o provedor direto do servidor (leitura leve, sem sandbox) e nunca renova o `auth.json`
 do Codex: access token vencido só é anotado, e o worker renova na próxima sessão.
 

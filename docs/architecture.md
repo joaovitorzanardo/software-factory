@@ -500,8 +500,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   credencial (ou ilegível: chave mestra ausente/errada, com `error`) → `disconnected`; teste da
   **mesma** credencial (impressão digital sha256 de 16 hex; para a conta do Codex, do
   `account_id`/`sub`, porque o `auth.json` muda a cada renovação) que falhou → `expired` se 401/403,
-  senão `test_failed`; senão `connected`. Nenhuma credencial atual tem data de expiração conhecida:
-  "expirada" vem só do teste. Corpos validados à mão (o 422 padrão do FastAPI ecoaria o segredo);
+  senão `test_failed`; senão `connected`. `expires_at` gravado no passado (token do sign-in do Claude,
+  cerca de 1 ano) também dá `expired`, antes de olhar o teste; sem data (credencial colada, conta do
+  Codex), "expirada" vem só do teste. Corpos validados à mão (o 422 padrão do FastAPI ecoaria o segredo);
   respostas só levam a máscara; mensagens do teste passam por `redact()`, trocam o valor literal da
   credencial e levam no máximo `error.message` cortado em 300 caracteres. **Teste de conexão direto
   no servidor, sem Temporal:** é interativo e de segundos (`httpx`, timeout 15 s); uma activity
