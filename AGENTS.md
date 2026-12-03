@@ -39,7 +39,8 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 - GitHub e Linear são chamados com `httpx` puro (`github/client.py`, `linear/client.py`); não adicione SDK.
 - Toda sessão de IA passa por `AIProvider` (`providers/base.py`); não monte comando `claude`/`codex` fora dos provedores.
 - Pergunte antes de introduzir tecnologia nova; deploy ainda não está definido.
-- Testes: `unittest`; workflows com `WorkflowEnvironment` (time-skipping) e activities mockadas; fixtures do Linear em `tests/payloads.py`.
+- Testes: `unittest`; workflows herdam de `SharedTemporalTestCase` (`tests/temporal_env.py`: um servidor time-skipping por classe, worker e task queue por teste; cancelamento com activity em voo usa `isolated_client()`) com activities mockadas; fixtures do Linear em `tests/payloads.py`.
+- Durante uma task, rode só o módulo de teste afetado (`PYTHONPATH=src python3 -m unittest tests.test_<modulo>`); a suíte completa só no fechamento da task e no fim do plano.
 - Segredos só em env/`.env`; nunca commitar `.env`, `secrets/` ou `token_usage.db`.
 - Rodar a CLI de provedores contra o compose: `docker compose run --rm -T worker software-factory-providers ...` (o host usa outro banco).
 - Ao mudar comandos, stack ou comportamento, atualize `README.md` e `docs/architecture.md`.
