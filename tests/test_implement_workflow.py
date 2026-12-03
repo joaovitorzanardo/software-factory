@@ -1131,6 +1131,17 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(fake.implement_times), 1)
         self.assertEqual(fake.sandboxes_created, 1)
 
+    async def test_stops_when_issue_leaves_during_short_usage_limit_wait(self) -> None:
+        # Espera menor que ANSWER_POLL_INTERVAL: confere o status no fim, antes do sandbox novo.
+        fake = FakeActivities(
+            usage_limit_implement_times=1,
+            usage_limit_resets_in=timedelta(minutes=40),
+            stop_after_checks=0,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertEqual(fake.sandboxes_created, 1)
+
     async def test_asks_after_max_usage_limit_waits(self) -> None:
         fake = FakeActivities(
             usage_limit_implement_times=4,

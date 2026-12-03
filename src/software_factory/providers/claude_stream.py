@@ -63,8 +63,9 @@ def usage_limit(stdout: str) -> tuple[str, int | None] | None:
     """`(mensagem, resets_at)` se a sessão parou no limite de uso da conta; senão None.
 
     É limite quando a sessão não terminou com `result` de sucesso e houve `rate_limit_event`
-    rejeitado ou o texto do último `result` fala de limite. Um evento rejeitado seguido de
-    `result` de sucesso não é limite (o CLI seguiu)."""
+    rejeitado depois da última resposta da API (`assistant`) ou o texto do último `result` fala
+    de limite. Um evento rejeitado seguido de resposta da API ou de `result` de sucesso não é
+    limite (o CLI seguiu)."""
     rejected: dict[str, Any] | None = None
     result: dict[str, Any] | None = None
     for line in stdout.splitlines():
@@ -76,6 +77,9 @@ def usage_limit(stdout: str) -> tuple[str, int | None] | None:
             continue
         if event.get("type") == "result":
             result = event
+        elif event.get("type") == "assistant":
+            # A API respondeu depois do evento rejeitado: o CLI seguiu (fallback, outra janela).
+            rejected = None
         elif event.get("type") == "rate_limit_event":
             info = event.get("rate_limit_info")
             if isinstance(info, dict) and info.get("status") == "rejected":

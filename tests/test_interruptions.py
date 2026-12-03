@@ -114,6 +114,13 @@ class UsageLimitTests(unittest.TestCase):
         self.assertIn("conta claude", text)
         self.assertIn("Retomo sozinho", text)
 
+    def test_missing_tz_data_falls_back_to_utc(self) -> None:
+        from zoneinfo import ZoneInfoNotFoundError
+
+        with mock.patch.object(interruptions, "ZoneInfo", side_effect=ZoneInfoNotFoundError("x")):
+            tz, name = interruptions._resume_timezone()
+        self.assertEqual((tz, name), (UTC, "UTC"))
+
     def test_notice_other_day_shows_date(self) -> None:
         text = usage_limit_notice(limit_error(1), NOW + timedelta(days=1, hours=2), "review", NOW)
         self.assertIn("às 03/12 14:00", text)

@@ -17,7 +17,7 @@ Importado pelo sandbox do workflow (`sessions.py`) com `imports_passed_through`:
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -43,15 +43,18 @@ USAGE_LIMIT_MIN_WAIT = timedelta(minutes=15)
 USAGE_LIMIT_MAX_AHEAD = timedelta(days=8)
 
 
-def _resume_timezone() -> ZoneInfo:
-    try:
-        return ZoneInfo(os.environ.get("ALERT_TIMEZONE") or DEFAULT_ALERT_TIMEZONE)
-    except (ZoneInfoNotFoundError, ValueError):
-        return ZoneInfo(DEFAULT_ALERT_TIMEZONE)
+def _resume_timezone() -> tuple[tzinfo, str]:
+    """`ALERT_TIMEZONE`, senão o default; sem dados de fuso na imagem, UTC (o worker sobe)."""
+    for name in (os.environ.get("ALERT_TIMEZONE") or DEFAULT_ALERT_TIMEZONE, DEFAULT_ALERT_TIMEZONE):
+        try:
+            return ZoneInfo(name), name
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+    return UTC, "UTC"
 
 
 # Fuso do horário de retomada no aviso, o mesmo do email de uso.
-RESUME_TIMEZONE = _resume_timezone()
+RESUME_TIMEZONE, RESUME_TIMEZONE_NAME = _resume_timezone()
 
 
 def _no_wait(_: ActivityError | None, now: datetime) -> timedelta:
@@ -130,7 +133,7 @@ def usage_limit_notice(error: ActivityError, resume_at: datetime, stage: str, no
     local = resume_at.astimezone(RESUME_TIMEZONE)
     same_day = local.date() == now.astimezone(RESUME_TIMEZONE).date()
     hour = local.strftime("%H:%M" if same_day else "%d/%m %H:%M")
-    zone = RESUME_TIMEZONE.key
+    zone = RESUME_TIMEZONE_NAME
     head = (
         f"**software-factory: limite de uso atingido.** A sessão de {stage} parou no limite de"
         f" uso da conta {provider}"

@@ -15,6 +15,7 @@ from software_factory.providers.base import (
 from software_factory.providers.claude_code import SKILLS_DIR, ClaudeCodeProvider
 from software_factory.providers.claude_stream import usage_limit
 from tests.stream_samples import (
+    ASSISTANT_EVENT,
     INIT_EVENT,
     RATE_LIMIT_EVENT,
     RESULT_EVENT,
@@ -151,6 +152,12 @@ class UsageLimitTests(unittest.TestCase):
 
     def test_rejected_event_followed_by_success_is_not_a_limit(self) -> None:
         self.assertIsNone(usage_limit(lines(USAGE_LIMIT_REJECTED_EVENT, RESULT_EVENT)))
+
+    def test_rejected_event_the_cli_got_past_is_not_a_limit(self) -> None:
+        # Evento rejeitado (fallback de modelo) e a sessão seguiu; terminou por outro erro.
+        error_result = {**RESULT_EVENT, "subtype": "error_max_turns", "is_error": True, "result": ""}
+        stdout = lines(USAGE_LIMIT_REJECTED_EVENT, ASSISTANT_EVENT, error_result)
+        self.assertIsNone(usage_limit(stdout))
 
     def test_allowed_events_and_other_errors_are_not_a_limit(self) -> None:
         error_result = {**RESULT_EVENT, "subtype": "error_max_turns", "is_error": True, "result": ""}

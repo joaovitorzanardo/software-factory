@@ -464,8 +464,8 @@ class SessionWorkflow:
         self, issue: PlanIssueInput, state: str | None, wait: timedelta
     ) -> bool:
         """Dorme `wait` em fatias de no máximo `ANSWER_POLL_INTERVAL`, conferindo depois de cada
-        fatia (menos a última) se a issue segue em `state`. False = saiu (parar). Sem `state`, um
-        timer só; espera zero não cria timer."""
+        fatia (também a última, antes do sandbox novo) se a issue segue em `state`. False = saiu
+        (parar). Sem `state`, um timer só; espera zero não cria timer."""
         if wait <= timedelta(0):
             return True
         if state is None:
@@ -477,8 +477,6 @@ class SessionWorkflow:
             if remaining <= timedelta(0):
                 return True
             await workflow.sleep(min(ANSWER_POLL_INTERVAL, remaining))
-            if deadline - workflow.now() <= timedelta(0):
-                return True
             if not await self._still_in(issue, state):
                 return False
 

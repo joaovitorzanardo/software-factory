@@ -410,7 +410,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (planejamento, implementação, análise, correção, resolução de conflito, review e correção da
   review), espera o reset e se repete sozinha. **Detecção:** o Claude lê o stream-json
   (`claude_stream.usage_limit`: sessão sem `result` de sucesso **e** `rate_limit_event` com
-  `status: "rejected"` ou texto de limite no `result`; `resets_at` do `|<epoch>` do texto ou do
+  `status: "rejected"` depois da última resposta da API (`assistant`) ou texto de limite no `result`; `resets_at` do `|<epoch>` do texto ou do
   `resetsAt` da janela rejeitada) e `ClaudeCodeProvider.check_usage_limit` levanta
   `ProviderUsageLimit`, também quando o comando sai com erro; o Codex já levantava. Semanal e
   crédito zerado com motivo próprio são da PER-44. **Política:** `USAGE_LIMIT` em
@@ -419,9 +419,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `max(resets_at + USAGE_LIMIT_MARGIN (2 min) - agora, USAGE_LIMIT_MIN_WAIT (15 min))`; `resets_at`
   ausente ou além de `USAGE_LIMIT_MAX_AHEAD` (8 dias; ex.: milissegundos) = espera mínima. Cada
   espera posta um aviso no Linear ("limite de uso atingido", id `workflow.uuid4()`) com o horário de
-  retomada no fuso `ALERT_TIMEZONE` (`RESUME_TIMEZONE`, resolvido no import; `%H:%M` no mesmo dia,
+  retomada no fuso `ALERT_TIMEZONE` (`RESUME_TIMEZONE`, resolvido no import; sem dados de fuso, UTC; `%H:%M` no mesmo dia,
   `%d/%m %H:%M` em outro) e como parar. A espera é um timer durável em fatias de
-  `ANSWER_POLL_INTERVAL` (1 h), conferindo o status da etapa a cada fatia: mover a issue para fora
+  `ANSWER_POLL_INTERVAL` (1 h), conferindo o status da etapa a cada fatia (também no fim, antes do sandbox novo): mover a issue para fora
   para o workflow (`OUTCOME_STOPPED`; no planejamento, `PlanResult.stopped`) sem criar sandbox.
   **Teto:** depois de `MAX_USAGE_LIMIT_WAITS = 3` esperas seguidas na mesma sessão, o 4º limite
   pergunta no Linear em vez de esperar (a resposta zera o contador e repete); planejamento de issue
