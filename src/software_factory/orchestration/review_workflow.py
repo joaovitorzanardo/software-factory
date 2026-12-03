@@ -36,7 +36,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from software_factory.orchestration.repo_resolution import resolve_target
     from software_factory.orchestration.token_reporting import publish_token_usage
-    from software_factory.orchestration.interruptions import SessionInterruption
+    from software_factory.orchestration.interruptions import SessionInterruption, execute_session
     from software_factory.orchestration.sessions import (
         SessionOutcome,
         SessionWorkflow,
@@ -399,9 +399,10 @@ class ReviewIssueWorkflow(SessionWorkflow):
     ) -> tuple[ReviewReport, str] | str | TestRunResult | None:
         """Roda os testes no head clonado e, se verde, faz a review da PR; devolve o relatório
         e o sha revisado, o TestRunResult vermelho (sem review) ou a mensagem de falha da sessão
-        do Claude. Falhas de sandbox/clone/testes ainda falham o workflow. Testes interrompidos
-        (queda do worker) repetem a sessão num sandbox novo, sem checkpoint (só leitura) e sem
-        contar rodada. None = a issue saiu de In Review (parou)."""
+        do Claude. Falhas de sandbox/clone/testes ainda falham o workflow. Testes ou review
+        interrompidos (queda do worker, limite de uso da conta: espera o reset) repetem a sessão
+        num sandbox novo, sem checkpoint (só leitura) e sem contar rodada. None = a issue saiu de
+        In Review (parou)."""
         return await self._with_interruptions(
             issue,
             STATE_IN_REVIEW,
@@ -419,7 +420,7 @@ class ReviewIssueWorkflow(SessionWorkflow):
             if not tests.passed:
                 return tests
             try:
-                report: ReviewReport = await workflow.execute_activity(
+                report = await execute_session(
                     "review_pull",
                     ReviewRequest(
                         sandbox_id=sandbox_id,
@@ -429,10 +430,8 @@ class ReviewIssueWorkflow(SessionWorkflow):
                         history=tuple(rounds),
                         clarifications=tuple(self._clarifications),
                     ),
-                    start_to_close_timeout=timedelta(minutes=30),
-                    heartbeat_timeout=timedelta(minutes=2),
-                    retry_policy=RetryPolicy(maximum_attempts=1),
                     result_type=ReviewReport,
+                    start_to_close_timeout=timedelta(minutes=30),
                 )
             except ActivityError as error:
                 return failure_message(error)
@@ -445,8 +444,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
     ) -> SessionOutcome | None:
         """Corrige os achados `fix` da rodada, roda os testes e empurra o resultado. Falha da
         sessão do Claude vira vermelho (alimenta o loop) com checkpoint de melhor esforço.
-        Testes interrompidos (queda do worker) fazem checkpoint e repetem a sessão num sandbox
-        novo, sem contar rodada. None = a issue saiu de In Review (parou)."""
+        Correção ou testes interrompidos (queda do worker, limite de uso da conta: espera o
+        reset) fazem checkpoint e repetem a sessão num sandbox novo, sem contar rodada. None = a
+        issue saiu de In Review (parou)."""
         stage = f"correção da review {round}"
         return await self._with_interruptions(
             issue,
@@ -462,7 +462,7 @@ class ReviewIssueWorkflow(SessionWorkflow):
         try:
             base_sha = await self._clone_branch(sandbox_id, issue)
             try:
-                session: SessionResult = await workflow.execute_activity(
+                session = await execute_session(
                     "implement_review_fix",
                     ReviewFixRequest(
                         sandbox_id=sandbox_id,
@@ -472,11 +472,13 @@ class ReviewIssueWorkflow(SessionWorkflow):
                         target=self.target,
                         clarifications=tuple(self._clarifications),
                     ),
-                    start_to_close_timeout=timedelta(minutes=35),
-                    heartbeat_timeout=timedelta(minutes=2),
-                    retry_policy=RetryPolicy(maximum_attempts=1),
                     result_type=SessionResult,
+                    start_to_close_timeout=timedelta(minutes=35),
                 )
+            except SessionInterruption:
+                # Antes do kill_sandbox do finally: guarda o que a correção mudou.
+                await self._checkpoint_interrupted(sandbox_id, issue, base_sha, stage)
+                raise
             except ActivityError as error:
                 message = f"implement_review_fix falhou: {failure_message(error)}"
                 try:

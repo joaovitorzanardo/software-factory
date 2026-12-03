@@ -51,6 +51,7 @@ from software_factory.orchestration.review_workflow import (
     finding_key,
     format_review_summary,
 )
+from software_factory.providers.base import usage_limit_error
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -106,7 +107,17 @@ class FakeReviewActivities:
         target: RepoTarget = None,  # type: ignore[assignment]
         hang_test_runs: tuple[int, ...] = (),
         hang_fix_times: int = 0,
+        review_usage_limit_times: int = 0,
+        review_fix_usage_limit_times: int = 0,
+        usage_limit_resets_in: timedelta | None = None,
+        hang_review_times: int = 0,
     ) -> None:
+        # Primeiras execuções de review_pull / implement_review_fix que batem o limite de uso.
+        self.review_usage_limit_times = review_usage_limit_times
+        self.review_fix_usage_limit_times = review_fix_usage_limit_times
+        self.usage_limit_resets_in = usage_limit_resets_in
+        # Primeiras execuções de review_pull que ficam sem heartbeat (queda do worker).
+        self.hang_review_times = hang_review_times
         # Execuções de run_tests (1, 2, ...) que ficam sem heartbeat (queda do worker).
         self.hang_test_runs = hang_test_runs
         # Primeiras execuções de implement_fix que ficam sem heartbeat.
@@ -153,6 +164,12 @@ class FakeReviewActivities:
         self.clones = 0
         self.test_runs = 0
 
+    def usage_limit(self) -> ApplicationError:
+        resets_at = None
+        if self.usage_limit_resets_in is not None:
+            resets_at = int((activity.info().scheduled_time + self.usage_limit_resets_in).timestamp())
+        return usage_limit_error("claude", resets_at, "limite")
+
     @activity.defn(name="move_issue")
     async def move_issue(self, request: MoveIssueRequest) -> bool:
         self.calls.append(f"move_issue:{request.to_state}")
@@ -194,6 +211,12 @@ class FakeReviewActivities:
     async def review_pull(self, request: ReviewRequest) -> ReviewReport:
         self.calls.append("review_pull")
         self.review_requests.append(request)
+        if self.hang_review_times > 0:
+            self.hang_review_times -= 1
+            await asyncio.sleep(HANG_S)
+        if self.review_usage_limit_times > 0:
+            self.review_usage_limit_times -= 1
+            raise self.usage_limit()
         if self.fail_review_times > 0:
             self.fail_review_times -= 1
             raise ApplicationError("review.json inválido", non_retryable=True)
@@ -205,6 +228,9 @@ class FakeReviewActivities:
     async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:
         self.calls.append("implement_review_fix")
         self.fix_requests.append(request)
+        if self.review_fix_usage_limit_times > 0:
+            self.review_fix_usage_limit_times -= 1
+            raise self.usage_limit()
         denied = self.review_fix_denials.pop(0) if self.review_fix_denials else ()
         return SessionResult(f"corrigi a rodada {request.round}", denied)
 
@@ -337,6 +363,41 @@ def activities(fake: FakeReviewActivities) -> list:
 
 
 class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
+    async def test_review_usage_limit_waits_and_does_not_count_round(self) -> None:
+        fake = FakeReviewActivities(
+            review_usage_limit_times=3, usage_limit_resets_in=timedelta(hours=1)
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "review_pull"), 4)
+        self.assertEqual(fake.questions, [])  # MAX_REVIEW_ROUNDS = 3 não disparou
+        notices = [c for c in fake.comments if "limite de uso atingido" in c.body]
+        self.assertEqual(len(notices), 3)
+        self.assertIn("sessão de review", notices[0].body)
+        self.assertNotIn("stop_session", fake.calls)  # review só lê: sem checkpoint
+
+    async def test_review_fix_usage_limit_checkpoints_and_repeats(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Um bug.", (finding("fix", "bug"),))],
+            review_fix_usage_limit_times=1,
+            usage_limit_resets_in=timedelta(hours=1),
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertIn(
+            "wip: correção da review 1 de ENG-12 (sessão interrompida)",
+            [c.message for c in fake.commits],
+        )
+        self.assertEqual(len(fake.fix_requests), 2)
+        self.assertFalse(any("implement_review_fix falhou" in c.message for c in fake.commits))
+
+    async def test_review_heartbeat_timeout_repeats_review(self) -> None:
+        fake = FakeReviewActivities(hang_review_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "review_pull"), 2)
+        self.assertEqual(fake.questions, [])
+
     async def run_workflow(self, fake: FakeReviewActivities) -> ReviewResult:
         task_queue = f"test-{uuid.uuid4()}"
         with mock.patch.object(interruptions, "SESSION_HEARTBEAT_TIMEOUT", timedelta(seconds=1)):
