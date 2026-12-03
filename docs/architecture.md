@@ -471,7 +471,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `_with_interruptions` chama a activity `provider_availability` (o provedor que falhou conta como
   bloqueado pelo próprio erro, mesmo se o limite não foi gravado) e `usage_limit_step` decide:
   com provedor elegível, repete a sessão já (failover, a partir do checkpoint `wip`, sem aviso no
-  Linear e sem contar no teto); sem nenhum e todos com reset, espera o menor reset (conta no teto
+  Linear e sem contar no teto; se a sessão seguinte bate o limite de novo no provedor do qual o
+  failover fugiu, o limite não chegou ao banco e o workflow espera o reset dele em vez de repetir
+  sem parar); sem nenhum e todos com reset, espera o menor reset (conta no teto
   `MAX_USAGE_LIMIT_WAITS`); se algum bloqueado não tem reset, espera `min(menor reset,
   CREDIT_RETRY_INTERVAL)` sem teto, sem perguntar no Linear e com um aviso só por pausa ("tento de
   novo às … e a cada 30 min"). Com mais de um bloqueado, o aviso diz que nenhum provedor

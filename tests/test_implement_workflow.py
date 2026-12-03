@@ -1221,6 +1221,24 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         (request,) = fake.availability_requests
         self.assertEqual((request.failed_provider, request.failed_reason), ("claude", "five_hour"))
 
+    async def test_unrecorded_limit_does_not_loop_failover_without_waiting(self) -> None:
+        # O banco não gravou o limite: a sessão seguinte volta ao claude. A segunda falha
+        # seguida no mesmo provedor espera o reset dele em vez de repetir sem parar.
+        fake = FakeActivities(
+            config=("claude", "codex", True),
+            usage_limit_implement_times=2,
+            usage_limit_resets_in=timedelta(hours=1),
+        )
+        fake.record_limits = False
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.providers_used, ["claude", "claude", "claude"])
+        self.assertGreaterEqual(
+            fake.implement_times[2] - fake.implement_times[1],
+            timedelta(hours=1, minutes=2, seconds=-1),
+        )
+        self.assertEqual(len(self.limit_notices(fake)), 1)
+
     async def test_non_limit_error_does_not_fail_over(self) -> None:
         fake = FakeActivities(config=("claude", "codex", True), red_runs=1, fail_fix_times=1)
         result = await self.run_workflow(fake)

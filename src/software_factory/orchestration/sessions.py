@@ -51,6 +51,7 @@ with workflow.unsafe.imports_passed_through():
         SessionInterruption,
         classify,
         execute_session,
+        usable_reset_epoch,
         usage_limit_notice,
         usage_limit_step,
     )
@@ -257,15 +258,21 @@ class SessionWorkflow:
                 raise
             raise SessionInterruption(USAGE_LIMIT, error) from error
 
-    async def _provider_availability(self, error: ActivityError) -> ProviderAvailability:
-        """Qual provedor está elegível depois do limite em `error` (lê limites e config)."""
+    @staticmethod
+    def _limit_request(error: ActivityError) -> ProviderAvailabilityRequest:
+        """O limite descrito nos `details` do erro (vazio/malformado vira None/`unknown`)."""
         cause = error.cause
         info = parse_usage_limit(cause) if isinstance(cause, ApplicationError) else None
-        request = ProviderAvailabilityRequest(
+        return ProviderAvailabilityRequest(
             failed_provider=info.provider if info else None,
             failed_reason=str(info.reason) if info else "unknown",
             failed_resets_at=info.resets_at if info else None,
         )
+
+    async def _provider_availability(
+        self, request: ProviderAvailabilityRequest
+    ) -> ProviderAvailability:
+        """Qual provedor está elegível depois do limite em `request` (lê limites e config)."""
         return await workflow.execute_activity(
             "provider_availability",
             request,
@@ -456,6 +463,9 @@ class SessionWorkflow:
         None = a issue saiu de `state` durante a pergunta ou a espera (parou)."""
         counts: dict[str, int] = {}
         credit_paused = False
+        # Provedor do qual o último failover fugiu: se a sessão seguinte bate o limite de novo
+        # nele, o limite não chegou ao banco (gravação falhou) e repetir seria um loop sem espera.
+        failed_over_from: str | None = None
         while True:
             try:
                 return await body()
@@ -466,10 +476,26 @@ class SessionWorkflow:
                 )
                 now = workflow.now()
                 if policy.consults_providers:
-                    availability = await self._provider_availability(interruption.error)
+                    request = self._limit_request(interruption.error)
+                    availability = await self._provider_availability(request)
                     now = workflow.now()
+                    if (
+                        failed_over_from is not None
+                        and request.failed_provider == failed_over_from
+                    ):
+                        workflow.logger.warning(
+                            "%s: limite de %s de novo depois do failover; espera o reset dele",
+                            issue.identifier,
+                            failed_over_from,
+                        )
+                        reset = usable_reset_epoch(interruption.error, now)
+                        availability = ProviderAvailability(
+                            None, None, reset, reset is None, (failed_over_from,)
+                        )
+                    failed_over_from = None
                     step = usage_limit_step(availability, now)
                     if step.failover_to is not None:
+                        failed_over_from = request.failed_provider
                         workflow.logger.info(
                             "%s: failover from %s para %s na sessão de %s",
                             issue.identifier,

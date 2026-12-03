@@ -30,6 +30,8 @@ class ProviderState:
         self._initial_limits = dict(limited or {})
         self.providers_used: list[str] = []
         self.availability_requests: list[ProviderAvailabilityRequest] = []
+        # False: o limite não é gravado (banco falhou), como `_record_limit` que só loga.
+        self.record_limits = True
 
     def _now(self) -> datetime:
         now = activity.info().scheduled_time
@@ -73,7 +75,8 @@ class ProviderState:
     def hit_limit(self, provider: str, resets_in: timedelta | None) -> ApplicationError:
         now = self._now()
         reset = int((now + resets_in).timestamp()) if resets_in is not None else None
-        self.limited[provider] = (reset, now)
+        if self.record_limits:
+            self.limited[provider] = (reset, now)
         reason = LimitReason.FIVE_HOUR if reset is not None else LimitReason.API_CREDIT
         return usage_limit_error(provider, reset, "limite", reason=reason)
 

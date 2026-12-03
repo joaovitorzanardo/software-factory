@@ -125,6 +125,12 @@ def _usable_reset(error: ActivityError, now: datetime) -> datetime | None:
     return reset if reset <= now + USAGE_LIMIT_MAX_AHEAD else None
 
 
+def usable_reset_epoch(error: ActivityError, now: datetime) -> int | None:
+    """`resets_at` do erro, se ainda no futuro e plausível; senão None."""
+    reset = _usable_reset(error, now)
+    return int(reset.timestamp()) if reset is not None and reset > now else None
+
+
 @dataclass(frozen=True)
 class LimitStep:
     """O que fazer depois de um limite de uso: `failover_to` (repete já, sem contar) ou esperar

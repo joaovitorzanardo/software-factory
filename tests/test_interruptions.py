@@ -23,6 +23,7 @@ from software_factory.orchestration.interruptions import (
     session_interrupted_error,
     LimitStep,
     usage_limit_notice,
+    usable_reset_epoch,
     usage_limit_step,
 )
 from software_factory.orchestration.models import ProviderAvailability
@@ -141,6 +142,13 @@ class UsageLimitTests(unittest.TestCase):
     def test_malformed_details_notice_is_generic(self) -> None:
         empty = activity_error(ApplicationError("x", type="ProviderUsageLimit"))
         self.assertIn("conta do provedor", usage_limit_notice(empty, NOW, "review", NOW, known_reset=False))
+
+    def test_usable_reset_epoch_drops_past_and_implausible(self) -> None:
+        future = int((NOW + timedelta(hours=1)).timestamp())
+        self.assertEqual(usable_reset_epoch(limit_error(future), NOW), future)
+        self.assertIsNone(usable_reset_epoch(limit_error(int(NOW.timestamp()) - 60), NOW))
+        self.assertIsNone(usable_reset_epoch(limit_error(int(NOW.timestamp()) * 1000), NOW))
+        self.assertIsNone(usable_reset_epoch(limit_error(None), NOW))
 
     def test_notice_shows_resume_time_in_alert_timezone(self) -> None:
         text = usage_limit_notice(limit_error(1), NOW + timedelta(hours=2), "implementação", NOW, known_reset=True)
