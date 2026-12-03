@@ -6,7 +6,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
-from software_factory.orchestration.token_store import TokenStore
+from software_factory.orchestration.token_store import SCHEMA_VERSION, TokenStore
 from software_factory.providers.config_store import (
     DEFAULT_PROVIDER_CONFIG,
     MasterKeyMissing,
@@ -116,7 +116,7 @@ class ProviderStoreTest(unittest.TestCase):
         TokenStore(self.path)
         conn = sqlite3.connect(self.path)
         self.addCleanup(conn.close)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
 
 
 if __name__ == "__main__":

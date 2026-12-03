@@ -3,6 +3,7 @@ import functools
 import re
 import shlex
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -12,25 +13,32 @@ from e2b import AsyncSandbox, CommandExitException, FileNotFoundException, Timeo
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from software_factory.config import FactorySettings
+from software_factory.config import PROVIDERS, FactorySettings
 from software_factory.orchestration.interruptions import USAGE_LIMIT_MAX_AHEAD, session_interrupted_error
 from software_factory.github.client import TokenProvider
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
-from software_factory.orchestration.token_usage import stage_for_workflow
+from software_factory.orchestration.token_usage import order_providers, stage_for_workflow
 from software_factory.providers.base import (
     PROVIDER_USAGE_LIMIT,
     AIProvider,
+    LimitReason,
     Access,
     SessionMeter,
     Tool,
     parse_usage_limit,
     read_only,
+    usage_limit_error,
     write,
 )
+from software_factory.providers.config_store import MasterKeyMissing, ProviderConfig
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.providers.registry import ProviderRegistry
+from software_factory.providers.secrets import SecretDecryptError
+from software_factory.providers.selection import ProviderChoice, choose_provider
 from software_factory.orchestration.models import (
+    ProviderAvailability,
+    ProviderAvailabilityRequest,
     AnalyzeRequest,
     CloneBranchRequest,
     CloneRepoRequest,
@@ -374,6 +382,21 @@ async def prepare_with_heartbeat(provider: AIProvider, sandbox: Any) -> None:
         await provider.prepare_sandbox(sandbox)
 
 
+def _plausible_reset(resets_at: int | None, now: datetime) -> int | None:
+    """`resets_at` ausente, passado ou além de `USAGE_LIMIT_MAX_AHEAD` (ms, lixo) vira None."""
+    if resets_at is not None and now.timestamp() < resets_at <= (now + USAGE_LIMIT_MAX_AHEAD).timestamp():
+        return resets_at
+    return None
+
+
+@dataclass(frozen=True)
+class SessionProvider:
+    """Provedor escolhido para a sessão; `failover_from` é o primário pulado por limite (PER-41)."""
+
+    provider: AIProvider
+    failover_from: str | None = None
+
+
 class SandboxActivities:
     def __init__(
         self,
@@ -399,19 +422,86 @@ class SandboxActivities:
         self.token_store = token_store
         self.limit_store = limit_store
 
-    async def _session_provider(self) -> AIProvider:
-        """Provedor da sessão: o fixo ou o primário configurado agora (lê o banco)."""
-        if self._provider is not None:
-            return self._provider
+    def _usable(self, provider: str) -> bool:
+        """Tem credencial utilizável (sem decifrar o que não abre). Só para o fallback."""
         assert self.registry is not None
-        return await asyncio.to_thread(self.registry.resolve)
+        try:
+            return self.registry.credential(provider) is not None
+        except (MasterKeyMissing, SecretDecryptError):
+            return False
+
+    def _choose(self, failed: ProviderLimit | None = None) -> ProviderChoice:
+        """Escolhe o provedor pela config e pelos limites ativos agora (síncrono: lê o banco).
+
+        `failed` sobrepõe o limite gravado do seu provedor: o erro que acabou de acontecer vale
+        mesmo se não foi gravado. Com `provider` fixo (testes), devolve sempre ele."""
+        if self._provider is not None:
+            config = ProviderConfig(self._provider.name)
+            fixed = {failed.provider: failed} if failed is not None else {}
+            return choose_provider(config, fixed, datetime.now(UTC), usable=lambda _: False)
+        assert self.registry is not None
+        config = self.registry.config()
+        now = datetime.now(UTC)
+        limits: dict[str, ProviderLimit | None] = {}
+        for provider in (config.primary, config.fallback):
+            if provider is None:
+                continue
+            limit = None
+            if self.limit_store is not None:
+                try:
+                    limit = self.limit_store.active(provider, now)
+                except Exception:
+                    activity.logger.warning("falha ao ler o limite do provedor", exc_info=True)
+            limits[provider] = limit
+        if failed is not None:
+            limits[failed.provider] = failed
+        return choose_provider(config, limits, now, usable=self._usable)
+
+    async def _session_provider(self) -> SessionProvider:
+        """Provedor da sessão: o fixo ou o elegível agora (lê config e limites do banco).
+
+        Sem nenhum elegível com crédito levanta `ProviderUsageLimit` (o workflow pausa) sem gravar
+        limite novo: nenhuma sessão rodou."""
+        if self._provider is not None:
+            return SessionProvider(self._provider)
+        assert self.registry is not None
+        choice = await asyncio.to_thread(self._choose)
+        if choice.provider is None:
+            # O erro descreve o limite do primeiro bloqueado (o reset dele, não o menor): o
+            # workflow consulta `provider_availability`, que acha o menor entre todos.
+            first = choice.blocked[0]
+            reason, resets_at = LimitReason.UNKNOWN, None
+            if self.limit_store is not None:
+                try:
+                    limit = await asyncio.to_thread(
+                        self.limit_store.active, first, datetime.now(UTC)
+                    )
+                    if limit is not None:
+                        reason, resets_at = limit.reason, limit.resets_at
+                except Exception:
+                    activity.logger.warning("falha ao ler o limite do provedor", exc_info=True)
+            raise usage_limit_error(
+                first, resets_at, "nenhum provedor elegível com crédito", reason=reason
+            )
+        provider = await asyncio.to_thread(self.registry.build, choice.provider)
+        if choice.failover_from is not None:
+            activity.logger.info(
+                "failover from %s: sessão no %s", choice.failover_from, choice.provider
+            )
+        return SessionProvider(provider, choice.failover_from)
 
     async def _run_session(
-        self, provider: AIProvider, sandbox: Any, prompt_path: str, access: Access, timeout: int
+        self,
+        session: SessionProvider,
+        sandbox: Any,
+        prompt_path: str,
+        access: Access,
+        timeout: int,
     ) -> Any:
         """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens.
 
         A credencial do provedor vai só no `envs` do comando da sessão."""
+        provider = session.provider
         notifier = self.usage_notifier
         info = activity.info()
         source = f"{info.workflow_id}/{info.activity_type}"
@@ -449,7 +539,7 @@ class SandboxActivities:
             log = await self._finish(provider, sandbox, meter)
             if log:
                 on_line("\n" + (log if log.endswith("\n") else log + "\n"))
-            await self._record_session(provider, meter, info)
+            await self._record_session(session, meter, info)
             if tasks:
                 # O aviso nunca derruba a sessão: erros e demora ficam só no log.
                 done, pending = await asyncio.wait(tasks, timeout=NOTIFY_WAIT_S)
@@ -479,12 +569,7 @@ class SandboxActivities:
         try:
             info = parse_usage_limit(error)
             now = datetime.now(UTC)
-            resets_at = info.resets_at
-            if resets_at is not None and not (
-                now.timestamp() < resets_at <= (now + USAGE_LIMIT_MAX_AHEAD).timestamp()
-            ):
-                resets_at = None
-            limit = ProviderLimit(provider.name, info.reason, resets_at, now)
+            limit = ProviderLimit(provider.name, info.reason, _plausible_reset(info.resets_at, now), now)
             await asyncio.to_thread(self.limit_store.record, limit)
         except Exception:
             activity.logger.warning("falha ao gravar o limite do provedor", exc_info=True)
@@ -500,7 +585,7 @@ class SandboxActivities:
 
     async def _run_session_or_checkpoint(
         self,
-        provider: AIProvider,
+        session: SessionProvider,
         sandbox: Any,
         prompt_path: str,
         access: Access,
@@ -516,12 +601,12 @@ class SandboxActivities:
         nunca com uma falha que o workflow contaria como tentativa. Cancelamento sem shutdown
         (issue cancelada ou pausada) propaga sem tocar em nada."""
         try:
-            return await self._run_session(provider, sandbox, prompt_path, access, timeout)
+            return await self._run_session(session, sandbox, prompt_path, access, timeout)
         except asyncio.CancelledError:
             if not activity.is_worker_shutdown():
                 raise
             try:
-                await provider.stop_session(sandbox)
+                await session.provider.stop_session(sandbox)
             except Exception:
                 activity.logger.warning("falha ao encerrar a sessão no shutdown", exc_info=True)
             if stage is not None:
@@ -552,7 +637,7 @@ class SandboxActivities:
             activity.logger.warning("falha ao ler o fim da sessão", exc_info=True)
             return ""
 
-    async def _record_session(self, provider: AIProvider, meter: SessionMeter, info: Any) -> None:
+    async def _record_session(self, session: SessionProvider, meter: SessionMeter, info: Any) -> None:
         """Grava o uso da sessão; nunca levanta (timeout e erro da sessão também gravam)."""
         try:
             stage = stage_for_workflow(info.workflow_id)
@@ -569,7 +654,8 @@ class SandboxActivities:
                 attempt=info.attempt,
                 recorded_at=datetime.now(UTC).isoformat(),
                 usage=usage,
-                provider=provider.name,
+                provider=session.provider.name,
+                failover_from=session.failover_from,
             )
             await asyncio.to_thread(self.token_store.record, record)
         except Exception:
@@ -585,8 +671,9 @@ class SandboxActivities:
         info = activity.info()
         key = f"{info.workflow_id}-{info.workflow_run_id}-{info.activity_id}".lower()
         key = re.sub(r"[^a-z0-9-]", "-", key)
-        # Só valida: sem provedor configurado falha aqui, sem retry, antes de gastar sandbox. A
-        # credencial não vai para o sandbox: cada sessão a passa no `envs` do próprio comando.
+        # Só valida: sem provedor configurado (ou sem nenhum elegível com crédito) falha aqui, sem
+        # retry, antes de gastar sandbox. A credencial não vai para o sandbox: cada sessão a passa
+        # no `envs` do próprio comando.
         await self._session_provider()
         sandbox = await self.sandbox_cls.create(
             template=self.settings.e2b_template,
@@ -619,7 +706,8 @@ class SandboxActivities:
     async def generate_plan(self, request: PlanRequest) -> str:
         path = plan_path(request.issue.identifier)
         repo_file = f"{REPO_DIR}/{path}"
-        provider = await self._session_provider()
+        session = await self._session_provider()
+        provider = session.provider
         out = provider.output_path(repo_file)
         sandbox = await self._connect(request.sandbox_id)
         await prepare_with_heartbeat(provider, sandbox)
@@ -635,7 +723,7 @@ class SandboxActivities:
             build_plan_prompt(request.issue, output_path=out if out != repo_file else None),
         )
         result = await self._run_session(
-            provider,
+            session,
             sandbox,
             PROMPT_PATH,
             plan_access(request.issue.identifier),
@@ -727,7 +815,8 @@ class SandboxActivities:
     @activity.defn
     @_session_activity
     async def implement_plan(self, request: ImplementRequest) -> SessionResult:
-        provider = await self._session_provider()
+        session = await self._session_provider()
+        provider = session.provider
         sandbox = await self._connect(request.sandbox_id)
         await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(
@@ -737,7 +826,7 @@ class SandboxActivities:
             ),
         )
         result = await self._run_session_or_checkpoint(
-            provider,
+            session,
             sandbox,
             IMPLEMENT_PROMPT_PATH,
             WRITE_ACCESS,
@@ -752,7 +841,8 @@ class SandboxActivities:
     @_session_activity
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         """Acha a causa raiz da falha e escreve o plano de correção (ou uma pergunta)."""
-        provider = await self._session_provider()
+        session = await self._session_provider()
+        provider = session.provider
         sandbox = await self._connect(request.sandbox_id)
         await prepare_with_heartbeat(provider, sandbox)
         # Retry e sessões novas não herdam arquivos velhos de análise.
@@ -763,7 +853,7 @@ class SandboxActivities:
             ANALYZE_PROMPT_PATH, build_analyze_prompt(request, request.target.test_command)
         )
         result = await self._run_session_or_checkpoint(
-            provider,
+            session,
             sandbox,
             ANALYZE_PROMPT_PATH,
             ANALYZE_ACCESS,
@@ -794,7 +884,8 @@ class SandboxActivities:
     @activity.defn
     @_session_activity
     async def implement_fix(self, request: FixRequest) -> SessionResult:
-        provider = await self._session_provider()
+        session = await self._session_provider()
+        provider = session.provider
         sandbox = await self._connect(request.sandbox_id)
         await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
@@ -803,7 +894,7 @@ class SandboxActivities:
             FIX_PROMPT_PATH, build_fix_prompt(request, request.target.test_command)
         )
         result = await self._run_session_or_checkpoint(
-            provider,
+            session,
             sandbox,
             FIX_PROMPT_PATH,
             WRITE_ACCESS,
@@ -844,13 +935,14 @@ class SandboxActivities:
         conflicted = await lines(unmerged)
         if not conflicted:
             return ConflictResolution()
-        provider = await self._session_provider()
+        session = await self._session_provider()
+        provider = session.provider
         await prepare_with_heartbeat(provider, sandbox)
         await sandbox.files.write(
             CONFLICT_PROMPT_PATH, build_resolve_conflicts_prompt(request, conflicted)
         )
         result = await self._run_session(
-            provider, sandbox, CONFLICT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            session, sandbox, CONFLICT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
         session = provider.parse_session_result(result.stdout)
         quoted = " ".join(shlex.quote(path) for path in conflicted)
@@ -960,12 +1052,56 @@ class SandboxActivities:
         return local_sha
 
     @activity.defn
+    async def provider_availability(
+        self, request: ProviderAvailabilityRequest
+    ) -> ProviderAvailability:
+        """Qual provedor está elegível depois de um limite (PER-41). O provedor que falhou conta
+        como bloqueado pelo próprio erro, mesmo que o limite não tenha sido gravado."""
+        failed = None
+        if request.failed_provider is not None:
+            now = datetime.now(UTC)
+            try:
+                reason = LimitReason(request.failed_reason)
+            except ValueError:
+                reason = LimitReason.UNKNOWN
+            failed = ProviderLimit(
+                request.failed_provider,
+                reason,
+                _plausible_reset(request.failed_resets_at, now),
+                now,
+            )
+        choice = await asyncio.to_thread(self._choose, failed)
+        return ProviderAvailability(
+            choice.provider,
+            choice.failover_from,
+            choice.resets_at,
+            choice.credit_retry,
+            choice.blocked,
+        )
+
+    @activity.defn
     async def stop_session(self, request: StopSessionRequest) -> None:
-        """Encerra o processo da IA no sandbox (checkpoint de sessão interrompida). Falha se o
-        sandbox não existe mais: o workflow então pula o commit."""
+        """Encerra o processo da IA de todos os provedores no sandbox (checkpoint de sessão
+        interrompida). Falha se o sandbox não existe mais: o workflow então pula o commit."""
         sandbox = await self._connect(request.sandbox_id)
-        provider = await self._session_provider()
-        await provider.stop_session(sandbox)
+        if self._provider is not None:
+            providers = [self._provider]
+        else:
+            assert self.registry is not None
+            providers = []
+            for name in order_providers(PROVIDERS):
+                try:
+                    providers.append(await asyncio.to_thread(self.registry.build, name))
+                except ApplicationError:
+                    continue  # sem credencial: não pode ter sessão rodando
+        # A sessão pode ter rodado em qualquer provedor (failover): encerra todos.
+        for provider in providers:
+            try:
+                await provider.stop_session(sandbox)
+            except Exception:
+                activity.logger.warning(
+                    "falha ao encerrar a sessão de %s", provider.name, exc_info=True
+                )
 
     @activity.defn
     async def kill_sandbox(self, sandbox_id: str) -> None:

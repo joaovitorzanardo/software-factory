@@ -52,6 +52,7 @@ from software_factory.orchestration.review_workflow import (
     format_review_summary,
 )
 from software_factory.providers.base import LimitReason, usage_limit_error
+from tests.provider_fakes import ProviderState
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -87,7 +88,7 @@ def finding(decision: str, title: str = "achado", line: int | None = 3) -> Revie
 APPROVED = ReviewReport("Tudo certo.", (finding("note"), finding("reject", "falso")))
 
 
-class FakeReviewActivities:
+class FakeReviewActivities(ProviderState):
     def __init__(
         self,
         reports: list[ReviewReport] | None = None,
@@ -111,7 +112,11 @@ class FakeReviewActivities:
         review_fix_usage_limit_times: int = 0,
         usage_limit_resets_in: timedelta | None = None,
         hang_review_times: int = 0,
+        config: tuple[str, str | None, bool] = ("claude", None, False),
+        limited: dict[str, timedelta | None] | None = None,
     ) -> None:
+        self.init_providers(config, limited)
+        self._current = "claude"
         # Primeiras execuções de review_pull / implement_review_fix que batem o limite de uso.
         self.review_usage_limit_times = review_usage_limit_times
         self.review_fix_usage_limit_times = review_fix_usage_limit_times
@@ -165,10 +170,7 @@ class FakeReviewActivities:
         self.test_runs = 0
 
     def usage_limit(self) -> ApplicationError:
-        resets_at = None
-        if self.usage_limit_resets_in is not None:
-            resets_at = int((activity.info().scheduled_time + self.usage_limit_resets_in).timestamp())
-        return usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR)
+        return self.hit_limit(self._current, self.usage_limit_resets_in)
 
     @activity.defn(name="move_issue")
     async def move_issue(self, request: MoveIssueRequest) -> bool:
@@ -199,6 +201,7 @@ class FakeReviewActivities:
     @activity.defn(name="create_sandbox")
     async def create_sandbox(self, issue_id: str) -> str:
         self.calls.append("create_sandbox")
+        self.check_eligible()
         return "sbx-1"
 
     @activity.defn(name="clone_branch")
@@ -210,6 +213,7 @@ class FakeReviewActivities:
     @activity.defn(name="review_pull")
     async def review_pull(self, request: ReviewRequest) -> ReviewReport:
         self.calls.append("review_pull")
+        self._current = self.start_session()
         self.review_requests.append(request)
         if self.hang_review_times > 0:
             self.hang_review_times -= 1
@@ -227,6 +231,7 @@ class FakeReviewActivities:
     @activity.defn(name="implement_review_fix")
     async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:
         self.calls.append("implement_review_fix")
+        self._current = self.start_session()
         self.fix_requests.append(request)
         if self.review_fix_usage_limit_times > 0:
             self.review_fix_usage_limit_times -= 1
@@ -359,6 +364,7 @@ def activities(fake: FakeReviewActivities) -> list:
         fake.resolve_conflicts,
         fake.token_usage_report,
         fake.upsert_comment,
+        fake.provider_availability,
     ]
 
 
@@ -375,6 +381,19 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(notices), 3)
         self.assertIn("sessão de review", notices[0].body)
         self.assertNotIn("stop_session", fake.calls)  # review só lê: sem checkpoint
+
+    async def test_review_failover_counts_no_round(self) -> None:
+        fake = FakeReviewActivities(
+            config=("claude", "codex", True),
+            review_usage_limit_times=1,
+            usage_limit_resets_in=timedelta(hours=1),
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "review_pull"), 2)
+        self.assertEqual(fake.providers_used[:2], ["claude", "codex"])
+        self.assertEqual(fake.questions, [])
+        self.assertFalse(any("limite de uso atingido" in c.body for c in fake.comments))
 
     async def test_review_fix_usage_limit_checkpoints_and_repeats(self) -> None:
         fake = FakeReviewActivities(

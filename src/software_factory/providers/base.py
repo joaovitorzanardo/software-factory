@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
@@ -24,6 +25,9 @@ SECRET_RE = re.compile(
 PROVIDER_USAGE_LIMIT = "ProviderUsageLimit"
 # Tipo do ApplicationError quando o provedor escolhido não tem credencial utilizável.
 PROVIDER_NOT_CONFIGURED = "ProviderNotConfigured"
+# Intervalo da espera sem `resetsAt` (crédito zerado) e quanto tempo um limite sem `resets_at`
+# bloqueia o provedor antes de ele ser testado de novo (PER-41).
+CREDIT_RETRY_INTERVAL = timedelta(minutes=30)
 # Skills do superpowers (writing-plans, systematic-debugging, ...) vendorizadas, sem instalar
 # plugin via rede.
 SKILLS_SOURCE_DIR = Path(orchestration.__file__).parent / "skills"
