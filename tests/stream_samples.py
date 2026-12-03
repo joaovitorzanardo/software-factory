@@ -88,3 +88,35 @@ BYPASS_RESULT_EVENT = {
     "result": "Both files now have `OLD` replaced with `NEW`.",
     "permission_denials": [],
 }
+
+# PROVISÓRIO: trocar pelo stream real (Task 1 da PER-20). Montado a partir do formato conhecido:
+# o `rate_limit_event` da janela de 5h rejeitada e o `result` de erro com o texto antigo
+# `Claude AI usage limit reached|<epoch>`. Falta confirmar o exit code e se o `resetsAt` vem
+# no texto do `result` ou só no evento.
+USAGE_LIMIT_REJECTED_EVENT = {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+        "status": "rejected",
+        "resetsAt": 1795065000,
+        "rateLimitType": "five_hour",
+        "unifiedWindows": {
+            "five_hour": {"utilization": 1.0, "resetsAt": 1795065000, "status": "rejected"},
+            "seven_day": {"utilization": 0.4, "resetsAt": 1795568400, "status": "allowed"},
+        },
+    },
+}
+
+USAGE_LIMIT_RESULT_EVENT = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": True,
+    "result": "Claude AI usage limit reached|1795065000",
+    "num_turns": 1,
+    "total_cost_usd": 0,
+    "usage": {
+        "input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 0,
+    },
+}

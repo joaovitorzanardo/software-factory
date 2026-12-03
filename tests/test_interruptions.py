@@ -1,5 +1,5 @@
 import unittest
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 from temporalio.exceptions import (
@@ -12,14 +12,24 @@ from temporalio.exceptions import (
 
 from software_factory.orchestration import interruptions
 from software_factory.orchestration.interruptions import (
+    USAGE_LIMIT,
     WORKER_DOWN,
     WORKER_SHUTDOWN,
     InterruptionPolicy,
     SessionInterruption,
     classify,
     session_interrupted_error,
+    usage_limit_notice,
+    usage_limit_wait,
 )
+from software_factory.providers.base import usage_limit_error
 from tests.test_sessions import activity_error
+
+NOW = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
+
+
+def limit_error(resets_at: int | None) -> ActivityError:
+    return activity_error(usage_limit_error("claude", resets_at, "limite"))
 
 
 class ClassifyTests(unittest.TestCase):
@@ -52,14 +62,72 @@ class ClassifyTests(unittest.TestCase):
 class PolicyTests(unittest.TestCase):
     def test_worker_policies_share_the_counter(self) -> None:
         self.assertEqual(WORKER_DOWN.counter, WORKER_SHUTDOWN.counter)
-        self.assertEqual((WORKER_DOWN.limit, WORKER_DOWN.wait(None)), (3, timedelta(0)))
+        self.assertEqual((WORKER_DOWN.limit, WORKER_DOWN.wait(None, NOW)), (3, timedelta(0)))
         self.assertIsNone(WORKER_DOWN.notice)
+
+    def test_usage_limit_has_own_counter_and_ceiling(self) -> None:
+        self.assertEqual((USAGE_LIMIT.counter, USAGE_LIMIT.limit), ("usage_limit", 4))
+        self.assertNotEqual(USAGE_LIMIT.counter, WORKER_DOWN.counter)
 
     def test_session_interruption_is_not_an_activity_error(self) -> None:
         error = SessionInterruption(WORKER_DOWN, activity_error(ApplicationError("x")))
         self.assertNotIsInstance(error, ActivityError)
         self.assertTrue(error.non_retryable)
         self.assertIs(error.policy, WORKER_DOWN)
+
+
+class UsageLimitTests(unittest.TestCase):
+    def test_provider_usage_limit_is_usage_limit(self) -> None:
+        self.assertIs(classify(limit_error(1)), USAGE_LIMIT)
+
+    def test_codex_usage_limit_is_usage_limit(self) -> None:
+        self.assertIs(classify(activity_error(usage_limit_error("codex", None, "x"))), USAGE_LIMIT)
+
+    def test_wait_until_reset_plus_margin(self) -> None:
+        resets = int((NOW + timedelta(hours=2)).timestamp())
+        self.assertEqual(usage_limit_wait(limit_error(resets), NOW), timedelta(hours=2, minutes=2))
+
+    def test_wait_past_or_missing_resets_at_uses_minimum(self) -> None:
+        self.assertEqual(
+            usage_limit_wait(limit_error(int(NOW.timestamp()) - 60), NOW), timedelta(minutes=15)
+        )
+        self.assertEqual(usage_limit_wait(limit_error(None), NOW), timedelta(minutes=15))
+
+    def test_wait_far_future_resets_at_uses_minimum(self) -> None:
+        self.assertEqual(
+            usage_limit_wait(limit_error(int(NOW.timestamp()) * 1000), NOW), timedelta(minutes=15)
+        )
+
+    def test_malformed_details_use_minimum(self) -> None:
+        bad = activity_error(
+            ApplicationError("x", "não é dict", type="ProviderUsageLimit", non_retryable=True)
+        )
+        self.assertEqual(usage_limit_wait(bad, NOW), timedelta(minutes=15))
+        empty = activity_error(ApplicationError("x", type="ProviderUsageLimit"))
+        self.assertEqual(usage_limit_wait(empty, NOW), timedelta(minutes=15))
+        self.assertIn("conta do provedor", usage_limit_notice(empty, NOW, "review", NOW))
+
+    def test_notice_shows_resume_time_in_alert_timezone(self) -> None:
+        text = usage_limit_notice(limit_error(1), NOW + timedelta(hours=2), "implementação", NOW)
+        self.assertIn("às 14:00 (America/Sao_Paulo)", text)  # 17:00 UTC = 14:00 BRT
+        self.assertIn("sessão de implementação", text)
+        self.assertIn("conta claude", text)
+        self.assertIn("Retomo sozinho", text)
+
+    def test_missing_tz_data_falls_back_to_utc(self) -> None:
+        from zoneinfo import ZoneInfoNotFoundError
+
+        with mock.patch.object(interruptions, "ZoneInfo", side_effect=ZoneInfoNotFoundError("x")):
+            tz, name = interruptions._resume_timezone()
+        self.assertEqual((tz, name), (UTC, "UTC"))
+
+    def test_notice_other_day_shows_date(self) -> None:
+        text = usage_limit_notice(limit_error(1), NOW + timedelta(days=1, hours=2), "review", NOW)
+        self.assertIn("às 03/12 14:00", text)
+
+    def test_notice_without_resets_at_says_so(self) -> None:
+        text = usage_limit_notice(limit_error(None), NOW + timedelta(minutes=15), "review", NOW)
+        self.assertIn("não informou o horário do reset", text)
 
 
 if __name__ == "__main__":

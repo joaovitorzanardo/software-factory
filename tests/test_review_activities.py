@@ -39,7 +39,12 @@ from software_factory.orchestration.review_prompts import (
     SECURITY_PATH,
 )
 from tests.provider_fixtures import registry_for
-from tests.stream_samples import DENIED_RESULT_EVENT
+from software_factory.providers.base import PROVIDER_USAGE_LIMIT
+from tests.stream_samples import (
+    DENIED_RESULT_EVENT,
+    USAGE_LIMIT_REJECTED_EVENT,
+    USAGE_LIMIT_RESULT_EVENT,
+)
 from tests.test_activities import (
     ISSUE,
     SETTINGS,
@@ -263,6 +268,31 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         }
         with self.assertRaises(ApplicationError):
             await self.env.run(self.activities.review_pull, self.request)
+        cmds = [r["cmd"] for r in FakeSandbox.instance.commands.runs]
+        self.assertFalse(any(TRIAGE_PROMPT_PATH in c for c in cmds))
+
+    async def test_review_pull_lens_usage_limit_raises_provider_usage_limit(self) -> None:
+        security_cancelled = asyncio.Event()
+
+        async def hook(cmd: str) -> None:
+            if SECURITY_PROMPT_PATH in cmd:
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    security_cancelled.set()
+                    raise
+
+        FakeSandbox.instance.commands.hook = hook
+        FakeSandbox.instance.commands.responses = {
+            CORRECTNESS_PROMPT_PATH: stream(USAGE_LIMIT_REJECTED_EVENT, USAGE_LIMIT_RESULT_EVENT)
+        }
+        with self.assertRaises(ApplicationError) as ctx:
+            await asyncio.wait_for(
+                self.env.run(self.activities.review_pull, self.request), timeout=10
+            )
+        self.assertEqual(ctx.exception.type, PROVIDER_USAGE_LIMIT)
+        self.assertEqual(ctx.exception.details[0]["provider"], "claude")
+        self.assertTrue(security_cancelled.is_set())
         cmds = [r["cmd"] for r in FakeSandbox.instance.commands.runs]
         self.assertFalse(any(TRIAGE_PROMPT_PATH in c for c in cmds))
 

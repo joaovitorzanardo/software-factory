@@ -60,6 +60,9 @@ class PlanResult:
     resumed: str = ""
     # URL da PR de factory/<ID> já mergeada: a issue já foi entregue, não move nem planeja.
     delivered: str = ""
+    # A issue saiu de In Planning durante a espera do limite de uso ou a pergunta: parou sem
+    # plano e sem mover.
+    stopped: bool = False
 
 
 @dataclass(frozen=True)

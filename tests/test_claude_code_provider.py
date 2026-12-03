@@ -1,4 +1,7 @@
+import json
 import unittest
+
+from temporalio.exceptions import ApplicationError
 
 from software_factory.providers.base import (
     PROVIDER_USAGE_LIMIT,
@@ -10,6 +13,15 @@ from software_factory.providers.base import (
     write,
 )
 from software_factory.providers.claude_code import SKILLS_DIR, ClaudeCodeProvider
+from software_factory.providers.claude_stream import usage_limit
+from tests.stream_samples import (
+    ASSISTANT_EVENT,
+    INIT_EVENT,
+    RATE_LIMIT_EVENT,
+    RESULT_EVENT,
+    USAGE_LIMIT_REJECTED_EVENT,
+    USAGE_LIMIT_RESULT_EVENT,
+)
 from tests.test_activities import SETTINGS, FakeSandbox
 
 PROVIDER = ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, "/home/user/repo")
@@ -100,12 +112,58 @@ class TestSessionHooks(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             Access(writes_code=True, output_dir="/home/user/out")
 
-    async def test_finish_session_and_limit_are_noops(self) -> None:
+    async def test_finish_session_is_noop(self) -> None:
         FakeSandbox.reset()
         self.assertEqual(PROVIDER.name, "claude")
         self.assertEqual(PROVIDER.output_path("/home/user/repo/a.md"), "/home/user/repo/a.md")
         self.assertEqual(await PROVIDER.finish_session(FakeSandbox.instance, PROVIDER.token_meter()), "")
-        PROVIDER.check_usage_limit("qualquer", "log")
+
+
+def lines(*events: dict) -> str:
+    return "\n".join(json.dumps(e) for e in events)
+
+
+class UsageLimitTests(unittest.TestCase):
+    def test_rejected_event_and_error_result_raise_provider_usage_limit(self) -> None:
+        stdout = lines(INIT_EVENT, USAGE_LIMIT_REJECTED_EVENT, USAGE_LIMIT_RESULT_EVENT)
+        with self.assertRaises(ApplicationError) as ctx:
+            PROVIDER.check_usage_limit(stdout, "")
+        self.assertEqual(ctx.exception.type, PROVIDER_USAGE_LIMIT)
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertEqual(ctx.exception.details[0]["provider"], "claude")
+        self.assertEqual(ctx.exception.details[0]["resets_at"], 1795065000)
+
+    def test_rejected_event_without_result_is_a_limit(self) -> None:
+        found = usage_limit(lines(USAGE_LIMIT_REJECTED_EVENT))
+        assert found is not None
+        self.assertEqual(found, ("limite de uso da janela five_hour", 1795065000))
+
+    def test_limit_text_in_result_without_event_is_a_limit(self) -> None:
+        result = {**RESULT_EVENT, "is_error": True, "result": "Claude AI usage limit reached|1795065999"}
+        self.assertEqual(
+            usage_limit(lines(INIT_EVENT, result)),
+            ("Claude AI usage limit reached|1795065999", 1795065999),
+        )
+
+    def test_limit_text_without_epoch_uses_rejected_event(self) -> None:
+        result = {**RESULT_EVENT, "is_error": True, "result": "You've hit your limit"}
+        found = usage_limit(lines(USAGE_LIMIT_REJECTED_EVENT, result))
+        self.assertEqual(found, ("You've hit your limit", 1795065000))
+
+    def test_rejected_event_followed_by_success_is_not_a_limit(self) -> None:
+        self.assertIsNone(usage_limit(lines(USAGE_LIMIT_REJECTED_EVENT, RESULT_EVENT)))
+
+    def test_rejected_event_the_cli_got_past_is_not_a_limit(self) -> None:
+        # Evento rejeitado (fallback de modelo) e a sessão seguiu; terminou por outro erro.
+        error_result = {**RESULT_EVENT, "subtype": "error_max_turns", "is_error": True, "result": ""}
+        stdout = lines(USAGE_LIMIT_REJECTED_EVENT, ASSISTANT_EVENT, error_result)
+        self.assertIsNone(usage_limit(stdout))
+
+    def test_allowed_events_and_other_errors_are_not_a_limit(self) -> None:
+        error_result = {**RESULT_EVENT, "subtype": "error_max_turns", "is_error": True, "result": ""}
+        self.assertIsNone(usage_limit(lines(RATE_LIMIT_EVENT, error_result)))
+        self.assertIsNone(usage_limit("não é json\n"))
+        PROVIDER.check_usage_limit(lines(RATE_LIMIT_EVENT, RESULT_EVENT), "")
 
 
 class TestUsageLimitError(unittest.TestCase):

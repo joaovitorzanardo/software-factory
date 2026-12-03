@@ -19,6 +19,7 @@ with workflow.unsafe.imports_passed_through():
         CloneRepoRequest,
         CommentRequest,
         CommitPlanRequest,
+        HumanAnswer,
         MoveIssueRequest,
         PlanIssueInput,
         PlanRequest,
@@ -33,9 +34,13 @@ with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.repo_resolution import resolve_target
     from software_factory.orchestration.repos import pin_url
     from software_factory.orchestration.token_reporting import publish_token_usage
+    from software_factory.orchestration.interruptions import execute_session
+    from software_factory.orchestration.sessions import (  # noqa: F401 (MOVE_ISSUE_* reexportados)
+        MOVE_ISSUE_RETRY,
+        MOVE_ISSUE_TIMEOUT,
+        SessionWorkflow,
+    )
 
-MOVE_ISSUE_TIMEOUT = timedelta(seconds=30)
-MOVE_ISSUE_RETRY = RetryPolicy(maximum_attempts=5)
 GITHUB_CHECK_TIMEOUT = timedelta(seconds=30)
 GITHUB_CHECK_RETRY = RetryPolicy(maximum_attempts=5)
 
@@ -62,7 +67,7 @@ def delivered_comment(identifier: str, pull_url: str) -> str:
 
 
 @workflow.defn
-class PlanIssueWorkflow:
+class PlanIssueWorkflow(SessionWorkflow):
     """Primeiro confere os bloqueadores da issue: com algum aberto, comenta na issue (um comentário
     por issue, editado no lugar) e encerra sem mover nem criar sandbox; a reconciliação retoma
     quando o último bloqueador fecha. Sem bloqueio: move a issue para In Planning; um sandbox por issue: cria, clona, gera o plano, commita em
@@ -72,7 +77,19 @@ class PlanIssueWorkflow:
     vai de To Do para In Review ou In Progress, e o webhook inicia a etapa. PR já mergeada: só
     comenta.
 
+    Limite de uso (PER-20): a sessão de planejamento que bate o limite da conta espera o reset
+    (aviso no Linear com o horário) e repete num sandbox novo; para se a issue sair de In
+    Planning durante a espera. Depois de `MAX_USAGE_LIMIT_WAITS` esperas seguidas, pergunta no
+    Linear (signal `human_answer`); issue planejada sem ter ido para In Planning falha nesse teto.
+
     Em falha a issue fica no status em que estava (sem compensação)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+    @workflow.signal
+    def human_answer(self, answer: HumanAnswer) -> None:
+        self._receive_answer(answer)
 
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> PlanResult:
@@ -124,49 +141,19 @@ class PlanIssueWorkflow:
         )
         if not moved:
             workflow.logger.info("%s fora de %s; segue sem mover", issue.identifier, STATE_TODO)
-        sandbox_id: str = await workflow.execute_activity(
-            "create_sandbox",
-            issue.issue_id,
-            start_to_close_timeout=timedelta(minutes=3),
-            retry_policy=RetryPolicy(maximum_attempts=3),
+        self._target = target
+        # Sem In Planning a espera não confere status e o teto falha em vez de perguntar.
+        state = STATE_IN_PLANNING if moved else None
+        planned = await self._with_interruptions(
+            issue, state, "planejamento", lambda: self._plan_once(issue, target)
         )
-        try:
-            await workflow.execute_activity(
-                "clone_repo",
-                CloneRepoRequest(sandbox_id=sandbox_id, target=target),
-                start_to_close_timeout=timedelta(minutes=5),
-                retry_policy=RetryPolicy(maximum_attempts=3),
+        if planned is None:
+            workflow.logger.info(
+                "%s saiu de %s durante a espera; para sem plano", issue.identifier, STATE_IN_PLANNING
             )
-            plan: str = await workflow.execute_activity(
-                "generate_plan",
-                PlanRequest(sandbox_id=sandbox_id, issue=issue),
-                start_to_close_timeout=timedelta(minutes=45),
-                heartbeat_timeout=timedelta(minutes=2),
-                retry_policy=RetryPolicy(maximum_attempts=2),
-                result_type=str,
-            )
-            # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
-            try:
-                branch: str = await workflow.execute_activity(
-                    "commit_plan",
-                    CommitPlanRequest(
-                        sandbox_id=sandbox_id, identifier=issue.identifier, target=target
-                    ),
-                    start_to_close_timeout=timedelta(minutes=3),
-                    retry_policy=RetryPolicy(maximum_attempts=3),
-                    result_type=str,
-                    # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
-                    cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-                )
-            finally:
-                raise_if_cancelled()
-        finally:
-            await workflow.execute_activity(
-                "kill_sandbox",
-                sandbox_id,
-                start_to_close_timeout=timedelta(minutes=1),
-                retry_policy=RetryPolicy(maximum_attempts=5),
-            )
+            await publish_token_usage(issue.issue_id)
+            return PlanResult(identifier=issue.identifier, stopped=True)
+        plan, branch, sandbox_id = planned
         # Pin do repo: vence o link do projeto nas próximas etapas. Falha só loga.
         try:
             await workflow.execute_activity(
@@ -207,6 +194,57 @@ class PlanIssueWorkflow:
         return PlanResult(
             identifier=issue.identifier, plan=plan, sandbox_id=sandbox_id, branch=branch
         )
+
+    async def _plan_once(self, issue: PlanIssueInput, target: RepoTarget) -> tuple[str, str, str]:
+        """Um sandbox por sessão: cria, clona, gera o plano, commita em factory/<issue> e sempre
+        destrói. Devolve (plano, branch, sandbox_id). Limite de uso ou queda do worker no
+        `generate_plan` levanta `SessionInterruption` (sem checkpoint: o push é do
+        `commit_plan`)."""
+        sandbox_id: str = await workflow.execute_activity(
+            "create_sandbox",
+            issue.issue_id,
+            start_to_close_timeout=timedelta(minutes=3),
+            retry_policy=RetryPolicy(maximum_attempts=3),
+            result_type=str,
+        )
+        try:
+            await workflow.execute_activity(
+                "clone_repo",
+                CloneRepoRequest(sandbox_id=sandbox_id, target=target),
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+            )
+            # Duas tentativas para falhas comuns; o limite de uso é non_retryable.
+            plan = await execute_session(
+                "generate_plan",
+                PlanRequest(sandbox_id=sandbox_id, issue=issue),
+                result_type=str,
+                start_to_close_timeout=timedelta(minutes=45),
+                maximum_attempts=2,
+            )
+            # Pedido de cancelamento durante a activity: qualquer desfecho (até falha) cancela.
+            try:
+                branch: str = await workflow.execute_activity(
+                    "commit_plan",
+                    CommitPlanRequest(
+                        sandbox_id=sandbox_id, identifier=issue.identifier, target=target
+                    ),
+                    start_to_close_timeout=timedelta(minutes=3),
+                    retry_policy=RetryPolicy(maximum_attempts=3),
+                    result_type=str,
+                    # Cancelado no meio do push: espera o push terminar antes de o workflow fechar.
+                    cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
+            finally:
+                raise_if_cancelled()
+        finally:
+            await workflow.execute_activity(
+                "kill_sandbox",
+                sandbox_id,
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=RetryPolicy(maximum_attempts=5),
+            )
+        return plan, branch, sandbox_id
 
     async def _resume(self, issue: PlanIssueInput, target: RepoTarget) -> PlanResult | None:
         """O que já existe no GitHub decide a etapa: PR aberta → In Review; PR mergeada → só

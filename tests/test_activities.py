@@ -83,6 +83,8 @@ from tests.stream_samples import (
     DENIED_RESULT_EVENT,
     INIT_EVENT,
     RESULT_EVENT,
+    USAGE_LIMIT_REJECTED_EVENT,
+    USAGE_LIMIT_RESULT_EVENT,
 )
 
 SETTINGS = FactorySettings(
@@ -151,6 +153,10 @@ class FakeCommands:
         failure = next((out for key, out in self.fail.items() if key in cmd), None)
         if failure:
             stdout, stderr, exit_code = failure
+            # Como no E2B: o stdout é transmitido antes de o comando sair com erro.
+            on_stdout = kwargs.get("on_stdout")
+            if on_stdout and stdout:
+                on_stdout(stdout)
             raise CommandExitException(
                 stderr=stderr, stdout=stdout, exit_code=exit_code, error=None
             )
@@ -771,6 +777,25 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.store.issue_usage("abc").stages["implement"].tokens, TokenCounts(4, 175, 40261, 37118)
         )
+
+    async def test_claude_limit_with_nonzero_exit_raises_usage_limit(self) -> None:
+        self.activities = SandboxActivities(
+            SETTINGS,
+            tokens,
+            sandbox_cls=FakeSandbox,
+            provider=ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, REPO_DIR),
+            token_store=self.store,
+        )
+        limit_stream = stream(
+            INIT_EVENT, ASSISTANT_EVENT, USAGE_LIMIT_REJECTED_EVENT, USAGE_LIMIT_RESULT_EVENT
+        )
+        FakeSandbox.instance.commands.fail = {"claude -p": (limit_stream, "", 1)}
+        with mock.patch.object(self.store, "record") as record:
+            with self.assertRaises(ApplicationError) as caught:
+                await self.implement()
+        self.assertEqual(caught.exception.type, "ProviderUsageLimit")
+        self.assertEqual(caught.exception.details[0], {"provider": "claude", "resets_at": 1795065000})
+        record.assert_called_once()
 
     async def test_prepare_sandbox_runs_under_heartbeat(self) -> None:
         beats: list[Any] = []

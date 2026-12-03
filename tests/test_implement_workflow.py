@@ -17,6 +17,7 @@ from software_factory.orchestration.interruptions import (
     InterruptionPolicy,
     session_interrupted_error,
 )
+from software_factory.providers.base import usage_limit_error
 from software_factory.orchestration.models import (
     ConflictResolution,
     ResolveConflictsRequest,
@@ -92,7 +93,17 @@ class FakeActivities:
         shutdown_implement_times: int = 0,
         limit_implement_times: int = 0,
         dead_sandbox: bool = False,
+        usage_limit_implement_times: int = 0,
+        usage_limit_fix_times: int = 0,
+        usage_limit_resets_in: timedelta | None = None,
+        resolve_usage_limit_times: int = 0,
     ) -> None:
+        self.resolve_usage_limit_times = resolve_usage_limit_times
+        # Primeiras execuções de implement_plan / implement_fix que batem o limite de uso
+        # (`resets_at` = agora + usage_limit_resets_in; None = sem horário).
+        self.usage_limit_implement_times = usage_limit_implement_times
+        self.usage_limit_fix_times = usage_limit_fix_times
+        self.usage_limit_resets_in = usage_limit_resets_in
         # Primeiras execuções que ficam sem heartbeat (queda do worker) e depois devolvem.
         self.hang_implement_times = hang_implement_times
         self.hang_fix_times = hang_fix_times
@@ -154,6 +165,20 @@ class FakeActivities:
         self.progress_checks = 0
         self.clones = 0
         self.test_runs = 0
+
+    def usage_limit(self) -> ApplicationError:
+        resets_at = None
+        if self.usage_limit_resets_in is not None:
+            resets_at = int((activity.info().scheduled_time + self.usage_limit_resets_in).timestamp())
+        return usage_limit_error("claude", resets_at, "limite")
+
+    @property
+    def sandboxes_created(self) -> int:
+        return self.calls.count("create_sandbox")
+
+    @property
+    def commit_messages(self) -> list[str]:
+        return [c.message for c in self.commits]
 
     @activity.defn(name="move_issue")
     async def move_issue(self, request: MoveIssueRequest) -> bool:
@@ -220,6 +245,9 @@ class FakeActivities:
         if self.limit_implement_times > 0:
             self.limit_implement_times -= 1
             raise ApplicationError("limite", type="FakeLimit", non_retryable=True)
+        if self.usage_limit_implement_times > 0:
+            self.usage_limit_implement_times -= 1
+            raise self.usage_limit()
         if self.fail_implement:
             raise ApplicationError("claude falhou", non_retryable=True)
         denied = self.implement_denials.pop(0) if self.implement_denials else ()
@@ -249,6 +277,9 @@ class FakeActivities:
         if self.fail_fix_times > 0:
             self.fail_fix_times -= 1
             raise ApplicationError("claude estourou max turns", non_retryable=True)
+        if self.usage_limit_fix_times > 0:
+            self.usage_limit_fix_times -= 1
+            raise self.usage_limit()
         denied = self.fix_denials.pop(0) if self.fix_denials else ()
         return SessionResult("Corrigido.", denied)
 
@@ -256,7 +287,8 @@ class FakeActivities:
     async def post_comment(self, request: CommentRequest) -> str:
         self.calls.append("post_comment")
         self.comments.append(request)
-        if self.answers:
+        # Só perguntas recebem resposta (avisos, como o do limite de uso, não).
+        if self.answers and "precisa de uma decisão" in request.body:
             assert self.client is not None
             handle = self.client.get_workflow_handle(activity.info().workflow_id)
             # Sinal enviado (e aguardado) antes de a activity terminar: sem corrida com o
@@ -303,6 +335,9 @@ class FakeActivities:
     async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
         self.calls.append("resolve_conflicts")
         self.conflict_requests.append(request)
+        if self.resolve_usage_limit_times > 0:
+            self.resolve_usage_limit_times -= 1
+            raise self.usage_limit()
         if not self.resolutions:
             return ConflictResolution(("a.py",), (), SessionResult("Resolvido."))
         resolution = self.resolutions.pop(0)
@@ -1031,8 +1066,8 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
             "fake_limit",
             "a conta bateu o limite",
             detect=lambda e: isinstance(e.cause, ApplicationError) and e.cause.type == "FakeLimit",
-            wait=lambda e: timedelta(hours=5),
-            notice=lambda e: "Esperando o reset do limite.",
+            wait=lambda e, now: timedelta(hours=5),
+            notice=lambda e, at, stage, now: "Esperando o reset do limite.",
             counter="fake_limit",
             limit=10,
         )
@@ -1047,6 +1082,111 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("Esperando o reset do limite.", fake.comments[0].body)
 
+
+    async def test_usage_limit_waits_reset_and_resumes(self) -> None:
+        fake = FakeActivities(
+            usage_limit_implement_times=1, usage_limit_resets_in=timedelta(hours=3)
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertGreaterEqual(
+            # `resets_at` é epoch inteiro: até 1 s antes do agora + 3 h do fake.
+            fake.implement_times[1] - fake.implement_times[0],
+            timedelta(hours=3, minutes=2, seconds=-1),
+        )
+        notices = [c for c in fake.comments if "limite de uso atingido" in c.body]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("Para parar, mova a issue para fora de In Progress", notices[0].body)
+        self.assertIn("Retomo sozinho", notices[0].body)
+
+    async def test_usage_limit_checkpoints_session_work(self) -> None:
+        fake = FakeActivities(
+            usage_limit_implement_times=1, usage_limit_resets_in=timedelta(hours=1)
+        )
+        await self.run_workflow(fake)
+        self.assertIn("wip: implementação de ENG-12 (sessão interrompida)", fake.commit_messages)
+
+    async def test_usage_limit_in_fix_loop_does_not_count_attempt(self) -> None:
+        fake = FakeActivities(
+            red_runs=1, usage_limit_fix_times=2, usage_limit_resets_in=timedelta(hours=1)
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(len(fake.analyze_requests), 1)
+        self.assertEqual(len(fake.fix_requests), 3)
+        self.assertEqual(len({r.analysis for r in fake.fix_requests}), 1)
+        self.assertFalse(any("implement_fix falhou" in c.body for c in fake.comments))
+        self.assertIn(
+            "wip: correção (tentativa 1) de ENG-12 (sessão interrompida)", fake.commit_messages
+        )
+
+    async def test_stops_when_issue_leaves_during_usage_limit_wait(self) -> None:
+        fake = FakeActivities(
+            usage_limit_implement_times=1,
+            usage_limit_resets_in=timedelta(hours=5),
+            stop_after_checks=0,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertEqual(len(fake.implement_times), 1)
+        self.assertEqual(fake.sandboxes_created, 1)
+
+    async def test_stops_when_issue_leaves_during_short_usage_limit_wait(self) -> None:
+        # Espera menor que ANSWER_POLL_INTERVAL: confere o status no fim, antes do sandbox novo.
+        fake = FakeActivities(
+            usage_limit_implement_times=1,
+            usage_limit_resets_in=timedelta(minutes=40),
+            stop_after_checks=0,
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertEqual(fake.sandboxes_created, 1)
+
+    async def test_asks_after_max_usage_limit_waits(self) -> None:
+        fake = FakeActivities(
+            usage_limit_implement_times=4,
+            usage_limit_resets_in=timedelta(hours=1),
+            answers=["pode seguir"],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(
+            len([c for c in fake.comments if "limite de uso atingido" in c.body]), 3
+        )
+        self.assertTrue(any("interrompida 4 vezes seguidas" in c.body for c in fake.comments))
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(len(fake.implement_times), 5)
+
+    async def test_conflict_session_usage_limit_waits_instead_of_asking(self) -> None:
+        fake = FakeActivities(
+            resolve_usage_limit_times=1, usage_limit_resets_in=timedelta(hours=1)
+        )
+        fake.syncs = [SyncResult("conflict", "main")]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertFalse(any("Não consegui atualizar" in c.body for c in fake.comments))
+        self.assertEqual(len(fake.conflict_requests), 2)
+        notices = [c for c in fake.comments if "limite de uso atingido" in c.body]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("sessão de resolução de conflito", notices[0].body)
+        self.assertNotIn("stop_session", fake.calls)  # merge pela metade não vai para a branch
+
+    async def test_each_wait_posts_one_notice_with_distinct_id(self) -> None:
+        fake = FakeActivities(
+            usage_limit_implement_times=2, usage_limit_resets_in=timedelta(hours=1)
+        )
+        await self.run_workflow(fake)
+        ids = [c.comment_id for c in fake.comments if "limite de uso atingido" in c.body]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+
+    async def test_usage_limit_without_reset_time_waits_minimum(self) -> None:
+        fake = FakeActivities(usage_limit_implement_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        waited = fake.implement_times[1] - fake.implement_times[0]
+        self.assertGreaterEqual(waited, timedelta(minutes=15))
+        self.assertLess(waited, timedelta(minutes=30))
+        self.assertTrue(any("não informou o horário" in c.body for c in fake.comments))
 
     async def cancel_workflow(
         self, fake: FakeActivities, started: asyncio.Event
