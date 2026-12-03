@@ -1,0 +1,237 @@
+import os
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+
+import httpx
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from software_factory.api import create_app
+from software_factory.config import Settings
+from software_factory.orchestration.token_store import TokenStore
+from software_factory.providers.base import LimitReason
+from software_factory.providers.config_store import ProviderStore
+from software_factory.providers.credentials import EnvCredentials
+from software_factory.providers.http_api import ProvidersBackend
+from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
+from software_factory.providers.registry import ProviderRegistry
+from software_factory.providers.secrets import SecretBox
+from software_factory.providers.test_store import ProviderTestStore
+from tests.test_webhook import FakeTemporalClient
+
+TOKEN = "t" * 32
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+SECRET = "sk-ant-api03-secretsecretsecret1234"
+
+
+class ProvidersApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "token_usage.db")
+        self.key = Fernet.generate_key().decode()
+        self.responses: list[httpx.Response] = []
+        self.requests: list[httpx.Request] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return self.responses.pop(0)
+
+    def client(self, env: EnvCredentials | None = None, key: str | None = "default", token: str | None = TOKEN) -> TestClient:
+        key = self.key if key == "default" else key
+        store = ProviderStore(self.path, SecretBox(key) if key else None)
+        registry = ProviderRegistry(env or EnvCredentials(), store, "/repo", "gpt-x")
+        self.http = httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
+        backend = ProvidersBackend(
+            registry, ProviderTestStore(self.path), TokenStore(self.path), ProviderLimitStore(self.path), self.http
+        )
+        settings = Settings(linear_webhook_secret="s", api_token=token)
+        app = create_app(settings, temporal_client=FakeTemporalClient(), providers_backend=backend)
+        return TestClient(app)
+
+    def set_secret(self, client: TestClient, provider: str = "claude", value: str = SECRET):
+        return client.put(f"/api/providers/{provider}/credential", headers=AUTH, json={"kind": "api_key", "value": value})
+
+    def providers(self, client: TestClient) -> dict[str, dict]:
+        response = client.get("/api/providers", headers=AUTH)
+        self.assertEqual(response.status_code, 200)
+        return {p["id"]: p for p in response.json()["providers"]}
+
+    def test_routes_absent_without_token(self) -> None:
+        client = self.client(token=None)
+        self.assertEqual(client.get("/api/providers", headers=AUTH).status_code, 404)
+
+    def test_missing_token_401(self) -> None:
+        response = self.client().get("/api/providers")
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.headers["www-authenticate"], "Bearer")
+
+    def test_wrong_token_401(self) -> None:
+        client = self.client()
+        self.assertEqual(client.get("/api/providers", headers={"Authorization": "Bearer " + "x" * 32}).status_code, 401)
+        self.assertEqual(client.get("/api/providers", headers={"Authorization": TOKEN}).status_code, 401)
+
+    def test_list_shows_default_config_and_both_providers(self) -> None:
+        response = self.client().get("/api/providers", headers=AUTH)
+        body = response.json()
+        self.assertEqual(body["config"], {"primary": "claude", "fallback": None, "failover": False})
+        self.assertEqual([p["id"] for p in body["providers"]], ["claude", "codex"])
+        claude, codex = body["providers"]
+        self.assertEqual((claude["role"], codex["role"]), ("primary", None))
+        self.assertEqual((claude["status"], codex["status"]), ("disconnected", "disconnected"))
+        self.assertEqual(claude["label"], "Claude Code")
+
+    def test_save_and_read_config(self) -> None:
+        client = self.client()
+        config = {"primary": "codex", "fallback": "claude", "failover": True}
+        response = client.put("/api/providers/config", headers=AUTH, json=config)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["config"], config)
+        self.assertEqual(client.get("/api/providers", headers=AUTH).json()["config"], config)
+        self.assertEqual(self.providers(client)["claude"]["role"], "fallback")
+
+    def test_invalid_config_422(self) -> None:
+        client = self.client()
+        response = client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "failover": True})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("failover exige", response.text)
+        self.assertEqual(client.put("/api/providers/config", headers=AUTH, json={"primary": "x"}).status_code, 422)
+
+    def test_set_credential_then_list_masks(self) -> None:
+        client = self.client()
+        response = self.set_secret(client)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "connected")
+        claude = self.providers(client)["claude"]
+        self.assertEqual((claude["status"], claude["mask"], claude["credential_source"]), ("connected", "••••1234", "store"))
+        self.assertEqual(claude["auth_method"], "api_key")
+        self.assertFalse(claude["managed_by_env"])
+
+    def test_invalid_credential_body_422_without_echo(self) -> None:
+        client = self.client()
+        for body in ({"kind": "nope", "value": SECRET}, {"value": SECRET}, SECRET, {"kind": "api_key", "value": ""}):
+            response = client.put("/api/providers/claude/credential", headers=AUTH, json=body)
+            self.assertEqual(response.status_code, 422, body)
+            self.assertNotIn(SECRET, response.text)
+
+    def test_set_credential_without_master_key_503(self) -> None:
+        response = self.set_secret(self.client(key=None))
+        self.assertEqual(response.status_code, 503)
+
+    def test_set_env_credential_409(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key="sk-ant-env-0000000000000"))
+        response = self.set_secret(client)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("ANTHROPIC_API_KEY", response.json()["detail"])
+        claude = self.providers(client)["claude"]
+        self.assertTrue(claude["managed_by_env"])
+        self.assertEqual(claude["credential_source"], "env")
+
+    def test_delete_env_credential_409(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key="sk-ant-env-0000000000000"))
+        self.assertEqual(client.delete("/api/providers/claude/credential", headers=AUTH).status_code, 409)
+
+    def test_delete_credential_204(self) -> None:
+        client = self.client()
+        self.set_secret(client)
+        self.assertEqual(client.delete("/api/providers/claude/credential", headers=AUTH).status_code, 204)
+        self.assertEqual(self.providers(client)["claude"]["status"], "disconnected")
+        self.assertEqual(client.delete("/api/providers/claude/credential", headers=AUTH).status_code, 204)
+
+    def test_unknown_provider_404(self) -> None:
+        client = self.client()
+        self.assertEqual(self.set_secret(client, provider="gemini").status_code, 404)
+        self.assertEqual(client.delete("/api/providers/gemini/credential", headers=AUTH).status_code, 404)
+        self.assertEqual(client.post("/api/providers/gemini/test", headers=AUTH).status_code, 404)
+
+    def test_test_records_result_and_401_marks_expired(self) -> None:
+        client = self.client()
+        self.set_secret(client)
+        self.responses.append(httpx.Response(401, json={"error": {"message": "invalid x-api-key"}}))
+        response = client.post("/api/providers/claude/test", headers=AUTH)
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual((body["ok"], body["auth_error"], body["message"]), (False, True, "HTTP 401: invalid x-api-key"))
+        self.assertTrue(body["tested_at"].endswith("+00:00"))
+        claude = self.providers(client)["claude"]
+        self.assertEqual(claude["status"], "expired")
+        self.assertEqual(claude["last_test"]["message"], "HTTP 401: invalid x-api-key")
+        self.assertEqual(self.requests[0].headers["x-api-key"], SECRET)
+
+    def test_new_credential_drops_old_failed_test(self) -> None:
+        client = self.client()
+        self.set_secret(client)
+        self.responses.append(httpx.Response(401, json={}))
+        client.post("/api/providers/claude/test", headers=AUTH)
+        self.set_secret(client, value=SECRET + "new")
+        claude = self.providers(client)["claude"]
+        self.assertEqual(claude["status"], "connected")
+        self.assertIsNone(claude["last_test"])
+
+    def test_network_error_is_test_failed_200(self) -> None:
+        client = self.client()
+        self.set_secret(client)
+
+        def fail(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("down", request=request)
+
+        self.http._transport = httpx.MockTransport(fail)
+        response = client.post("/api/providers/claude/test", headers=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "falha de rede: ConnectError")
+        self.assertEqual(self.providers(client)["claude"]["status"], "test_failed")
+
+    def test_test_without_credential_409(self) -> None:
+        response = self.client().post("/api/providers/claude/test", headers=AUTH)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("configure a credencial antes de testar", response.text)
+
+    def test_response_never_contains_secret(self) -> None:
+        client = self.client()
+        texts = [self.set_secret(client).text, client.get("/api/providers", headers=AUTH).text]
+        self.responses.append(httpx.Response(401, json={"error": {"message": f"bad key {SECRET}"}}))
+        texts.append(client.post("/api/providers/claude/test", headers=AUTH).text)
+        texts.append(client.get("/api/providers", headers=AUTH).text)
+        for text in texts:
+            self.assertNotIn(SECRET, text)
+
+    def test_undecryptable_credential_lists_as_disconnected(self) -> None:
+        self.set_secret(self.client())
+        client = self.client(key=Fernet.generate_key().decode())
+        claude = self.providers(client)["claude"]
+        self.assertEqual(claude["status"], "disconnected")
+        self.assertIn("FACTORY_CREDENTIALS_KEY", claude["error"])
+        self.assertEqual(client.post("/api/providers/claude/test", headers=AUTH).status_code, 409)
+
+    def test_credential_without_master_key_lists_as_disconnected(self) -> None:
+        self.set_secret(self.client())
+        claude = self.providers(self.client(key=None))["claude"]
+        self.assertEqual(claude["status"], "disconnected")
+        self.assertIn("FACTORY_CREDENTIALS_KEY", claude["error"])
+
+    def test_window_and_limit_in_list(self) -> None:
+        client = self.client()
+        resets = int((datetime.now(UTC) + timedelta(hours=2)).timestamp())
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO session_windows(session_key, resets_at, util_first, util_last, provider)"
+                " VALUES ('k', ?, 0.1, 0.42, 'claude')",
+                (resets,),
+            )
+        ProviderLimitStore(self.path).record(
+            ProviderLimit("codex", LimitReason.API_CREDIT, None, datetime.now(UTC))
+        )
+        providers = self.providers(client)
+        window = providers["claude"]["window"]
+        self.assertEqual(window["utilization"], 0.42)
+        self.assertEqual(datetime.fromisoformat(window["resets_at"]).timestamp(), resets)
+        self.assertEqual(providers["codex"]["limit"], {"reason": "api_credit", "resets_at": None})
+        self.assertIsNone(providers["claude"]["limit"])
+        self.assertIsNone(providers["codex"]["window"])
+
+
+if __name__ == "__main__":
+    unittest.main()

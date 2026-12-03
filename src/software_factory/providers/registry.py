@@ -29,6 +29,11 @@ _ENV_VARS = {
 }
 
 
+# Motivos de uma credencial gravada no banco que não pode ser lida.
+MASTER_KEY_MISSING = "credencial no banco, mas FACTORY_CREDENTIALS_KEY não definida"
+UNDECRYPTABLE = "FACTORY_CREDENTIALS_KEY não decifra a credencial"
+
+
 class EnvManagedCredential(Exception):
     """A credencial do provedor vem do ambiente: somente leitura."""
 
@@ -90,13 +95,9 @@ class ProviderRegistry:
         try:
             credential = self.credential(provider)
         except MasterKeyMissing:
-            raise not_configured_error(
-                provider, "credencial no banco, mas FACTORY_CREDENTIALS_KEY não definida"
-            ) from None
+            raise not_configured_error(provider, MASTER_KEY_MISSING) from None
         except SecretDecryptError:
-            raise not_configured_error(
-                provider, "FACTORY_CREDENTIALS_KEY não decifra a credencial"
-            ) from None
+            raise not_configured_error(provider, UNDECRYPTABLE) from None
         if credential is None:
             raise not_configured_error(
                 provider,

@@ -6,7 +6,7 @@ from unittest import mock
 
 from cryptography.fernet import Fernet
 
-from software_factory.config import FactorySettings
+from software_factory.config import FactorySettings, Settings
 
 BASE = {
     "E2B_API_KEY": "e2b",
@@ -86,3 +86,38 @@ class TestProviderSettings(unittest.TestCase):
         text = repr(settings)
         self.assertNotIn(key, text)
         self.assertNotIn("sk-secret", text)
+
+
+class TestApiSettings(unittest.TestCase):
+    def load(self, **extra: str) -> Settings:
+        with mock.patch.dict(os.environ, {"LINEAR_WEBHOOK_SECRET": "s", **extra}, clear=True):
+            return Settings.from_env()
+
+    def test_api_token_optional(self) -> None:
+        settings = self.load()
+        self.assertIsNone(settings.api_token)
+        self.assertEqual(settings.token_usage_db, "token_usage.db")
+
+    def test_reads_api_settings(self) -> None:
+        key = Fernet.generate_key().decode()
+        settings = self.load(
+            FACTORY_API_TOKEN="a" * 32, FACTORY_CREDENTIALS_KEY=key, TOKEN_USAGE_DB="x.db", CODEX_MODEL="m"
+        )
+        self.assertEqual(
+            (settings.api_token, settings.credentials_key, settings.token_usage_db, settings.codex_model),
+            ("a" * 32, key, "x.db", "m"),
+        )
+
+    def test_short_api_token_fails(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "FACTORY_API_TOKEN curta"):
+            self.load(FACTORY_API_TOKEN="a" * 31)
+
+    def test_invalid_credentials_key_fails(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self.load(FACTORY_CREDENTIALS_KEY="nope")
+
+    def test_api_token_not_in_repr(self) -> None:
+        key = Fernet.generate_key().decode()
+        settings = Settings(linear_webhook_secret="s", api_token="b" * 32, credentials_key=key)
+        self.assertNotIn("b" * 32, repr(settings))
+        self.assertNotIn(key, repr(settings))

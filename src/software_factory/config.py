@@ -43,6 +43,18 @@ def _read_private_key(path: str) -> str:
         raise RuntimeError(f"GITHUB_APP_PRIVATE_KEY_PATH ilegível: {error}") from error
 
 
+MIN_API_TOKEN_LENGTH = 32
+
+
+def _check_credentials_key(key: str | None) -> None:
+    """Chave mestra inválida falha na inicialização (sem ecoar a chave)."""
+    if key:
+        try:
+            SecretBox(key)
+        except ValueError as error:
+            raise RuntimeError(str(error)) from None
+
+
 @dataclass(frozen=True)
 class Settings:
     linear_webhook_secret: str
@@ -51,6 +63,18 @@ class Settings:
     trigger_labels: frozenset[str] = field(default=DEFAULT_TRIGGER_LABELS)
     temporal_address: str = DEFAULT_TEMPORAL_ADDRESS
     task_queue: str = DEFAULT_TASK_QUEUE
+    # Bearer da API de provedores (/api/providers); None = rotas desligadas.
+    api_token: str | None = field(default=None, repr=False)
+    credentials_key: str | None = field(default=None, repr=False)
+    token_usage_db: str = "token_usage.db"
+    codex_model: str = "gpt-6.2-sol"
+
+    def __post_init__(self) -> None:
+        if self.api_token is not None and len(self.api_token) < MIN_API_TOKEN_LENGTH:
+            raise RuntimeError(
+                f"FACTORY_API_TOKEN curta: use {MIN_API_TOKEN_LENGTH}+ caracteres"
+            )
+        _check_credentials_key(self.credentials_key)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -60,6 +84,10 @@ class Settings:
             port=int(os.environ.get("PORT", "8000")),
             temporal_address=os.environ.get("TEMPORAL_ADDRESS", DEFAULT_TEMPORAL_ADDRESS),
             task_queue=os.environ.get("TASK_QUEUE", DEFAULT_TASK_QUEUE),
+            api_token=os.environ.get("FACTORY_API_TOKEN") or None,
+            credentials_key=os.environ.get("FACTORY_CREDENTIALS_KEY") or None,
+            token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
+            codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
         )
 
 
@@ -90,11 +118,7 @@ class FactorySettings:
     codex_model: str = "gpt-6.2-sol"
 
     def __post_init__(self) -> None:
-        if self.credentials_key:
-            try:
-                SecretBox(self.credentials_key)
-            except ValueError as error:
-                raise RuntimeError(str(error)) from None
+        _check_credentials_key(self.credentials_key)
 
     def secret_box(self) -> SecretBox | None:
         return SecretBox(self.credentials_key) if self.credentials_key else None
