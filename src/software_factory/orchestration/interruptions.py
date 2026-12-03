@@ -1,27 +1,33 @@
 """Interrupção de sessão: uma sessão de IA que parou por causa externa, não por falha dela.
 
-Hoje são duas causas: a queda do worker (o heartbeat da activity para e o Temporal a encerra
-com `TimeoutType.HEARTBEAT`) e a parada planejada (SIGTERM: a activity faz o checkpoint e
-termina com `ApplicationError(type=SESSION_INTERRUPTED)`). Uma interrupção não é tentativa: o
-`SessionWorkflow` faz o checkpoint, espera o que a política mandar e repete a sessão num sandbox
-novo.
+Hoje são três causas: a queda do worker (o heartbeat da activity para e o Temporal a encerra
+com `TimeoutType.HEARTBEAT`), a parada planejada (SIGTERM: a activity faz o checkpoint e
+termina com `ApplicationError(type=SESSION_INTERRUPTED)`) e o limite de uso da conta do provedor
+(`ApplicationError(type=PROVIDER_USAGE_LIMIT)`, de qualquer provedor: espera até o reset). Uma
+interrupção não é tentativa: o `SessionWorkflow` faz o checkpoint, espera o que a política
+mandar e repete a sessão num sandbox novo.
 
 `execute_session` roda a activity de sessão e transforma o `ActivityError` de uma interrupção em
-`SessionInterruption`. Um motivo novo (PER-20, reset do limite da conta) é só uma
-`InterruptionPolicy` a mais em `INTERRUPTION_POLICIES`, sem mudar os pontos de chamada.
+`SessionInterruption`. Um motivo novo é só uma `InterruptionPolicy` a mais em
+`INTERRUPTION_POLICIES`, sem mudar os pontos de chamada.
 
-Importado pelo sandbox do workflow (`sessions.py`) com `imports_passed_through`: não faz I/O."""
+Importado pelo sandbox do workflow (`sessions.py`) com `imports_passed_through`: o fuso do aviso
+é resolvido no import, fora do sandbox; nada aqui faz I/O em tempo de workflow."""
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, TypeVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError, TimeoutType
 
+from software_factory.notify.email import DEFAULT_ALERT_TIMEZONE
 from software_factory.orchestration.cancellation import is_cancellation
+from software_factory.providers.base import PROVIDER_USAGE_LIMIT
 
 T = TypeVar("T")
 
@@ -29,8 +35,26 @@ SESSION_INTERRUPTED = "SessionInterrupted"
 MAX_INTERRUPTIONS = 3
 SESSION_HEARTBEAT_TIMEOUT = timedelta(minutes=2)
 
+# Limite de uso: esperas seguidas na mesma sessão antes de perguntar no Linear em vez de esperar.
+MAX_USAGE_LIMIT_WAITS = 3
+USAGE_LIMIT_MARGIN = timedelta(minutes=2)
+USAGE_LIMIT_MIN_WAIT = timedelta(minutes=15)
+# `resets_at` além disso (formato mudou, milissegundos) é tratado como ausente.
+USAGE_LIMIT_MAX_AHEAD = timedelta(days=8)
 
-def _no_wait(_: ActivityError | None) -> timedelta:
+
+def _resume_timezone() -> ZoneInfo:
+    try:
+        return ZoneInfo(os.environ.get("ALERT_TIMEZONE") or DEFAULT_ALERT_TIMEZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo(DEFAULT_ALERT_TIMEZONE)
+
+
+# Fuso do horário de retomada no aviso, o mesmo do email de uso.
+RESUME_TIMEZONE = _resume_timezone()
+
+
+def _no_wait(_: ActivityError | None, now: datetime) -> timedelta:
     return timedelta(0)
 
 
@@ -38,16 +62,16 @@ def _no_wait(_: ActivityError | None) -> timedelta:
 class InterruptionPolicy:
     """Como reconhecer e tratar um motivo de interrupção.
 
-    `label` é a causa em texto curto, para as mensagens. `wait` é quanto esperar antes de
-    repetir; `notice`, se houver, vira um comentário no Linear (sem esperar resposta). Políticas
-    com o mesmo `counter` somam interrupções seguidas; em `limit`, o workflow pergunta antes de
-    repetir."""
+    `label` é a causa em texto curto, para as mensagens. `wait(erro, agora)` é quanto esperar
+    antes de repetir; `notice(erro, retomada, etapa, agora)`, se houver, vira um comentário no
+    Linear (sem esperar resposta). Políticas com o mesmo `counter` somam interrupções seguidas;
+    na `limit`-ésima, o workflow pergunta em vez de esperar."""
 
     name: str
     label: str
     detect: Callable[[ActivityError], bool]
-    wait: Callable[[ActivityError], timedelta] = _no_wait
-    notice: Callable[[ActivityError], str] | None = None
+    wait: Callable[[ActivityError, datetime], timedelta] = _no_wait
+    notice: Callable[[ActivityError, datetime, str, datetime], str] | None = None
     counter: str = "worker"
     limit: int = MAX_INTERRUPTIONS
 
@@ -62,6 +86,63 @@ def _is_session_interrupted(error: ActivityError) -> bool:
     return isinstance(cause, ApplicationError) and cause.type == SESSION_INTERRUPTED
 
 
+def _is_usage_limit(error: ActivityError) -> bool:
+    cause = error.cause
+    return isinstance(cause, ApplicationError) and cause.type == PROVIDER_USAGE_LIMIT
+
+
+def _limit_details(error: ActivityError) -> tuple[str, int | None]:
+    """`(provedor, resets_at)` do erro de limite, tolerante a `details` vazio ou malformado."""
+    cause = error.cause
+    details = cause.details if isinstance(cause, ApplicationError) else ()
+    info = details[0] if details and isinstance(details[0], dict) else {}
+    provider = info.get("provider")
+    resets_at = info.get("resets_at")
+    if isinstance(resets_at, bool) or not isinstance(resets_at, int):
+        resets_at = None
+    return (provider if isinstance(provider, str) and provider else "do provedor"), resets_at
+
+
+def _usable_reset(error: ActivityError, now: datetime) -> datetime | None:
+    """O horário do reset, se informado e plausível (não além de `USAGE_LIMIT_MAX_AHEAD`)."""
+    _, resets_at = _limit_details(error)
+    if resets_at is None:
+        return None
+    try:
+        reset = datetime.fromtimestamp(resets_at, tz=now.tzinfo)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return reset if reset <= now + USAGE_LIMIT_MAX_AHEAD else None
+
+
+def usage_limit_wait(error: ActivityError, now: datetime) -> timedelta:
+    """Até o reset mais a margem, nunca menos que `USAGE_LIMIT_MIN_WAIT`; sem reset utilizável,
+    a espera mínima."""
+    reset = _usable_reset(error, now)
+    if reset is None:
+        return USAGE_LIMIT_MIN_WAIT
+    return max(reset + USAGE_LIMIT_MARGIN - now, USAGE_LIMIT_MIN_WAIT)
+
+
+def usage_limit_notice(error: ActivityError, resume_at: datetime, stage: str, now: datetime) -> str:
+    """O aviso no Linear com o horário de retomada no fuso `RESUME_TIMEZONE`."""
+    provider, _ = _limit_details(error)
+    local = resume_at.astimezone(RESUME_TIMEZONE)
+    same_day = local.date() == now.astimezone(RESUME_TIMEZONE).date()
+    hour = local.strftime("%H:%M" if same_day else "%d/%m %H:%M")
+    zone = RESUME_TIMEZONE.key
+    head = (
+        f"**software-factory: limite de uso atingido.** A sessão de {stage} parou no limite de"
+        f" uso da conta {provider}"
+    )
+    if _usable_reset(error, now) is not None:
+        return f"{head}. Retomo sozinho às {hour} ({zone}), depois do reset, sem contar tentativa."
+    return (
+        f"{head}, que não informou o horário do reset. Tento de novo às {hour} ({zone}), sem"
+        " contar tentativa."
+    )
+
+
 WORKER_DOWN = InterruptionPolicy(
     "worker_down", "o worker caiu ou reiniciou", detect=_is_heartbeat_timeout
 )
@@ -69,7 +150,17 @@ WORKER_SHUTDOWN = InterruptionPolicy(
     "worker_shutdown", "o worker foi desligado", detect=_is_session_interrupted
 )
 
-INTERRUPTION_POLICIES: tuple[InterruptionPolicy, ...] = (WORKER_DOWN, WORKER_SHUTDOWN)
+USAGE_LIMIT = InterruptionPolicy(
+    "usage_limit",
+    "a conta do provedor bateu o limite de uso",
+    detect=_is_usage_limit,
+    wait=usage_limit_wait,
+    notice=usage_limit_notice,
+    counter="usage_limit",
+    limit=MAX_USAGE_LIMIT_WAITS + 1,
+)
+
+INTERRUPTION_POLICIES: tuple[InterruptionPolicy, ...] = (WORKER_DOWN, WORKER_SHUTDOWN, USAGE_LIMIT)
 
 
 class SessionInterruption(ApplicationError):
@@ -106,9 +197,11 @@ async def execute_session(
     result_type: type[T],
     start_to_close_timeout: timedelta,
     heartbeat_timeout: timedelta | None = None,
+    maximum_attempts: int = 1,
 ) -> T:
-    """`workflow.execute_activity` de uma sessão, sem retry; interrupção vira
-    `SessionInterruption`, qualquer outra falha re-levanta o `ActivityError`."""
+    """`workflow.execute_activity` de uma sessão (sem retry por padrão; o limite de uso é
+    `non_retryable`); interrupção vira `SessionInterruption`, qualquer outra falha re-levanta o
+    `ActivityError`."""
     try:
         return await workflow.execute_activity(
             activity,
@@ -116,7 +209,7 @@ async def execute_session(
             result_type=result_type,
             start_to_close_timeout=start_to_close_timeout,
             heartbeat_timeout=heartbeat_timeout or SESSION_HEARTBEAT_TIMEOUT,
-            retry_policy=RetryPolicy(maximum_attempts=1),
+            retry_policy=RetryPolicy(maximum_attempts=maximum_attempts),
         )
     except ActivityError as error:
         policy = classify(error)

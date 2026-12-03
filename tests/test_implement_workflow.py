@@ -1031,8 +1031,8 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
             "fake_limit",
             "a conta bateu o limite",
             detect=lambda e: isinstance(e.cause, ApplicationError) and e.cause.type == "FakeLimit",
-            wait=lambda e: timedelta(hours=5),
-            notice=lambda e: "Esperando o reset do limite.",
+            wait=lambda e, now: timedelta(hours=5),
+            notice=lambda e, at, stage, now: "Esperando o reset do limite.",
             counter="fake_limit",
             limit=10,
         )

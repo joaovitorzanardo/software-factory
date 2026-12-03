@@ -408,19 +408,20 @@ class SessionWorkflow:
                 workflow.logger.warning(
                     "%s: sessão de %s interrompida (%s)", issue.identifier, stage, policy.name
                 )
+                now = workflow.now()
+                wait = policy.wait(interruption.error, now)
                 if policy.notice is not None:
                     await workflow.execute_activity(
                         "post_comment",
                         CommentRequest(
                             issue.issue_id,
                             str(workflow.uuid4()),
-                            policy.notice(interruption.error),
+                            policy.notice(interruption.error, now + wait, stage, now),
                         ),
                         start_to_close_timeout=timedelta(seconds=30),
                         retry_policy=RetryPolicy(maximum_attempts=5),
                         result_type=str,
                     )
-                wait = policy.wait(interruption.error)
                 if wait > timedelta(0):
                     await workflow.sleep(wait)
                 n = counts[policy.counter]
