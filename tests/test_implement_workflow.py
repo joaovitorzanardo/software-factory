@@ -96,7 +96,9 @@ class FakeActivities:
         usage_limit_implement_times: int = 0,
         usage_limit_fix_times: int = 0,
         usage_limit_resets_in: timedelta | None = None,
+        resolve_usage_limit_times: int = 0,
     ) -> None:
+        self.resolve_usage_limit_times = resolve_usage_limit_times
         # Primeiras execuções de implement_plan / implement_fix que batem o limite de uso
         # (`resets_at` = agora + usage_limit_resets_in; None = sem horário).
         self.usage_limit_implement_times = usage_limit_implement_times
@@ -333,6 +335,9 @@ class FakeActivities:
     async def resolve_conflicts(self, request: ResolveConflictsRequest) -> ConflictResolution:
         self.calls.append("resolve_conflicts")
         self.conflict_requests.append(request)
+        if self.resolve_usage_limit_times > 0:
+            self.resolve_usage_limit_times -= 1
+            raise self.usage_limit()
         if not self.resolutions:
             return ConflictResolution(("a.py",), (), SessionResult("Resolvido."))
         resolution = self.resolutions.pop(0)
@@ -1139,6 +1144,20 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("interrompida 4 vezes seguidas" in c.body for c in fake.comments))
         self.assertEqual(result.outcome, "pr_opened")
         self.assertEqual(len(fake.implement_times), 5)
+
+    async def test_conflict_session_usage_limit_waits_instead_of_asking(self) -> None:
+        fake = FakeActivities(
+            resolve_usage_limit_times=1, usage_limit_resets_in=timedelta(hours=1)
+        )
+        fake.syncs = [SyncResult("conflict", "main")]
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertFalse(any("Não consegui atualizar" in c.body for c in fake.comments))
+        self.assertEqual(len(fake.conflict_requests), 2)
+        notices = [c for c in fake.comments if "limite de uso atingido" in c.body]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("sessão de resolução de conflito", notices[0].body)
+        self.assertNotIn("stop_session", fake.calls)  # merge pela metade não vai para a branch
 
     async def test_each_wait_posts_one_notice_with_distinct_id(self) -> None:
         fake = FakeActivities(

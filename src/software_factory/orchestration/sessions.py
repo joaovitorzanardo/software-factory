@@ -309,7 +309,7 @@ class SessionWorkflow:
         """Merge da branch default em factory/<ID> (no GitHub). Conflito vira uma sessão de
         resolução; se ela não resolve, pergunta no Linear e a resposta tenta de novo.
         Devolve True se a branch mudou, False se já estava atualizada e None se a issue saiu de
-        `state` durante a pergunta (parou)."""
+        `state` durante a pergunta ou a espera do limite de uso (parou)."""
         changed = False
         # Uma resolução empurrada e o GitHub ainda vê conflito (a default andou de novo, ou o
         # merge não chegou ao remoto): pergunta, em vez de abrir sandboxes sem fim.
@@ -335,7 +335,10 @@ class SessionWorkflow:
             if resolved_before:
                 problem = "o conflito continuou depois de uma resolução já empurrada."
             else:
-                problem = await self._conflict_session(issue, sync.base_branch)
+                found = await self._conflict_session(issue, sync.base_branch, state)
+                if found is None:
+                    return None
+                problem = found
             if not problem:
                 changed = resolved_before = True
                 continue
@@ -345,15 +348,27 @@ class SessionWorkflow:
             if not await self._ask(issue, question, state, label=label):
                 return None
 
-    async def _conflict_session(self, issue: PlanIssueInput, base: str) -> str:
+    async def _conflict_session(
+        self, issue: PlanIssueInput, base: str, state: str | None
+    ) -> str | None:
         """Resolve o conflito do merge de `base` em factory/<ID> num sandbox próprio e empurra o
         commit do merge. Devolve "" se resolveu, ou o motivo de não ter resolvido. Falhas de
-        sandbox, clone e commit ainda falham o workflow."""
+        sandbox, clone e commit ainda falham o workflow. Sessão interrompida (queda do worker,
+        limite de uso: espera o reset) repete num sandbox novo, sem checkpoint (o merge pela
+        metade não vai para a branch). None = a issue saiu de `state` (parou)."""
+        return await self._with_interruptions(
+            issue,
+            state,
+            "resolução de conflito",
+            lambda: self._conflict_session_once(issue, base),
+        )
+
+    async def _conflict_session_once(self, issue: PlanIssueInput, base: str) -> str:
         sandbox_id = await self._create_sandbox(issue)
         try:
             base_sha = await self._clone_branch(sandbox_id, issue, full_history=True)
             try:
-                resolution: ConflictResolution = await workflow.execute_activity(
+                resolution = await execute_session(
                     "resolve_conflicts",
                     ResolveConflictsRequest(
                         sandbox_id=sandbox_id,
@@ -362,10 +377,8 @@ class SessionWorkflow:
                         base_branch=base,
                         clarifications=tuple(self._clarifications),
                     ),
-                    start_to_close_timeout=timedelta(minutes=35),
-                    heartbeat_timeout=timedelta(minutes=2),
-                    retry_policy=RetryPolicy(maximum_attempts=1),
                     result_type=ConflictResolution,
+                    start_to_close_timeout=timedelta(minutes=35),
                 )
             except ActivityError as error:
                 return f"a sessão de resolução de conflito falhou ({failure_message(error)})."
