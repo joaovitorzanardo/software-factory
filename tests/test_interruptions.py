@@ -22,14 +22,14 @@ from software_factory.orchestration.interruptions import (
     usage_limit_notice,
     usage_limit_wait,
 )
-from software_factory.providers.base import usage_limit_error
+from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.test_sessions import activity_error
 
 NOW = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
 
 
 def limit_error(resets_at: int | None) -> ActivityError:
-    return activity_error(usage_limit_error("claude", resets_at, "limite"))
+    return activity_error(usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR))
 
 
 class ClassifyTests(unittest.TestCase):
@@ -81,7 +81,8 @@ class UsageLimitTests(unittest.TestCase):
         self.assertIs(classify(limit_error(1)), USAGE_LIMIT)
 
     def test_codex_usage_limit_is_usage_limit(self) -> None:
-        self.assertIs(classify(activity_error(usage_limit_error("codex", None, "x"))), USAGE_LIMIT)
+        error = usage_limit_error("codex", None, "x", reason=LimitReason.FIVE_HOUR)
+        self.assertIs(classify(activity_error(error)), USAGE_LIMIT)
 
     def test_wait_until_reset_plus_margin(self) -> None:
         resets = int((NOW + timedelta(hours=2)).timestamp())

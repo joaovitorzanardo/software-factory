@@ -51,7 +51,7 @@ from software_factory.orchestration.review_workflow import (
     finding_key,
     format_review_summary,
 )
-from software_factory.providers.base import usage_limit_error
+from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -168,7 +168,7 @@ class FakeReviewActivities:
         resets_at = None
         if self.usage_limit_resets_in is not None:
             resets_at = int((activity.info().scheduled_time + self.usage_limit_resets_in).timestamp())
-        return usage_limit_error("claude", resets_at, "limite")
+        return usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR)
 
     @activity.defn(name="move_issue")
     async def move_issue(self, request: MoveIssueRequest) -> bool:

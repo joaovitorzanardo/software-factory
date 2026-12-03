@@ -265,6 +265,7 @@ class TestUsageLimit(unittest.TestCase):
             provider().check_usage_limit(stdout, "")
         self.assertEqual(ctx.exception.type, "ProviderUsageLimit")
         self.assertEqual(ctx.exception.details[0]["provider"], "codex")
+        self.assertEqual(ctx.exception.details[0]["reason"], "unknown")
 
 
 if __name__ == "__main__":

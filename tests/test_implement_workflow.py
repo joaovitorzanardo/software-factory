@@ -17,7 +17,7 @@ from software_factory.orchestration.interruptions import (
     InterruptionPolicy,
     session_interrupted_error,
 )
-from software_factory.providers.base import usage_limit_error
+from software_factory.providers.base import LimitReason, usage_limit_error
 from software_factory.orchestration.models import (
     ConflictResolution,
     ResolveConflictsRequest,
@@ -170,7 +170,7 @@ class FakeActivities:
         resets_at = None
         if self.usage_limit_resets_in is not None:
             resets_at = int((activity.info().scheduled_time + self.usage_limit_resets_in).timestamp())
-        return usage_limit_error("claude", resets_at, "limite")
+        return usage_limit_error("claude", resets_at, "limite", reason=LimitReason.FIVE_HOUR)
 
     @property
     def sandboxes_created(self) -> int:

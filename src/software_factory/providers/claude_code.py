@@ -121,8 +121,8 @@ class ClaudeCodeProvider:
         """Levanta `ProviderUsageLimit` se o stream-json mostra que a conta bateu o limite."""
         found = claude_stream.usage_limit(stdout)
         if found is not None:
-            message, resets_at = found
-            raise usage_limit_error(self.name, resets_at, message)
+            message, resets_at, reason = found
+            raise usage_limit_error(self.name, resets_at, message, reason=reason)
 
     def token_meter(self) -> claude_stream.TokenMeter:
         return claude_stream.TokenMeter()

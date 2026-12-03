@@ -44,7 +44,7 @@ from software_factory.orchestration.activities import (
     plan_path,
 )
 from software_factory.orchestration.review_activities import REVIEW_ACCESS
-from software_factory.providers.base import SESSION_SUMMARY_CAP, usage_limit_error
+from software_factory.providers.base import SESSION_SUMMARY_CAP, LimitReason, usage_limit_error
 from software_factory.providers.claude_code import (
     SKILLS_DIR as SKILLS_DEST_DIR,
     ClaudeCodeProvider,
@@ -768,7 +768,9 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
 
     async def test_usage_limit_raised_after_recording(self) -> None:
         self.activities.token_store = self.store
-        self.provider.limit_error = usage_limit_error("codex", 1796241185, "limite")
+        self.provider.limit_error = usage_limit_error(
+            "codex", 1796241185, "limite", reason=LimitReason.FIVE_HOUR
+        )
         FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK)
         with self.assertRaises(ApplicationError) as caught:
             await self.implement()
@@ -794,7 +796,9 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ApplicationError) as caught:
                 await self.implement()
         self.assertEqual(caught.exception.type, "ProviderUsageLimit")
-        self.assertEqual(caught.exception.details[0], {"provider": "claude", "resets_at": 1795065000})
+        self.assertEqual(
+            caught.exception.details[0], {"provider": "claude", "resets_at": 1795065000, "reason": "five_hour"}
+        )
         record.assert_called_once()
 
     async def test_prepare_sandbox_runs_under_heartbeat(self) -> None:

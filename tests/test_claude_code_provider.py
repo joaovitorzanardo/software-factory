@@ -1,3 +1,4 @@
+import copy
 import json
 import unittest
 
@@ -7,7 +8,10 @@ from software_factory.providers.base import (
     PROVIDER_USAGE_LIMIT,
     SESSION_SUMMARY_CAP,
     Access,
+    LimitReason,
     Tool,
+    UsageLimitInfo,
+    parse_usage_limit,
     read_only,
     usage_limit_error,
     write,
@@ -16,11 +20,15 @@ from software_factory.providers.claude_code import SKILLS_DIR, ClaudeCodeProvide
 from software_factory.providers.claude_stream import usage_limit
 from tests.stream_samples import (
     ASSISTANT_EVENT,
+    CREDIT_ASSISTANT_EVENT,
+    CREDIT_RESULT_EVENT,
     INIT_EVENT,
     RATE_LIMIT_EVENT,
     RESULT_EVENT,
     USAGE_LIMIT_REJECTED_EVENT,
     USAGE_LIMIT_RESULT_EVENT,
+    WEEKLY_LIMIT_REJECTED_EVENT,
+    WEEKLY_LIMIT_RESULT_EVENT,
 )
 from tests.test_activities import SETTINGS, FakeSandbox
 
@@ -136,19 +144,19 @@ class UsageLimitTests(unittest.TestCase):
     def test_rejected_event_without_result_is_a_limit(self) -> None:
         found = usage_limit(lines(USAGE_LIMIT_REJECTED_EVENT))
         assert found is not None
-        self.assertEqual(found, ("limite de uso da janela five_hour", 1795065000))
+        self.assertEqual(found, ("limite de uso da janela five_hour", 1795065000, LimitReason.FIVE_HOUR))
 
     def test_limit_text_in_result_without_event_is_a_limit(self) -> None:
         result = {**RESULT_EVENT, "is_error": True, "result": "Claude AI usage limit reached|1795065999"}
         self.assertEqual(
             usage_limit(lines(INIT_EVENT, result)),
-            ("Claude AI usage limit reached|1795065999", 1795065999),
+            ("Claude AI usage limit reached|1795065999", 1795065999, LimitReason.UNKNOWN),
         )
 
     def test_limit_text_without_epoch_uses_rejected_event(self) -> None:
         result = {**RESULT_EVENT, "is_error": True, "result": "You've hit your limit"}
         found = usage_limit(lines(USAGE_LIMIT_REJECTED_EVENT, result))
-        self.assertEqual(found, ("You've hit your limit", 1795065000))
+        self.assertEqual(found, ("You've hit your limit", 1795065000, LimitReason.FIVE_HOUR))
 
     def test_rejected_event_followed_by_success_is_not_a_limit(self) -> None:
         self.assertIsNone(usage_limit(lines(USAGE_LIMIT_REJECTED_EVENT, RESULT_EVENT)))
@@ -165,13 +173,66 @@ class UsageLimitTests(unittest.TestCase):
         self.assertIsNone(usage_limit("não é json\n"))
         PROVIDER.check_usage_limit(lines(RATE_LIMIT_EVENT, RESULT_EVENT), "")
 
+    def test_five_hour_rejection_carries_reason(self) -> None:
+        with self.assertRaises(ApplicationError) as ctx:
+            PROVIDER.check_usage_limit(lines(INIT_EVENT, USAGE_LIMIT_REJECTED_EVENT, USAGE_LIMIT_RESULT_EVENT), "")
+        self.assertEqual(
+            ctx.exception.details[0], {"provider": "claude", "resets_at": 1795065000, "reason": "five_hour"}
+        )
+
+    def test_weekly_rejection_is_seven_day(self) -> None:
+        found = usage_limit(lines(INIT_EVENT, WEEKLY_LIMIT_REJECTED_EVENT, WEEKLY_LIMIT_RESULT_EVENT))
+        assert found is not None
+        self.assertEqual(found[1:], (1795568400, LimitReason.SEVEN_DAY))
+
+    def test_both_windows_rejected_uses_latest_reset(self) -> None:
+        event = copy.deepcopy(WEEKLY_LIMIT_REJECTED_EVENT)
+        event["rate_limit_info"]["unifiedWindows"]["five_hour"]["status"] = "rejected"
+        found = usage_limit(lines(event))
+        assert found is not None
+        self.assertEqual(found[1:], (1795568400, LimitReason.SEVEN_DAY))
+
+    def test_weekly_text_without_event_is_seven_day(self) -> None:  # Review Focus 2
+        result = {**USAGE_LIMIT_RESULT_EVENT, "result": "You've hit your weekly limit · resets 8pm"}
+        found = usage_limit(lines(INIT_EVENT, result))
+        assert found is not None
+        self.assertEqual(found[1:], (None, LimitReason.SEVEN_DAY))
+
+    def test_credit_exhausted_is_api_credit_without_reset(self) -> None:
+        found = usage_limit(lines(INIT_EVENT, CREDIT_ASSISTANT_EVENT, CREDIT_RESULT_EVENT))
+        assert found is not None
+        self.assertEqual(found[1:], (None, LimitReason.API_CREDIT))
+        self.assertIn("redit balance", found[0])
+
+    def test_credit_billing_error_without_result_is_api_credit(self) -> None:
+        found = usage_limit(lines(INIT_EVENT, CREDIT_ASSISTANT_EVENT))
+        assert found is not None
+        self.assertEqual(found, ("crédito da API zerado", None, LimitReason.API_CREDIT))
+
+    def test_synthetic_assistant_does_not_clear_rejection(self) -> None:  # Review Focus 1
+        stdout = lines(ASSISTANT_EVENT, USAGE_LIMIT_REJECTED_EVENT, CREDIT_ASSISTANT_EVENT)
+        found = usage_limit(stdout)
+        assert found is not None
+        self.assertEqual(found[2], LimitReason.FIVE_HOUR)
+
+    def test_parse_usage_limit_tolerates_old_and_malformed_details(self) -> None:
+        old = ApplicationError("x", {"provider": "claude", "resets_at": 5}, type="ProviderUsageLimit")
+        self.assertEqual(parse_usage_limit(old), UsageLimitInfo("claude", LimitReason.UNKNOWN, 5))
+        bad = ApplicationError("x", {"provider": 1, "resets_at": True, "reason": "x"}, type="ProviderUsageLimit")
+        self.assertEqual(parse_usage_limit(bad), UsageLimitInfo(None, LimitReason.UNKNOWN, None))
+        self.assertEqual(parse_usage_limit(ApplicationError("x")), UsageLimitInfo(None, LimitReason.UNKNOWN, None))
+        new = usage_limit_error("codex", 7, "x", reason=LimitReason.SEVEN_DAY)
+        self.assertEqual(parse_usage_limit(new), UsageLimitInfo("codex", LimitReason.SEVEN_DAY, 7))
+
 
 class TestUsageLimitError(unittest.TestCase):
     def test_error_shape(self) -> None:
-        error = usage_limit_error("codex", 1796241185, "limite " + "x" * 5000)
+        error = usage_limit_error("codex", 1796241185, "limite " + "x" * 5000, reason=LimitReason.FIVE_HOUR)
         self.assertEqual(error.type, PROVIDER_USAGE_LIMIT)
         self.assertTrue(error.non_retryable)
-        self.assertEqual(error.details, ({"provider": "codex", "resets_at": 1796241185},))
+        self.assertEqual(
+            error.details, ({"provider": "codex", "resets_at": 1796241185, "reason": "five_hour"},)
+        )
         self.assertLessEqual(len(error.message), SESSION_SUMMARY_CAP)
 
 
