@@ -389,15 +389,19 @@ class SessionWorkflow:
     async def _with_interruptions(
         self,
         issue: PlanIssueInput,
-        state: str,
+        state: str | None,
         stage: str,
         body: Callable[[], Awaitable[T]],
     ) -> T | None:
         """Roda `body` (uma sessão inteira, com sandbox próprio) e o repete quando a sessão é
-        interrompida (`SessionInterruption`): o corpo já fez o checkpoint; aqui espera o que a
-        política mandar, avisa no Linear se ela pedir e, depois de `policy.limit` interrupções
-        seguidas do mesmo contador, pergunta antes de repetir. Interrupção não conta tentativa.
-        None = a issue saiu de `state` durante a pergunta (parou)."""
+        interrompida (`SessionInterruption`): o corpo já fez o checkpoint. Interrupção não conta
+        tentativa nem rodada.
+
+        Por interrupção: conta no contador da política; na `policy.limit`-ésima seguida, pergunta
+        no Linear em vez de esperar (sem `state`, falha o workflow) e a resposta zera o contador.
+        Senão avisa no Linear se a política pedir (limite de uso: o horário de retomada) e espera
+        o que ela mandar, conferindo a cada `ANSWER_POLL_INTERVAL` se a issue segue em `state`.
+        None = a issue saiu de `state` durante a pergunta ou a espera (parou)."""
         counts: dict[str, int] = {}
         while True:
             try:
@@ -405,32 +409,63 @@ class SessionWorkflow:
             except SessionInterruption as interruption:
                 policy = interruption.policy
                 counts[policy.counter] = counts.get(policy.counter, 0) + 1
+                n = counts[policy.counter]
                 workflow.logger.warning(
                     "%s: sessão de %s interrompida (%s)", issue.identifier, stage, policy.name
                 )
-                now = workflow.now()
-                wait = policy.wait(interruption.error, now)
-                if policy.notice is not None:
-                    await workflow.execute_activity(
-                        "post_comment",
-                        CommentRequest(
-                            issue.issue_id,
-                            str(workflow.uuid4()),
-                            policy.notice(interruption.error, now + wait, stage, now),
-                        ),
-                        start_to_close_timeout=timedelta(seconds=30),
-                        retry_policy=RetryPolicy(maximum_attempts=5),
-                        result_type=str,
-                    )
-                if wait > timedelta(0):
-                    await workflow.sleep(wait)
-                n = counts[policy.counter]
                 if n >= policy.limit:
+                    if state is None:
+                        raise ApplicationError(
+                            f"{issue.identifier}: sessão de {stage} interrompida {n} vezes"
+                            f" seguidas ({policy.label})",
+                            non_retryable=True,
+                        ) from interruption
                     question = interruption_question(stage, policy, n, state)
                     label = f"Sessão de {stage} interrompida {n} vezes seguidas"
                     if not await self._ask(issue, question, state, label=label):
                         return None
                     counts[policy.counter] = 0
+                    continue
+                now = workflow.now()
+                wait = policy.wait(interruption.error, now)
+                if policy.notice is not None:
+                    text = policy.notice(interruption.error, now + wait, stage, now)
+                    if state is not None:
+                        text += f"\n\n_Para parar, mova a issue para fora de {state}._"
+                    await workflow.execute_activity(
+                        "post_comment",
+                        CommentRequest(issue.issue_id, str(workflow.uuid4()), text),
+                        start_to_close_timeout=timedelta(seconds=30),
+                        retry_policy=RetryPolicy(maximum_attempts=5),
+                        result_type=str,
+                    )
+                if not await self._sleep_in_state(issue, state, wait):
+                    workflow.logger.info(
+                        "%s saiu de %s durante a espera; para", issue.identifier, state
+                    )
+                    return None
+
+    async def _sleep_in_state(
+        self, issue: PlanIssueInput, state: str | None, wait: timedelta
+    ) -> bool:
+        """Dorme `wait` em fatias de no máximo `ANSWER_POLL_INTERVAL`, conferindo depois de cada
+        fatia (menos a última) se a issue segue em `state`. False = saiu (parar). Sem `state`, um
+        timer só; espera zero não cria timer."""
+        if wait <= timedelta(0):
+            return True
+        if state is None:
+            await workflow.sleep(wait)
+            return True
+        deadline = workflow.now() + wait
+        while True:
+            remaining = deadline - workflow.now()
+            if remaining <= timedelta(0):
+                return True
+            await workflow.sleep(min(ANSWER_POLL_INTERVAL, remaining))
+            if deadline - workflow.now() <= timedelta(0):
+                return True
+            if not await self._still_in(issue, state):
+                return False
 
     async def _checkpoint_interrupted(
         self, sandbox_id: str, issue: PlanIssueInput, base_sha: str, stage: str
@@ -473,8 +508,9 @@ class SessionWorkflow:
         """Implementa o plano (attempt 0) ou a correção, roda os testes e empurra o resultado:
         commit final se verde, checkpoint `wip` se vermelho ou com negativa. Falha da sessão de
         correção vira resultado vermelho (alimenta o loop); a da implementação inicial falha o
-        workflow. Sessão interrompida (queda ou parada do worker) faz checkpoint e repete num
-        sandbox novo, sem contar tentativa. None = a issue saiu de `state` (parou)."""
+        workflow. Sessão interrompida (queda ou parada do worker, limite de uso da conta) faz
+        checkpoint e repete num sandbox novo, sem contar tentativa; no limite de uso, espera o
+        reset antes. None = a issue saiu de `state` (parou)."""
         stage = "implementação" if fix is None else f"correção (tentativa {attempt})"
         return await self._with_interruptions(
             issue, state, stage, lambda: self._implement_session_once(issue, attempt, fix)
