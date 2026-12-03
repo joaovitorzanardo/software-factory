@@ -654,5 +654,11 @@ Limitações:
 ## Testes
 
 ```bash
+# Suíte inteira em paralelo: um processo por núcleo (-j N para mudar), cada um com seu
+# servidor de teste do Temporal; mostra a saída só dos processos que falharam.
+PYTHONPATH=src python3 -m tests.parallel
+
+# Sequencial, ou um módulo só
 PYTHONPATH=src python3 -m unittest discover -s tests
+PYTHONPATH=src python3 -m unittest tests.test_<modulo>
 ```

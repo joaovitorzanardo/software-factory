@@ -7,7 +7,6 @@ from unittest import mock
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
 from temporalio.exceptions import ApplicationError, CancelledError
-from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from software_factory.orchestration import interruptions
@@ -53,6 +52,7 @@ from software_factory.orchestration.review_workflow import (
 )
 from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.provider_fakes import ProviderState
+from tests.temporal_env import SharedTemporalTestCase
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -64,7 +64,7 @@ ISSUE = PlanIssueInput(
 )
 PR_URL = "https://github.com/acme/app/pull/7"
 TARGET = RepoTarget("acme/app", "pytest")
-# Execução "travada" (sem heartbeat) por mais que o heartbeat timeout de 1 s dos testes.
+# Execução "travada" (sem heartbeat) por mais que o heartbeat timeout de 300 ms dos testes.
 HANG_S = 3
 NO_CONFIRM = RepoTarget("acme/app", "pytest", confirm_sensitive_files=False)
 PULL = PullInfo(
@@ -368,7 +368,7 @@ def activities(fake: FakeReviewActivities) -> list:
     ]
 
 
-class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
+class TestReviewIssueWorkflow(SharedTemporalTestCase):
     async def test_review_usage_limit_waits_and_does_not_count_round(self) -> None:
         fake = FakeReviewActivities(
             review_usage_limit_times=3, usage_limit_resets_in=timedelta(hours=1)
@@ -419,24 +419,23 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
 
     async def run_workflow(self, fake: FakeReviewActivities) -> ReviewResult:
         task_queue = f"test-{uuid.uuid4()}"
-        with mock.patch.object(interruptions, "SESSION_HEARTBEAT_TIMEOUT", timedelta(seconds=1)):
+        with mock.patch.object(interruptions, "SESSION_HEARTBEAT_TIMEOUT", timedelta(milliseconds=300)):
             return await self._run_workflow(fake, task_queue)
 
     async def _run_workflow(self, fake: FakeReviewActivities, task_queue: str) -> ReviewResult:
-        async with await WorkflowEnvironment.start_time_skipping() as env:
-            fake.client = env.client
-            async with Worker(
-                env.client,
+        fake.client = self.client
+        async with Worker(
+            self.client,
+            task_queue=task_queue,
+            workflows=[ReviewIssueWorkflow],
+            activities=activities(fake),
+        ):
+            return await self.client.execute_workflow(
+                ReviewIssueWorkflow.run,
+                ISSUE,
+                id=f"review-issue-{uuid.uuid4()}",
                 task_queue=task_queue,
-                workflows=[ReviewIssueWorkflow],
-                activities=activities(fake),
-            ):
-                return await env.client.execute_workflow(
-                    ReviewIssueWorkflow.run,
-                    ISSUE,
-                    id=f"review-issue-{uuid.uuid4()}",
-                    task_queue=task_queue,
-                )
+            )
 
     def count(self, fake: FakeReviewActivities, name: str) -> int:
         return fake.calls.count(name)
@@ -965,16 +964,16 @@ class TestReviewIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self, fake: FakeReviewActivities, started: asyncio.Event
     ) -> WorkflowFailureError:
         task_queue = f"test-{uuid.uuid4()}"
-        async with await WorkflowEnvironment.start_time_skipping() as env:
-            fake.client = env.client
+        async with self.isolated_client() as client:
+            fake.client = client
             async with Worker(
-                env.client,
+                client,
                 task_queue=task_queue,
                 workflows=[ReviewIssueWorkflow],
                 activities=activities(fake),
             ):
                 return await cancel_after(
-                    env.client,
+                    client,
                     ReviewIssueWorkflow.run,
                     ISSUE,
                     f"review-issue-{uuid.uuid4()}",
