@@ -224,14 +224,17 @@ class TestLinearWebhook(unittest.TestCase):
         self.assertEqual(
             self.temporal.signals,
             [
+                ("plan-issue-issue-uuid", PlanIssueWorkflow.human_answer, answer),
                 ("implement-issue-issue-uuid", ImplementIssueWorkflow.human_answer, answer),
                 ("review-issue-issue-uuid", ReviewIssueWorkflow.human_answer, answer),
             ],
         )
 
     def test_reply_signals_review_workflow_when_implement_not_found(self) -> None:
+        not_found = RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
         self.temporal.signal_errors = {
-            "implement-issue-issue-uuid": RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+            "plan-issue-issue-uuid": not_found,
+            "implement-issue-issue-uuid": not_found,
         }
         response = self.post_comment()
         self.assertEqual(response.json(), {"status": "accepted"})
@@ -242,6 +245,7 @@ class TestLinearWebhook(unittest.TestCase):
     def test_reply_without_any_workflow_is_ignored(self) -> None:
         not_found = RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
         self.temporal.signal_errors = {
+            "plan-issue-issue-uuid": not_found,
             "implement-issue-issue-uuid": not_found,
             "review-issue-issue-uuid": not_found,
         }

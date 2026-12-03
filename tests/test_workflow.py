@@ -1,9 +1,10 @@
 import asyncio
 import unittest
 import uuid
+from datetime import timedelta
 
 from temporalio import activity
-from temporalio.client import WorkflowFailureError
+from temporalio.client import Client, WorkflowFailureError
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
@@ -15,6 +16,7 @@ from software_factory.orchestration.models import (
     CloneRepoRequest,
     CommentRequest,
     CommitPlanRequest,
+    HumanAnswer,
     MoveIssueRequest,
     PlanIssueInput,
     PlanRequest,
@@ -30,6 +32,7 @@ from software_factory.orchestration.dependencies import (
 )
 from software_factory.orchestration.repo_resolution import repo_problem_comment
 from software_factory.orchestration.workflow import PlanIssueWorkflow
+from software_factory.providers.base import usage_limit_error
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
 ISSUE = PlanIssueInput(
@@ -52,7 +55,22 @@ class FakeActivities:
         repo_problem: str = "",
         fail_attach: bool = False,
         blockers: list[Blocker] | None = None,
+        plan_usage_limit_times: int = 0,
+        usage_limit_resets_in: timedelta | None = None,
+        still_in_planning: bool = True,
+        fail_plan_times: int = 0,
+        answers: list[str] | None = None,
     ) -> None:
+        # Primeiras execuções de generate_plan que batem o limite de uso.
+        self.plan_usage_limit_times = plan_usage_limit_times
+        self.usage_limit_resets_in = usage_limit_resets_in
+        # Resposta da checagem "ainda em In Planning" (move_issue de In Planning para In Planning).
+        self.still_in_planning = still_in_planning
+        # Primeiras execuções de generate_plan com falha comum (retentável).
+        self.fail_plan_times = fail_plan_times
+        # Respostas às perguntas (comentários "precisa de uma decisão"), por signal.
+        self.answers = list(answers or [])
+        self.client: Client | None = None
         self.blockers = blockers or []
         # Estado de factory/<ID> no GitHub, para a retomada.
         self.open_pull: PullInfo | None = None
@@ -103,10 +121,21 @@ class FakeActivities:
         self.branch_requests.append(request)
         return self.has_plan
 
+    @property
+    def sandboxes_created(self) -> int:
+        return self.calls.count("create_sandbox")
+
     @activity.defn(name="post_comment")
     async def post_comment(self, request: CommentRequest) -> str:
         self.calls.append("post_comment")
         self.comments.append(request)
+        if self.answers and "precisa de uma decisão" in request.body:
+            assert self.client is not None
+            handle = self.client.get_workflow_handle(activity.info().workflow_id)
+            await handle.signal(
+                PlanIssueWorkflow.human_answer,
+                HumanAnswer(request.comment_id, "reply-1", self.answers.pop(0)),
+            )
         return request.comment_id
 
     @activity.defn(name="attach_link")
@@ -120,6 +149,8 @@ class FakeActivities:
     async def move_issue(self, request: MoveIssueRequest) -> bool:
         self.calls.append(f"move_issue:{request.to_state}")
         self.moves.append(request)
+        if request.to_state == request.from_state == "In Planning":
+            return self.still_in_planning
         if request.to_state == "In Planning":
             if self.fail_planning_move:
                 raise ApplicationError("status não existe", non_retryable=True)
@@ -140,6 +171,16 @@ class FakeActivities:
     @activity.defn(name="generate_plan")
     async def generate_plan(self, request: PlanRequest) -> str:
         self.calls.append("generate_plan")
+        if self.plan_usage_limit_times > 0:
+            self.plan_usage_limit_times -= 1
+            resets_at = None
+            if self.usage_limit_resets_in is not None:
+                scheduled = activity.info().scheduled_time
+                resets_at = int((scheduled + self.usage_limit_resets_in).timestamp())
+            raise usage_limit_error("claude", resets_at, "limite")
+        if self.fail_plan_times > 0:
+            self.fail_plan_times -= 1
+            raise RuntimeError("claude falhou uma vez")
         if self.fail_plan:
             raise RuntimeError("claude falhou")
         return f"plano para {request.issue.identifier} em {request.sandbox_id}"
@@ -192,6 +233,7 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
     async def run_workflow(self, fake: FakeActivities) -> PlanResult:
         task_queue = f"test-{uuid.uuid4()}"
         async with await WorkflowEnvironment.start_time_skipping() as env:
+            fake.client = env.client
             async with Worker(
                 env.client,
                 task_queue=task_queue,
@@ -250,6 +292,72 @@ class TestPlanIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                 MoveIssueRequest("issue-1", to_state="In Progress", from_state="In Planning"),
             ],
         )
+
+    def notices(self, fake: FakeActivities) -> list[CommentRequest]:
+        return [c for c in fake.comments if "limite de uso atingido" in c.body]
+
+    async def test_plan_usage_limit_waits_and_resumes(self) -> None:
+        fake = FakeActivities(plan_usage_limit_times=1, usage_limit_resets_in=timedelta(hours=2))
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.branch, "factory/ENG-12")
+        self.assertFalse(result.stopped)
+        self.assertEqual(fake.sandboxes_created, 2)
+        self.assertEqual(fake.calls.count("kill_sandbox"), 2)
+        notices = self.notices(fake)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("sessão de planejamento", notices[0].body)
+        self.assertIn("Para parar, mova a issue para fora de In Planning", notices[0].body)
+        self.assertEqual(fake.moves[-1].to_state, "In Progress")
+        self.assertEqual(fake.calls.count("commit_plan"), 1)
+
+    async def test_plan_generic_failure_still_retries_once(self) -> None:
+        fake = FakeActivities(fail_plan_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.branch, "factory/ENG-12")
+        self.assertEqual(fake.calls.count("generate_plan"), 2)
+        self.assertEqual(fake.sandboxes_created, 1)
+
+    async def test_stops_when_issue_leaves_planning_during_wait(self) -> None:
+        fake = FakeActivities(
+            plan_usage_limit_times=1,
+            usage_limit_resets_in=timedelta(hours=5),
+            still_in_planning=False,
+        )
+        result = await self.run_workflow(fake)
+        self.assertTrue(result.stopped)
+        self.assertEqual(result.branch, "")
+        self.assertNotIn("In Progress", [m.to_state for m in fake.moves])
+        self.assertEqual(fake.sandboxes_created, 1)
+        self.assertNotIn("commit_plan", fake.calls)
+        self.assertIn("token_usage_report:final=False", fake.calls)
+
+    async def test_plan_asks_after_max_usage_limit_waits_and_answer_resumes(self) -> None:
+        fake = FakeActivities(
+            plan_usage_limit_times=4,
+            usage_limit_resets_in=timedelta(hours=1),
+            answers=["pode seguir"],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.branch, "factory/ENG-12")
+        self.assertEqual(len(self.notices(fake)), 3)
+        self.assertTrue(any("interrompida 4 vezes seguidas" in c.body for c in fake.comments))
+        self.assertEqual(fake.calls.count("generate_plan"), 5)
+
+    async def test_plan_not_moved_fails_at_usage_limit_ceiling(self) -> None:
+        fake = FakeActivities(
+            skip_planning_move=True,
+            plan_usage_limit_times=4,
+            usage_limit_resets_in=timedelta(hours=1),
+        )
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(fake)
+        # Nenhuma checagem de status: a issue não está na etapa.
+        self.assertFalse(
+            any(m.from_state == m.to_state == "In Planning" for m in fake.moves)
+        )
+        self.assertEqual(len(self.notices(fake)), 3)
+        self.assertNotIn("Para parar", self.notices(fake)[0].body)
+        self.assertFalse(any("precisa de uma decisão" in c.body for c in fake.comments))
 
     async def test_publishes_token_usage_before_in_progress(self) -> None:
         fake = FakeActivities()

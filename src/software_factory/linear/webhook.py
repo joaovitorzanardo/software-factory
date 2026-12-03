@@ -33,6 +33,7 @@ from software_factory.orchestration.dispatch import (
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import PlanIssueInput
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
+from software_factory.orchestration.workflow import PlanIssueWorkflow
 
 logger = logging.getLogger(__name__)
 
@@ -63,12 +64,13 @@ async def handle_issue(
 
 
 async def handle_reply(client: Any, reply: CommentReply, delivery_id: str | None) -> bool:
-    """Entrega a resposta aos workflows de implementação e de review da issue.
+    """Entrega a resposta aos workflows de planejamento, implementação e review da issue.
 
     O que não tem pergunta pendente ignora o signal. False se nenhum está rodando.
     """
     delivered = False
     for prefix, workflow_cls in (
+        ("plan-issue", PlanIssueWorkflow),
         ("implement-issue", ImplementIssueWorkflow),
         ("review-issue", ReviewIssueWorkflow),
     ):

@@ -13,7 +13,6 @@ from software_factory.orchestration.cancellation import (  # noqa: F401 (reexpor
     is_cancellation,
     raise_if_cancelled,
 )
-from software_factory.orchestration.workflow import MOVE_ISSUE_RETRY, MOVE_ISSUE_TIMEOUT
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
@@ -51,6 +50,9 @@ with workflow.unsafe.imports_passed_through():
 
 T = TypeVar("T")
 
+# Movimento e checagem de status no Linear (reexportados por `workflow.py`).
+MOVE_ISSUE_TIMEOUT = timedelta(seconds=30)
+MOVE_ISSUE_RETRY = RetryPolicy(maximum_attempts=5)
 # Correções seguidas sem verde antes de perguntar no Linear como seguir (trava de custo).
 MAX_FIX_ATTEMPTS = 5
 # Só as últimas tentativas vão para o prompt da análise.
