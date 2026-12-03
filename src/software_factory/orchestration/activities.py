@@ -12,6 +12,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from software_factory.config import FactorySettings
+from software_factory.orchestration.interruptions import session_interrupted_error
 from software_factory.github.client import TokenProvider
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
@@ -32,9 +33,11 @@ from software_factory.orchestration.models import (
     ImplementRequest,
     PlanIssueInput,
     PlanRequest,
+    RepoTarget,
     ResolveConflictsRequest,
     RunTestsRequest,
     SessionResult,
+    StopSessionRequest,
     TestRunResult,
     format_denials,
 )
@@ -411,6 +414,52 @@ class SandboxActivities:
             raise failure
         return result
 
+    async def _run_session_or_checkpoint(
+        self,
+        provider: AIProvider,
+        sandbox: Any,
+        prompt_path: str,
+        access: Access,
+        timeout: int,
+        identifier: str,
+        target: RepoTarget,
+        stage: str | None,
+    ) -> Any:
+        """`_run_session`; se o worker está desligando (SIGTERM), encerra a IA, faz o checkpoint
+        `wip` (só com `stage`: a análise não commita) e termina com `SessionInterrupted`.
+
+        Checkpoint de melhor esforço: falha vira warning e a activity ainda termina interrompida,
+        nunca com uma falha que o workflow contaria como tentativa. Cancelamento sem shutdown
+        (issue cancelada ou pausada) propaga sem tocar em nada."""
+        try:
+            return await self._run_session(provider, sandbox, prompt_path, access, timeout)
+        except asyncio.CancelledError:
+            if not activity.is_worker_shutdown():
+                raise
+            try:
+                await provider.stop_session(sandbox)
+            except Exception:
+                activity.logger.warning("falha ao encerrar a sessão no shutdown", exc_info=True)
+            if stage is not None:
+                try:
+                    branch = plan_branch(identifier)
+                    head = await sandbox.commands.run(
+                        f"git rev-parse refs/remotes/origin/{branch}",
+                        cwd=REPO_DIR,
+                        timeout=GIT_COMMAND_TIMEOUT_S,
+                    )
+                    await self._commit_and_push(
+                        sandbox,
+                        identifier,
+                        target,
+                        head.stdout.strip(),
+                        f"wip: {stage} de {identifier} (sessão interrompida)",
+                        require_changes=False,
+                    )
+                except Exception:
+                    activity.logger.warning("falha no checkpoint do shutdown", exc_info=True)
+            raise session_interrupted_error() from None
+
     async def _finish(self, provider: AIProvider, sandbox: Any, meter: SessionMeter) -> str:
         """JSONL extra do fim da sessão; nunca levanta."""
         try:
@@ -602,8 +651,15 @@ class SandboxActivities:
                 request.issue, request.target.test_command, request.clarifications
             ),
         )
-        result = await self._run_session(
-            provider, sandbox, IMPLEMENT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+        result = await self._run_session_or_checkpoint(
+            provider,
+            sandbox,
+            IMPLEMENT_PROMPT_PATH,
+            WRITE_ACCESS,
+            IMPLEMENT_COMMAND_TIMEOUT_S,
+            request.issue.identifier,
+            request.target,
+            "implementação",
         )
         return provider.parse_session_result(result.stdout)
 
@@ -620,8 +676,15 @@ class SandboxActivities:
         await sandbox.files.write(
             ANALYZE_PROMPT_PATH, build_analyze_prompt(request, request.target.test_command)
         )
-        result = await self._run_session(
-            provider, sandbox, ANALYZE_PROMPT_PATH, ANALYZE_ACCESS, ANALYZE_COMMAND_TIMEOUT_S
+        result = await self._run_session_or_checkpoint(
+            provider,
+            sandbox,
+            ANALYZE_PROMPT_PATH,
+            ANALYZE_ACCESS,
+            ANALYZE_COMMAND_TIMEOUT_S,
+            request.issue.identifier,
+            request.target,
+            None,
         )
         provider.parse_result(result.stdout)
 
@@ -652,8 +715,15 @@ class SandboxActivities:
         await sandbox.files.write(
             FIX_PROMPT_PATH, build_fix_prompt(request, request.target.test_command)
         )
-        result = await self._run_session(
-            provider, sandbox, FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+        result = await self._run_session_or_checkpoint(
+            provider,
+            sandbox,
+            FIX_PROMPT_PATH,
+            WRITE_ACCESS,
+            IMPLEMENT_COMMAND_TIMEOUT_S,
+            request.issue.identifier,
+            request.target,
+            "correção",
         )
         return provider.parse_session_result(result.stdout)
 
@@ -722,6 +792,12 @@ class SandboxActivities:
             result = await _run_with_heartbeat(
                 sandbox, request.target.test_command, TEST_COMMAND_TIMEOUT_S
             )
+        except asyncio.CancelledError:
+            # Worker desligando: sem checkpoint aqui (a sessão anterior já foi empurrada ou o
+            # workflow faz o checkpoint dela), só não vira falha.
+            if activity.is_worker_shutdown():
+                raise session_interrupted_error() from None
+            raise
         except CommandExitException as error:
             output = (error.stdout or "") + (error.stderr or "")
             return TestRunResult(passed=False, output=output[-TEST_OUTPUT_TAIL:])
@@ -742,9 +818,29 @@ class SandboxActivities:
     async def commit_implementation(self, request: CommitImplementationRequest) -> str:
         """Commita o que sobrou e empurra para factory/<ID>; devolve o HEAD local (igual ao
         `base_sha` = a sessão não mudou nada)."""
-        branch = plan_branch(request.identifier)
         sandbox = await self._connect(request.sandbox_id)
-        repo = request.target.repo
+        message = request.message or f"feat: implementa {request.identifier}"
+        return await self._commit_and_push(
+            sandbox,
+            request.identifier,
+            request.target,
+            request.base_sha,
+            message,
+            request.require_changes,
+        )
+
+    async def _commit_and_push(
+        self,
+        sandbox: Any,
+        identifier: str,
+        target: RepoTarget,
+        base_sha: str,
+        message: str,
+        require_changes: bool,
+    ) -> str:
+        """Commita o que sobrou e empurra para factory/<ID> sem force; devolve o HEAD local."""
+        branch = plan_branch(identifier)
+        repo = target.repo
         token_env = await self._token_env(repo)
         url = self._authed_url(repo)
 
@@ -754,7 +850,6 @@ class SandboxActivities:
             )
             return result.stdout.strip()
 
-        message = request.message or f"feat: implementa {request.identifier}"
         await git("git add -A")
         # Merge em andamento (resolução de conflito) vira commit de merge (dois pais) mesmo sem
         # diferença contra o HEAD.
@@ -763,8 +858,8 @@ class SandboxActivities:
             f' then {GIT_NO_HOOKS} commit -m "{message}"; fi'
         )
         local_sha = await git("git rev-parse HEAD")
-        if local_sha == request.base_sha:
-            if request.require_changes:
+        if local_sha == base_sha:
+            if require_changes:
                 raise ApplicationError("o agente não fez mudanças", non_retryable=True)
             return local_sha
         remote = await git(
@@ -773,7 +868,7 @@ class SandboxActivities:
         remote_sha = remote.split()[0] if remote else ""
         if remote_sha == local_sha:
             return local_sha  # retry depois de um push que já aconteceu
-        if remote_sha != request.base_sha:
+        if remote_sha != base_sha:
             raise ApplicationError(
                 f"branch {branch} mudou no remoto desde o clone", non_retryable=True
             )
@@ -781,6 +876,14 @@ class SandboxActivities:
             f"{GIT_NO_HOOKS} push {url} HEAD:refs/heads/{branch}", envs=token_env
         )
         return local_sha
+
+    @activity.defn
+    async def stop_session(self, request: StopSessionRequest) -> None:
+        """Encerra o processo da IA no sandbox (checkpoint de sessão interrompida). Falha se o
+        sandbox não existe mais: o workflow então pula o commit."""
+        sandbox = await self._connect(request.sandbox_id)
+        provider = await self._session_provider()
+        await provider.stop_session(sandbox)
 
     @activity.defn
     async def kill_sandbox(self, sandbox_id: str) -> None:

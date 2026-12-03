@@ -12,6 +12,7 @@ from unittest import mock
 
 from e2b import CommandExitException, FileNotFoundException, TimeoutException
 from e2b.retry import resolve_idempotency_key
+from temporalio.activity import ActivityCancellationDetails
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -69,6 +70,7 @@ from software_factory.orchestration.models import (
     ResolveConflictsRequest,
     RunTestsRequest,
     SessionResult,
+    StopSessionRequest,
     TestRunResult,
     UsageAlert,
 )
@@ -1639,6 +1641,115 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
     async def test_kill_sandbox(self) -> None:
         await self.env.run(self.activities.kill_sandbox, "sbx-1")
         self.assertEqual(FakeSandbox.killed, ["sbx-1"])
+
+
+def index_of(marker: str, cmds: list[str]) -> int:
+    return next(i for i, cmd in enumerate(cmds) if marker in cmd)
+
+
+class TestShutdownCheckpoint(unittest.IsolatedAsyncioTestCase):
+    """Parada planejada (SIGTERM): a sessão cancelada por shutdown faz o checkpoint."""
+
+    def setUp(self) -> None:
+        FakeSandbox.reset()
+        self.activities = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry_for(SETTINGS)
+        )
+        self.env = ActivityEnvironment()
+        self.env.on_heartbeat = lambda *details: None
+        commands = FakeSandbox.instance.commands
+        commands.responses = {
+            "rev-parse refs/remotes/origin": "sha-base",
+            "rev-parse HEAD": "sha-new",
+            "ls-remote": "sha-base\trefs/heads/factory/ENG-12",
+        }
+        self.blocker = "claude -p"
+        never = asyncio.Event()
+
+        async def hook(cmd: str) -> None:
+            if self.blocker in cmd:
+                await never.wait()
+
+        commands.hook = hook
+
+    def cmds(self) -> list[str]:
+        return [r["cmd"] for r in FakeSandbox.instance.commands.runs]
+
+    async def start(self, fn: Any, request: Any) -> "asyncio.Task[Any]":
+        task = asyncio.create_task(self.env.run(fn, request))
+        for _ in range(200):
+            if any(self.blocker in c for c in self.cmds()):
+                return task
+            await asyncio.sleep(0.01)
+        self.fail("a sessão não começou")
+
+    async def shutdown_during(self, fn: Any, request: Any) -> ApplicationError:
+        task = await self.start(fn, request)
+        self.env.worker_shutdown()
+        self.env.cancel(ActivityCancellationDetails(worker_shutdown=True))
+        with self.assertRaises(ApplicationError) as ctx:
+            await task
+        return ctx.exception
+
+    async def test_shutdown_during_implement_checkpoints_and_interrupts(self) -> None:
+        error = await self.shutdown_during(
+            self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
+        )
+        self.assertEqual(error.type, "SessionInterrupted")
+        cmds = self.cmds()
+        self.assertTrue(any("pkill" in c for c in cmds))
+        self.assertTrue(
+            any('commit -m "wip: implementação de ENG-12 (sessão interrompida)"' in c for c in cmds)
+        )
+        self.assertTrue(any(" push " in c for c in cmds))
+        self.assertLess(index_of("pkill", cmds), index_of("git add -A", cmds))
+
+    async def test_shutdown_during_fix_uses_correcao_stage(self) -> None:
+        error = await self.shutdown_during(
+            self.activities.implement_fix, FixRequest("sbx-1", ISSUE, "a", "p", TARGET)
+        )
+        self.assertEqual(error.type, "SessionInterrupted")
+        self.assertTrue(
+            any('commit -m "wip: correção de ENG-12 (sessão interrompida)"' in c for c in self.cmds())
+        )
+
+    async def test_shutdown_during_analysis_stops_without_commit(self) -> None:
+        error = await self.shutdown_during(
+            self.activities.analyze_failure, AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET)
+        )
+        self.assertEqual(error.type, "SessionInterrupted")
+        cmds = self.cmds()
+        self.assertTrue(any("pkill" in c for c in cmds))
+        self.assertFalse(any("git add" in c or " push " in c for c in cmds))
+
+    async def test_shutdown_checkpoint_push_failure_still_interrupts(self) -> None:
+        FakeSandbox.instance.commands.fail = {" push ": ("", "rejected", 1)}
+        error = await self.shutdown_during(
+            self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
+        )
+        self.assertEqual(error.type, "SessionInterrupted")
+
+    async def test_cancel_without_shutdown_propagates_without_checkpoint(self) -> None:
+        task = await self.start(
+            self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET)
+        )
+        self.env.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        cmds = self.cmds()
+        self.assertFalse(any("pkill" in c or " commit " in c for c in cmds))
+
+    async def test_shutdown_during_tests_interrupts_without_checkpoint(self) -> None:
+        self.blocker = TARGET.test_command
+        error = await self.shutdown_during(
+            self.activities.run_tests, RunTestsRequest("sbx-1", TARGET)
+        )
+        self.assertEqual(error.type, "SessionInterrupted")
+        self.assertFalse(any(c.startswith("git") for c in self.cmds()))
+
+    async def test_stop_session_stops_the_provider_process(self) -> None:
+        await self.env.run(self.activities.stop_session, StopSessionRequest("sbx-1"))
+        self.assertTrue(any("pkill" in c for c in self.cmds()))
 
 
 if __name__ == "__main__":

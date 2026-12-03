@@ -104,6 +104,7 @@ async def run_worker(settings: FactorySettings) -> None:
             activities.implement_fix,
             activities.run_tests,
             activities.commit_implementation,
+            activities.stop_session,
             activities.resolve_conflicts,
             activities.kill_sandbox,
             review.review_pull,
