@@ -1,11 +1,12 @@
 import asyncio
+import functools
 import re
 import shlex
 import uuid
 from datetime import UTC, datetime
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any, TypeVar
 
 from e2b import AsyncSandbox, CommandExitException, FileNotFoundException, TimeoutException
 from temporalio import activity
@@ -41,6 +42,8 @@ from software_factory.orchestration.models import (
     TestRunResult,
     format_denials,
 )
+
+T = TypeVar("T")
 
 REPO_DIR = "/home/user/repo"
 # Provider-neutro: em alguns provedores a sessão só lê o repo e o teste não consegue gravar cache.
@@ -327,6 +330,32 @@ async def _run_with_heartbeat(
             timeout=timeout,
             envs=envs,
         )
+
+
+@contextmanager
+def _interrupted_on_shutdown() -> Iterator[None]:
+    """Cancelamento por shutdown do worker em qualquer ponto de uma activity de sessão (prepare,
+    connect, prompt, testes) vira `SessionInterrupted`: sem isso o Core o reporta como falha comum
+    e a sessão contaria como tentativa (ou falharia o workflow). O checkpoint, quando cabe, é do
+    `_run_session_or_checkpoint`; cancelamento sem shutdown propaga."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        if activity.is_worker_shutdown():
+            raise session_interrupted_error() from None
+        raise
+
+
+def _session_activity(fn: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T]]:
+    """Decorador (abaixo do `@activity.defn`) que roda a activity dentro de
+    `_interrupted_on_shutdown`."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> T:
+        with _interrupted_on_shutdown():
+            return await fn(*args, **kwargs)
+
+    return wrapper
 
 
 async def prepare_with_heartbeat(provider: AIProvider, sandbox: Any) -> None:
@@ -650,6 +679,7 @@ class SandboxActivities:
         return await git(f"git rev-parse refs/remotes/origin/{branch}")
 
     @activity.defn
+    @_session_activity
     async def implement_plan(self, request: ImplementRequest) -> SessionResult:
         provider = await self._session_provider()
         sandbox = await self._connect(request.sandbox_id)
@@ -673,6 +703,7 @@ class SandboxActivities:
         return provider.parse_session_result(result.stdout)
 
     @activity.defn
+    @_session_activity
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         """Acha a causa raiz da falha e escreve o plano de correção (ou uma pergunta)."""
         provider = await self._session_provider()
@@ -715,6 +746,7 @@ class SandboxActivities:
         return FixAnalysis(analysis=analysis, plan=plan)
 
     @activity.defn
+    @_session_activity
     async def implement_fix(self, request: FixRequest) -> SessionResult:
         provider = await self._session_provider()
         sandbox = await self._connect(request.sandbox_id)
@@ -794,6 +826,7 @@ class SandboxActivities:
         return ConflictResolution(conflicted, tuple(sorted(unresolved)), session)
 
     @activity.defn
+    @_session_activity
     async def run_tests(self, request: RunTestsRequest) -> TestRunResult:
         """Roda o comando de testes do repo; o orquestrador não confia no relato do Claude."""
         sandbox = await self._connect(request.sandbox_id)
@@ -801,12 +834,6 @@ class SandboxActivities:
             result = await _run_with_heartbeat(
                 sandbox, request.target.test_command, TEST_COMMAND_TIMEOUT_S
             )
-        except asyncio.CancelledError:
-            # Worker desligando: sem checkpoint aqui (a sessão anterior já foi empurrada ou o
-            # workflow faz o checkpoint dela), só não vira falha.
-            if activity.is_worker_shutdown():
-                raise session_interrupted_error() from None
-            raise
         except CommandExitException as error:
             output = (error.stdout or "") + (error.stderr or "")
             return TestRunResult(passed=False, output=output[-TEST_OUTPUT_TAIL:])

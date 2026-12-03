@@ -1761,6 +1761,31 @@ class TestShutdownCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.type, "SessionInterrupted")
         self.assertFalse(any(c.startswith("git") for c in self.cmds()))
 
+    async def test_shutdown_before_the_ai_command_still_interrupts(self) -> None:
+        # Cancel fora do comando da IA (prepare, connect, escrita do prompt): sem checkpoint,
+        # mas ainda SessionInterrupted, não "cancelado" (que viraria WorkerShutdown no Core).
+        files = FakeSandbox.instance.files
+        started, never = asyncio.Event(), asyncio.Event()
+        original = files.write
+
+        async def write(path: str, data: str, **kwargs: Any) -> None:
+            if path == IMPLEMENT_PROMPT_PATH:
+                started.set()
+                await never.wait()
+            await original(path, data, **kwargs)
+
+        files.write = write  # type: ignore[method-assign]
+        task = asyncio.create_task(
+            self.env.run(self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        )
+        await asyncio.wait_for(started.wait(), timeout=5)
+        self.env.worker_shutdown()
+        self.env.cancel(ActivityCancellationDetails(worker_shutdown=True))
+        with self.assertRaises(ApplicationError) as ctx:
+            await task
+        self.assertEqual(ctx.exception.type, "SessionInterrupted")
+        self.assertFalse(any(" commit " in c for c in self.cmds()))
+
     async def test_stop_session_stops_the_provider_process(self) -> None:
         await self.env.run(self.activities.stop_session, StopSessionRequest("sbx-1"))
         self.assertTrue(any("pkill" in c for c in self.cmds()))
