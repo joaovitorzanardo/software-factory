@@ -1,6 +1,8 @@
 import asyncio
 import unittest
 import uuid
+from datetime import timedelta
+from unittest import mock
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
@@ -8,7 +10,13 @@ from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
+from software_factory.orchestration import interruptions
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
+from software_factory.orchestration.interruptions import (
+    INTERRUPTION_POLICIES,
+    InterruptionPolicy,
+    session_interrupted_error,
+)
 from software_factory.orchestration.models import (
     ConflictResolution,
     ResolveConflictsRequest,
@@ -32,6 +40,7 @@ from software_factory.orchestration.models import (
     RepoTarget,
     RunTestsRequest,
     SessionResult,
+    StopSessionRequest,
     TestRunResult,
     UsageReportRequest,
 )
@@ -46,6 +55,12 @@ ISSUE = PlanIssueInput(
 )
 PR_URL = "https://github.com/acme/app/pull/7"
 TARGET = RepoTarget("acme/app", "pytest")
+# Execução "travada" (sem heartbeat) por mais que o heartbeat timeout de 1 s dos testes.
+HANG_S = 3
+
+
+async def hang() -> None:
+    await asyncio.sleep(HANG_S)
 
 
 class FakeActivities:
@@ -70,7 +85,26 @@ class FakeActivities:
         fix_denials: list[tuple[Denial, ...]] | None = None,
         unchanged_commits: set[int] | None = None,
         skip_review_move: bool = False,
+        hang_implement_times: int = 0,
+        hang_fix_times: int = 0,
+        hang_analysis_times: int = 0,
+        hang_tests_times: int = 0,
+        shutdown_implement_times: int = 0,
+        limit_implement_times: int = 0,
+        dead_sandbox: bool = False,
     ) -> None:
+        # Primeiras execuções que ficam sem heartbeat (queda do worker) e depois devolvem.
+        self.hang_implement_times = hang_implement_times
+        self.hang_fix_times = hang_fix_times
+        self.hang_analysis_times = hang_analysis_times
+        self.hang_tests_times = hang_tests_times
+        # Primeiras execuções de implement_plan que terminam como parada planejada.
+        self.shutdown_implement_times = shutdown_implement_times
+        # Primeiras execuções de implement_plan que levantam o erro da política falsa.
+        self.limit_implement_times = limit_implement_times
+        self.implement_times: list = []
+        # stop_session falha: o sandbox expirou.
+        self.dead_sandbox = dead_sandbox
         self.repo_problem = repo_problem
         # move_issue para In Review pulado pela guarda de from_state (issue saiu de In Progress).
         self.skip_review_move = skip_review_move
@@ -176,6 +210,16 @@ class FakeActivities:
     async def implement_plan(self, request: ImplementRequest) -> SessionResult:
         self.calls.append("implement_plan")
         self.implement_requests.append(request)
+        self.implement_times.append(activity.info().scheduled_time)
+        if self.hang_implement_times > 0:
+            self.hang_implement_times -= 1
+            await hang()
+        if self.shutdown_implement_times > 0:
+            self.shutdown_implement_times -= 1
+            raise session_interrupted_error()
+        if self.limit_implement_times > 0:
+            self.limit_implement_times -= 1
+            raise ApplicationError("limite", type="FakeLimit", non_retryable=True)
         if self.fail_implement:
             raise ApplicationError("claude falhou", non_retryable=True)
         denied = self.implement_denials.pop(0) if self.implement_denials else ()
@@ -185,6 +229,9 @@ class FakeActivities:
     async def analyze_failure(self, request: AnalyzeRequest) -> FixAnalysis:
         self.calls.append("analyze_failure")
         self.analyze_requests.append(request)
+        if self.hang_analysis_times > 0:
+            self.hang_analysis_times -= 1
+            await hang()
         if self.fail_analysis_times > 0:
             self.fail_analysis_times -= 1
             raise ApplicationError("análise sem plano", non_retryable=True)
@@ -196,6 +243,9 @@ class FakeActivities:
     async def implement_fix(self, request: FixRequest) -> SessionResult:
         self.calls.append("implement_fix")
         self.fix_requests.append(request)
+        if self.hang_fix_times > 0:
+            self.hang_fix_times -= 1
+            await hang()
         if self.fail_fix_times > 0:
             self.fail_fix_times -= 1
             raise ApplicationError("claude estourou max turns", non_retryable=True)
@@ -227,6 +277,9 @@ class FakeActivities:
         self.calls.append("run_tests")
         self.test_requests.append(request)
         self.test_runs += 1
+        if self.hang_tests_times > 0:
+            self.hang_tests_times -= 1
+            await hang()
         return TestRunResult(passed=self.test_runs > self.red_runs, output="FAILED test_a")
 
     @activity.defn(name="commit_implementation")
@@ -261,6 +314,12 @@ class FakeActivities:
     async def kill_sandbox(self, sandbox_id: str) -> None:
         self.calls.append("kill_sandbox")
 
+    @activity.defn(name="stop_session")
+    async def stop_session(self, request: StopSessionRequest) -> None:
+        self.calls.append("stop_session")
+        if self.dead_sandbox:
+            raise ApplicationError("sandbox não encontrado", non_retryable=True)
+
     @activity.defn(name="open_pull_request")
     async def open_pull_request(self, request: PullRequestRequest) -> str:
         self.calls.append("open_pull_request")
@@ -292,6 +351,7 @@ def activities(fake: FakeActivities) -> list:
         fake.run_tests,
         fake.commit_implementation,
         fake.kill_sandbox,
+        fake.stop_session,
         fake.sync_branch,
         fake.resolve_conflicts,
         fake.open_pull_request,
@@ -303,6 +363,10 @@ def activities(fake: FakeActivities) -> list:
 class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
     async def run_workflow(self, fake: FakeActivities) -> ImplementResult:
         task_queue = f"test-{uuid.uuid4()}"
+        with mock.patch.object(interruptions, "SESSION_HEARTBEAT_TIMEOUT", timedelta(seconds=1)):
+            return await self._run_workflow(fake, task_queue)
+
+    async def _run_workflow(self, fake: FakeActivities, task_queue: str) -> ImplementResult:
         async with await WorkflowEnvironment.start_time_skipping() as env:
             fake.client = env.client
             async with Worker(
@@ -858,6 +922,130 @@ class TestImplementIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(fake.comments), 1)
         self.assertEqual(fake.calls.count("implement_plan"), 1)
         self.assertNotIn("open_pull_request", fake.calls)
+
+
+    async def test_implement_heartbeat_timeout_repeats_session(self) -> None:
+        fake = FakeActivities(hang_implement_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.calls.count("implement_plan"), 2)
+        self.assertEqual(fake.commits[0].message, "wip: implementação de ENG-12 (sessão interrompida)")
+        self.assertFalse(fake.commits[0].require_changes)
+        self.assertEqual(fake.calls.count("create_sandbox"), fake.calls.count("kill_sandbox"))
+        self.assertLess(fake.calls.index("stop_session"), fake.calls.index("commit_implementation"))
+        self.assertEqual(fake.comments, [])
+
+    async def test_fix_heartbeat_timeout_does_not_count_attempt(self) -> None:
+        fake = FakeActivities(red_runs=1, hang_fix_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.calls.count("implement_fix"), 2)
+        self.assertEqual(fake.calls.count("analyze_failure"), 1)
+        self.assertIn(
+            "wip: correção (tentativa 1) de ENG-12 (sessão interrompida)",
+            [c.message for c in fake.commits],
+        )
+
+    async def test_analysis_heartbeat_timeout_repeats_without_checkpoint(self) -> None:
+        fake = FakeActivities(red_runs=1, hang_analysis_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.calls.count("analyze_failure"), 2)
+        self.assertEqual(fake.analyze_requests[1].attempts, ())
+        self.assertNotIn("stop_session", fake.calls)
+
+    async def test_tests_heartbeat_timeout_checkpoints_session_work(self) -> None:
+        fake = FakeActivities(hang_tests_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.calls.count("implement_plan"), 2)
+        self.assertEqual(fake.commits[0].base_sha, "sha-1")
+        self.assertIn("sessão interrompida", fake.commits[0].message)
+
+    async def test_worker_shutdown_error_repeats_session(self) -> None:
+        fake = FakeActivities(shutdown_implement_times=1)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.calls.count("implement_plan"), 2)
+        self.assertEqual(fake.comments, [])
+
+    async def test_asks_after_max_interruptions_and_answer_resets(self) -> None:
+        fake = FakeActivities(hang_implement_times=3, answers=["tente de novo"])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(len(fake.comments), 1)
+        self.assertIn("interrompida 3 vezes", fake.comments[0].body)
+        self.assertIn("In Progress", fake.comments[0].body)
+        self.assertEqual(fake.calls.count("implement_plan"), 4)
+        self.assertEqual(
+            fake.implement_requests[-1].clarifications[0].question,
+            "Sessão de implementação interrompida 3 vezes seguidas",
+        )
+
+    async def test_interruption_counter_is_per_session(self) -> None:
+        fake = FakeActivities(red_runs=1, hang_implement_times=2, hang_fix_times=2)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.comments, [])
+        self.assertEqual(fake.calls.count("implement_plan"), 3)
+        self.assertEqual(fake.calls.count("implement_fix"), 3)
+
+    async def test_stops_when_issue_leaves_during_interruption_question(self) -> None:
+        fake = FakeActivities(hang_implement_times=3, stop_after_checks=0)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertNotIn("open_pull_request", fake.calls)
+
+    async def test_dead_sandbox_skips_checkpoint_and_repeats(self) -> None:
+        fake = FakeActivities(hang_implement_times=1, dead_sandbox=True)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertIn("stop_session", fake.calls)
+        self.assertFalse(any("sessão interrompida" in c.message for c in fake.commits))
+
+    async def test_repeat_after_checkpoint_green_without_new_diff_opens_pr(self) -> None:
+        fake = FakeActivities(hang_tests_times=1, unchanged_commits={2})
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertFalse(fake.commits[1].require_changes)
+
+    async def test_cancel_during_session_is_not_an_interruption(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="implement_plan")
+            async def implement_plan(self, request: ImplementRequest) -> SessionResult:
+                self.calls.append("implement_plan")
+                await heartbeat_until_cancelled(started)
+                return SessionResult("Implementado.")
+
+        fake = Fake()
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertNotIn("stop_session", fake.calls)
+        self.assertEqual(fake.calls.count("implement_plan"), 1)
+        self.assertNotIn("commit_implementation", fake.calls)
+
+    async def test_new_interruption_reason_with_wait_needs_no_call_site_change(self) -> None:
+        fake_policy = InterruptionPolicy(
+            "fake_limit",
+            "a conta bateu o limite",
+            detect=lambda e: isinstance(e.cause, ApplicationError) and e.cause.type == "FakeLimit",
+            wait=lambda e: timedelta(hours=5),
+            notice=lambda e: "Esperando o reset do limite.",
+            counter="fake_limit",
+            limit=10,
+        )
+        fake = FakeActivities(limit_implement_times=1)
+        with mock.patch.object(
+            interruptions, "INTERRUPTION_POLICIES", (*INTERRUPTION_POLICIES, fake_policy)
+        ):
+            result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertGreaterEqual(
+            fake.implement_times[1] - fake.implement_times[0], timedelta(hours=5)
+        )
+        self.assertIn("Esperando o reset do limite.", fake.comments[0].body)
 
 
     async def cancel_workflow(
