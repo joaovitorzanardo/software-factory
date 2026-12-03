@@ -69,8 +69,8 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   `api_key` no meio da sessão, não recria). `CODEX_AUTH_FILE` que sumiu em runtime vira
   `ApplicationError` não retentável. No compose o arquivo vem de um bind mount do **diretório** (ver README). Sessão que bate
   o limite da conta falha com `ApplicationError` não retentável de tipo `ProviderUsageLimit`
-  (`usage_limit_error`, `PROVIDER_USAGE_LIMIT` em `base.py`; `check_usage_limit` do provedor); a
-  espera/failover é da PER-20/PER-41, ainda não existe. Spike: `docs/codex-cli-spike.md`.
+  (`usage_limit_error`, `PROVIDER_USAGE_LIMIT` em `base.py`; `check_usage_limit` do provedor); o
+  workflow espera o reset (ver "Limite de uso (PER-20)"); failover é da PER-41. Spike: `docs/codex-cli-spike.md`.
 - **Git/PR:** GitHub; o repo alvo é **resolvido por issue** (activity `resolve_repo`, ver "Repo de
   cada issue"), clonado no sandbox com um token de instalação de um **GitHub App**
   (`GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PATH`; JWT RS256 com `pyjwt[crypto]`, permissões
@@ -101,6 +101,8 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   (`$CODEX_HOME/sessions/.../rollout-*<thread_id>.jsonl`, eventos `token_count`/`turn_context`)
   **no fim da sessão** (`finish_session`), então o aviso do Codex sai depois dela. Erro no aviso
   nunca derruba a sessão.
+  Ao bater o limite, o aviso no Linear é o da PER-20 (horário de retomada); o email continua no
+  limiar de 80%.
 - **Persistência:** SQLite (`sqlite3`, stdlib) para o uso de tokens das sessões de IA (Claude ou Codex) **e** a
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
   `.gitignore`, o nome não mudou). O worker e a CLI gravam hoje (`storage.connect`: WAL, `timeout=30`); a API passa a gravar na PER-42. Tudo
@@ -133,7 +135,7 @@ src/software_factory/
     events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, should_cancel (+ `CANCELED_STATE_TYPE`), should_pause, parse_issue,
                       # CommentReply e parse_reply (reply de comentário → HumanAnswer)
     webhook.py        # POST /webhooks/linear; cancelamento e pausa primeiro; handle_issue inicia o PlanIssueWorkflow, o ImplementIssueWorkflow, o
-                      # ReviewIssueWorkflow ou, em issue concluída, o UnblockDependentsWorkflow; handle_reply envia o signal human_answer aos workflows de implementação e review
+                      # ReviewIssueWorkflow ou, em issue concluída, o UnblockDependentsWorkflow; handle_reply envia o signal human_answer aos workflows de planejamento, implementação e review
   notify/
     email.py          # EmailSettings (SMTP_*, ALERT_EMAIL_*, ALERT_TIMEZONE), build_usage_alert_email, send_email
   github/
@@ -315,7 +317,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   sequência do plan, implement e review: só sem nenhum `plan-`, `implement-` ou `review-issue-*`
   rodando.
 - Gatilho da resposta: `Comment` `create` com `parentId` (reply na thread) numa issue; `handle_reply`
-  envia o signal `human_answer` aos workflows `implement-issue-<issue.id>` **e** `review-issue-<issue.id>`,
+  envia o signal `human_answer` aos workflows `plan-issue-<issue.id>`, `implement-issue-<issue.id>` **e** `review-issue-<issue.id>`,
   ignorando `NOT_FOUND` em cada um (o que não tem pergunta pendente ignora o signal); algum aceitou →
   `{"status": "accepted"}`; nenhum rodando ou comentário fora de thread → `ignored`; outro erro → 503.
   O webhook do Linear precisa dos recursos **Issues** e **Comments**.
@@ -342,7 +344,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
 - O workflow hoje **gera o plano** com a skill `writing-plans` e o **commita** em
   `docs/superpowers/plans/<IDENTIFIER>.md` na branch `factory/<IDENTIFIER>` (push feito pela
   activity `commit_plan`; o Claude só tem permissão `Edit` nesse arquivo, sem `Bash`). Se a branch
-  já existir no remoto com outro conteúdo, falha sem force push.
+  já existir no remoto com outro conteúdo, falha sem force push. Limite de uso no `generate_plan`
+  espera o reset e repete num sandbox novo, sem contar as 2 tentativas.
 - O `ImplementIssueWorkflow` confere que a issue segue em `In Progress` (senão encerra), checa o
   plano via API do GitHub antes de criar sandbox (sem plano → move para `In Planning`), clona
   `factory/<IDENTIFIER>` (`--depth 50`, para a análise ver o histórico recente), roda o Claude em bypass
@@ -380,7 +383,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
 - **Falha de sessão alimenta o loop:** `implement_fix` que falha (erro, timeout) vira tentativa
   vermelha com saída `implement_fix falhou: <msg>`, com checkpoint `wip: ... (correção falhou)` de
   melhor esforço no mesmo sandbox; `analyze_failure` que falha registra a tentativa
-  `análise falhou: <msg>` e reanalisa. Ambas contam para `MAX_FIX_ATTEMPTS`. Falhas de
+  `análise falhou: <msg>` e reanalisa. Ambas contam para `MAX_FIX_ATTEMPTS`; o limite de uso da
+  conta não conta (espera o reset, ver "Limite de uso (PER-20)"). Falhas de
   `create_sandbox`, `clone_branch`, commit e `post_comment` ainda falham o workflow.
 - **Sessão interrompida (PER-19):** queda do worker (o heartbeat para: `ActivityError` com
   `TimeoutType.HEARTBEAT`; `START_TO_CLOSE` continua sendo falha) ou parada planejada (SIGTERM: a
@@ -398,10 +402,37 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `graceful_shutdown_timeout` de 20 s; depois o SDK cancela as sessões, que encerram a IA e fazem
   commit e push elas mesmas (`wip: implementação|correção de <ID> (sessão interrompida)`) dentro do
   `stop_grace_period: 90s` do compose. Matar o worker sem SIGTERM cai no heartbeat timeout. Os
-  prompts mandam conferir `git log`/`git status` e continuar dos commits `wip`. Ainda sem o helper
-  (PER-20): `review_pull`, `implement_review_fix`, `generate_plan` e `resolve_conflicts`.
-  **Deploy PER-19:** muda a sequência do `ImplementIssueWorkflow` e do `ReviewIssueWorkflow` e
+  prompts mandam conferir `git log`/`git status` e continuar dos commits `wip`. Desde a PER-20,
+  `review_pull`, `implement_review_fix`, `generate_plan` e `resolve_conflicts` também passam pelo
+  helper. **Deploy PER-19:** muda a sequência do `ImplementIssueWorkflow` e do `ReviewIssueWorkflow` e
   registra a activity `stop_session`: só sem `implement-issue-*` ou `review-issue-*` rodando.
+- **Limite de uso (PER-20):** sessão que bate o limite de uso da conta, em qualquer etapa
+  (planejamento, implementação, análise, correção, resolução de conflito, review e correção da
+  review), espera o reset e se repete sozinha. **Detecção:** o Claude lê o stream-json
+  (`claude_stream.usage_limit`: sessão sem `result` de sucesso **e** `rate_limit_event` com
+  `status: "rejected"` ou texto de limite no `result`; `resets_at` do `|<epoch>` do texto ou do
+  `resetsAt` da janela rejeitada) e `ClaudeCodeProvider.check_usage_limit` levanta
+  `ProviderUsageLimit`, também quando o comando sai com erro; o Codex já levantava. Semanal e
+  crédito zerado com motivo próprio são da PER-44. **Política:** `USAGE_LIMIT` em
+  `INTERRUPTION_POLICIES` (`interruptions.py`), pelo tipo do erro, de qualquer provedor, contador
+  próprio `usage_limit` (não usa `MAX_INTERRUPTIONS`). Espera =
+  `max(resets_at + USAGE_LIMIT_MARGIN (2 min) - agora, USAGE_LIMIT_MIN_WAIT (15 min))`; `resets_at`
+  ausente ou além de `USAGE_LIMIT_MAX_AHEAD` (8 dias; ex.: milissegundos) = espera mínima. Cada
+  espera posta um aviso no Linear ("limite de uso atingido", id `workflow.uuid4()`) com o horário de
+  retomada no fuso `ALERT_TIMEZONE` (`RESUME_TIMEZONE`, resolvido no import; `%H:%M` no mesmo dia,
+  `%d/%m %H:%M` em outro) e como parar. A espera é um timer durável em fatias de
+  `ANSWER_POLL_INTERVAL` (1 h), conferindo o status da etapa a cada fatia: mover a issue para fora
+  para o workflow (`OUTCOME_STOPPED`; no planejamento, `PlanResult.stopped`) sem criar sandbox.
+  **Teto:** depois de `MAX_USAGE_LIMIT_WAITS = 3` esperas seguidas na mesma sessão, o 4º limite
+  pergunta no Linear em vez de esperar (a resposta zera o contador e repete); planejamento de issue
+  que não foi para In Planning não confere status durante a espera e falha nesse teto. Limite não
+  conta para `MAX_FIX_ATTEMPTS` nem `MAX_REVIEW_ROUNDS`. **Checkpoint `wip`** só nas sessões que
+  escrevem código (implementação, correção, correção da review); análise, resolução de conflito
+  (merge pela metade não vai para a branch), `generate_plan` (o push é do `commit_plan`) e
+  `review_pull` (só leitura) só repetem. O `PlanIssueWorkflow` herda de `SessionWorkflow` e ganha o
+  signal `human_answer` (o webhook sinaliza `plan-issue-<id>` também). **Deploy PER-20:** muda a
+  sequência do `PlanIssueWorkflow`, do `ImplementIssueWorkflow` e do `ReviewIssueWorkflow`: drenar
+  antes, sem nenhum `plan-issue-*`, `implement-issue-*` ou `review-issue-*` rodando.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
@@ -437,7 +468,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   prompts. Follow-ups: chave `lens + file + title` (sem a linha), título limitado a 200 caracteres. PR que não pode ser mergeada
   (conflito, branch protection) vira pergunta no Linear com o motivo, e a resposta reinicia a review.
   Depois de `MAX_REVIEW_ROUNDS = 3` rodadas seguidas sem merge (correção, sessão de review que
-  falha, testes vermelhos antes da review e `head_changed` contam)
+  falha, testes vermelhos antes da review e `head_changed` contam; o limite de uso da conta não conta)
   o workflow pergunta como seguir; a resposta zera o contador. Parar: mover a issue para fora de
   `In Review` (checado antes de cada rodada e na espera; `OUTCOME_STOPPED`, sem merge). Merge feito:
   issue vai para `Done`. A branch `factory/<ID>` não é apagada.

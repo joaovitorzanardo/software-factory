@@ -105,7 +105,7 @@ flowchart TD
     W -- "status mudou para To Do, ou issue<br/>criada / label adicionada<br/>fora de Backlog/Triage" --> P0
     W -- "status mudou para<br/>In Progress" --> I0
     W -- "status mudou para<br/>In Review" --> R0
-    W -- "reply num comentário" --> SIG(["signal human_answer para os<br/>workflows de implementação e review"])
+    W -- "reply num comentário" --> SIG(["signal human_answer para os<br/>workflows de planejamento, implementação e review"])
 
     subgraph PLAN["PlanIssueWorkflow"]
         P0[["Resolve o repo da issue"]] --> P0b["To Do → In Planning<br/>só se estiver em To Do"]
@@ -280,7 +280,7 @@ temporal operator namespace update --namespace default --retention 30d
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | worker | login SMTP (no Gmail, senha de app; exige 2FA); obrigatórias com `SMTP_HOST` |
 | `ALERT_EMAIL_FROM` | worker | remetente do aviso (default `SMTP_USERNAME`) |
 | `ALERT_EMAIL_TO` | worker | destinatário do aviso; obrigatória com `SMTP_HOST` |
-| `ALERT_TIMEZONE` | worker | fuso do horário do reset no email (default `America/Sao_Paulo`) |
+| `ALERT_TIMEZONE` | worker | fuso do horário do reset no email e no aviso de limite no Linear (default `America/Sao_Paulo`) |
 | `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
 | `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens e da config/credenciais de provedores (WAL; o worker e a CLI gravam, a `api` passará a gravar na PER-42; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
@@ -563,7 +563,7 @@ do tipo Backlog/Triage, iniciam o planejamento (issue criada em Backlog espera a
 **mudou para `In Progress`** iniciam a implementação e para **`In Review`** iniciam a review (se o mesmo evento adiciona a label e muda
 o status, vale só o planejamento). Status do tipo `canceled` inicia o cancelamento e `Paused`,
 a pausa (nessa ordem, antes de tudo). Issue que muda para um status `completed` inicia o desbloqueio dos dependentes (sem exigir label). Comentários criados como **reply** numa thread viram o signal `human_answer` do workflow de
-implementação ou de review da issue (`accepted`, ou `ignored` se não houver um rodando). Os demais eventos
+planejamento, implementação ou review da issue (`accepted`, ou `ignored` se não houver um rodando). Os demais eventos
 retornam 200 `{"status": "ignored"}`.
 Issues aceitas iniciam o workflow (`{"status": "accepted"}`, ou `"duplicate"` se já houver um
 rodando para a issue);
