@@ -1,0 +1,87 @@
+"""Servidor de teste do Temporal compartilhado pelos testes de uma classe.
+
+Subir um ``WorkflowEnvironment`` time-skipping custa ~0,55 s; com um por
+teste, os módulos de workflow passavam de um minuto. ``SharedTemporalTestCase``
+sobe um servidor por classe no ``setUpClass`` (com ``asyncio.run``, fora do
+event loop de cada teste) e entrega a cada teste um ``self.client`` próprio.
+
+Esse client anota o id de todo workflow que o teste inicia, e um cleanup
+termina os que ainda estiverem rodando. Sem isso, um workflow que fica vivo
+sem worker (``start_workflow`` sem esperar o resultado, um teste que falha no
+meio) prende o relógio do time-skipping, e o teste seguinte da classe que
+depende de pular o tempo fica parado até o timeout.
+
+Worker e task queue continuam sendo criados por teste.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+from typing import Any, ClassVar
+
+from temporalio.client import (
+    Client,
+    Interceptor,
+    OutboundInterceptor,
+    StartWorkflowInput,
+    WorkflowHandle,
+)
+from temporalio.service import RPCError
+from temporalio.testing import WorkflowEnvironment
+
+
+class _StartedWorkflows(Interceptor):
+    """Anota o id de cada workflow iniciado com sucesso pelo client."""
+
+    def __init__(self) -> None:
+        self.ids: list[str] = []
+
+    def intercept_client(self, next: OutboundInterceptor) -> OutboundInterceptor:
+        return _StartedWorkflowsOutbound(next, self.ids)
+
+
+class _StartedWorkflowsOutbound(OutboundInterceptor):
+    def __init__(self, next: OutboundInterceptor, ids: list[str]) -> None:
+        super().__init__(next)
+        self._ids = ids
+
+    async def start_workflow(self, input: StartWorkflowInput) -> WorkflowHandle[Any, Any]:
+        handle = await super().start_workflow(input)
+        self._ids.append(input.id)
+        return handle
+
+
+class SharedTemporalTestCase(unittest.IsolatedAsyncioTestCase):
+    """Um servidor time-skipping por classe; client e cleanup por teste.
+
+    Subclasses que sobrescreverem ``setUpClass`` ou ``asyncSetUp`` chamam
+    ``super()``.
+    """
+
+    env: ClassVar[WorkflowEnvironment]
+    client: Client
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        env = asyncio.run(WorkflowEnvironment.start_time_skipping())
+        cls.env = env
+        cls.addClassCleanup(lambda: asyncio.run(env.shutdown()))
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        started = _StartedWorkflows()
+        config = self.env.client.config()
+        # Mantém os interceptors do ambiente: o de time-skipping está entre eles.
+        config["interceptors"] = [*config["interceptors"], started]
+        self.client = Client(**config)
+        self.addAsyncCleanup(self._terminate_started, started)
+
+    async def _terminate_started(self, started: _StartedWorkflows) -> None:
+        for workflow_id in started.ids:
+            try:
+                await self.client.get_workflow_handle(workflow_id).terminate("fim do teste")
+            except RPCError:
+                # Workflow já encerrado.
+                pass
