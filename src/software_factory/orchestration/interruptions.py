@@ -125,15 +125,6 @@ def _usable_reset(error: ActivityError, now: datetime) -> datetime | None:
     return reset if reset <= now + USAGE_LIMIT_MAX_AHEAD else None
 
 
-def usage_limit_wait(error: ActivityError, now: datetime) -> timedelta:
-    """Até o reset mais a margem, nunca menos que `USAGE_LIMIT_MIN_WAIT`; sem reset utilizável,
-    a espera mínima."""
-    reset = _usable_reset(error, now)
-    if reset is None:
-        return USAGE_LIMIT_MIN_WAIT
-    return max(reset + USAGE_LIMIT_MARGIN - now, USAGE_LIMIT_MIN_WAIT)
-
-
 @dataclass(frozen=True)
 class LimitStep:
     """O que fazer depois de um limite de uso: `failover_to` (repete já, sem contar) ou esperar
@@ -173,12 +164,12 @@ def usage_limit_notice(
     stage: str,
     now: datetime,
     *,
-    known_reset: bool | None = None,
+    known_reset: bool,
     blocked: tuple[str, ...] = (),
 ) -> str:
     """O aviso no Linear com o horário de retomada no fuso `RESUME_TIMEZONE`. `known_reset`:
-    a retomada é o reset informado (None: deduz do erro). Com mais de um bloqueado, lista os
-    provedores sem crédito."""
+    a retomada é o reset informado; senão, uma nova tentativa a cada `CREDIT_RETRY_INTERVAL`.
+    Com mais de um bloqueado, lista os provedores sem crédito."""
     info = _limit_details(error)
     provider = info.provider or "do provedor"
     local = resume_at.astimezone(RESUME_TIMEZONE)
@@ -187,21 +178,15 @@ def usage_limit_notice(
     zone = RESUME_TIMEZONE_NAME
     head = f"**software-factory: limite de uso atingido.** A sessão de {stage} parou"
     head += _REASON_TEXT[info.reason].format(provider=provider)
-    error_reset = _usable_reset(error, now) is not None
-    legacy = known_reset is None  # chamada sem a consulta de provedores
-    if known_reset is None:
-        known_reset = error_reset
-    if not error_reset and info.reason != LimitReason.API_CREDIT:
+    if _usable_reset(error, now) is None and info.reason != LimitReason.API_CREDIT:
         head += ", que não informou o horário do reset"
     if len(blocked) > 1:
         names = ", ".join(provider_label(p) for p in blocked)
         head += f". Nenhum provedor configurado tem crédito agora ({names})"
     if known_reset:
         return f"{head}. Retomo sozinho às {hour} ({zone}), depois do reset, sem contar tentativa."
-    if not legacy:
-        minutes = int(CREDIT_RETRY_INTERVAL.total_seconds() // 60)
-        return f"{head}. Tento de novo às {hour} ({zone}) e a cada {minutes} min, sem contar tentativa."
-    return f"{head}. Tento de novo às {hour} ({zone}), sem contar tentativa."
+    minutes = int(CREDIT_RETRY_INTERVAL.total_seconds() // 60)
+    return f"{head}. Tento de novo às {hour} ({zone}) e a cada {minutes} min, sem contar tentativa."
 
 
 _REASON_TEXT = {
@@ -223,8 +208,6 @@ USAGE_LIMIT = InterruptionPolicy(
     "usage_limit",
     "a conta do provedor bateu o limite de uso",
     detect=_is_usage_limit,
-    wait=usage_limit_wait,
-    notice=usage_limit_notice,
     counter="usage_limit",
     limit=MAX_USAGE_LIMIT_WAITS + 1,
     consults_providers=True,

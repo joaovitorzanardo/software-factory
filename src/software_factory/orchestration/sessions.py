@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TypeVar
 
 from temporalio import workflow
@@ -32,6 +32,8 @@ with workflow.unsafe.imports_passed_through():
         ImplementRequest,
         MoveIssueRequest,
         PlanIssueInput,
+        ProviderAvailability,
+        ProviderAvailabilityRequest,
         RepoTarget,
         ResolveConflictsRequest,
         RunTestsRequest,
@@ -43,10 +45,16 @@ with workflow.unsafe.imports_passed_through():
     )
     # Passa pelo sandbox: os testes trocam SESSION_HEARTBEAT_TIMEOUT e INTERRUPTION_POLICIES.
     from software_factory.orchestration.interruptions import (
+        USAGE_LIMIT,
         InterruptionPolicy,
+        LimitStep,
         SessionInterruption,
+        classify,
         execute_session,
+        usage_limit_notice,
+        usage_limit_step,
     )
+    from software_factory.providers.base import parse_usage_limit
 
 T = TypeVar("T")
 
@@ -234,12 +242,36 @@ class SessionWorkflow:
         )
 
     async def _create_sandbox(self, issue: PlanIssueInput) -> str:
+        """Cria o sandbox da sessão. Sem nenhum provedor elegível com crédito (limite gravado por
+        outra sessão), vira `SessionInterruption(USAGE_LIMIT)`: o `_with_interruptions` pausa."""
+        try:
+            return await workflow.execute_activity(
+                "create_sandbox",
+                issue.issue_id,
+                start_to_close_timeout=timedelta(minutes=3),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+                result_type=str,
+            )
+        except ActivityError as error:
+            if classify(error, (USAGE_LIMIT,)) is None:
+                raise
+            raise SessionInterruption(USAGE_LIMIT, error) from error
+
+    async def _provider_availability(self, error: ActivityError) -> ProviderAvailability:
+        """Qual provedor está elegível depois do limite em `error` (lê limites e config)."""
+        cause = error.cause
+        info = parse_usage_limit(cause) if isinstance(cause, ApplicationError) else None
+        request = ProviderAvailabilityRequest(
+            failed_provider=info.provider if info else None,
+            failed_reason=str(info.reason) if info else "unknown",
+            failed_resets_at=info.resets_at if info else None,
+        )
         return await workflow.execute_activity(
-            "create_sandbox",
-            issue.issue_id,
-            start_to_close_timeout=timedelta(minutes=3),
-            retry_policy=RetryPolicy(maximum_attempts=3),
-            result_type=str,
+            "provider_availability",
+            request,
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=STATUS_CHECK_RETRY,
+            result_type=ProviderAvailability,
         )
 
     async def _clone_branch(
@@ -414,51 +446,129 @@ class SessionWorkflow:
 
         Por interrupção: conta no contador da política; na `policy.limit`-ésima seguida, pergunta
         no Linear em vez de esperar (sem `state`, falha o workflow) e a resposta zera o contador.
-        Senão avisa no Linear se a política pedir (limite de uso: o horário de retomada) e espera
-        o que ela mandar, conferindo a cada `ANSWER_POLL_INTERVAL` se a issue segue em `state`.
+        Senão avisa no Linear se a política pedir e espera o que ela mandar, conferindo a cada
+        `ANSWER_POLL_INTERVAL` se a issue segue em `state`.
+
+        Limite de uso (`consults_providers`, PER-41): consulta `provider_availability`. Com
+        provedor elegível, repete já (failover), sem aviso e sem contar. Sem nenhum, espera o
+        menor reset (conta no teto) ou, se algum bloqueado não informou reset, espera em
+        intervalos de `CREDIT_RETRY_INTERVAL` sem teto e com um aviso só por pausa.
         None = a issue saiu de `state` durante a pergunta ou a espera (parou)."""
         counts: dict[str, int] = {}
+        credit_paused = False
         while True:
             try:
                 return await body()
             except SessionInterruption as interruption:
                 policy = interruption.policy
-                counts[policy.counter] = counts.get(policy.counter, 0) + 1
-                n = counts[policy.counter]
                 workflow.logger.warning(
                     "%s: sessão de %s interrompida (%s)", issue.identifier, stage, policy.name
                 )
-                if n >= policy.limit:
-                    if state is None:
-                        raise ApplicationError(
-                            f"{issue.identifier}: sessão de {stage} interrompida {n} vezes"
-                            f" seguidas ({policy.label})",
-                            non_retryable=True,
-                        ) from interruption
-                    question = interruption_question(stage, policy, n, state)
-                    label = f"Sessão de {stage} interrompida {n} vezes seguidas"
-                    if not await self._ask(issue, question, state, label=label):
-                        return None
-                    counts[policy.counter] = 0
-                    continue
                 now = workflow.now()
-                wait = policy.wait(interruption.error, now)
-                if policy.notice is not None:
-                    text = policy.notice(interruption.error, now + wait, stage, now)
-                    if state is not None:
-                        text += f"\n\n_Para parar, mova a issue para fora de {state}._"
-                    await workflow.execute_activity(
-                        "post_comment",
-                        CommentRequest(issue.issue_id, str(workflow.uuid4()), text),
-                        start_to_close_timeout=timedelta(seconds=30),
-                        retry_policy=RetryPolicy(maximum_attempts=5),
-                        result_type=str,
+                if policy.consults_providers:
+                    availability = await self._provider_availability(interruption.error)
+                    now = workflow.now()
+                    step = usage_limit_step(availability, now)
+                    if step.failover_to is not None:
+                        workflow.logger.info(
+                            "%s: failover from %s para %s na sessão de %s",
+                            issue.identifier,
+                            availability.failover_from,
+                            step.failover_to,
+                            stage,
+                        )
+                        continue
+                    if step.capped:
+                        credit_paused = False
+                        asked = await self._count_interruption(
+                            issue, state, stage, policy, counts, interruption
+                        )
+                        if asked is None:
+                            return None
+                        if asked:
+                            continue
+                        await self._post_pause_notice(issue, state, interruption, stage, now, step, availability)
+                    elif not credit_paused:
+                        credit_paused = True
+                        await self._post_pause_notice(issue, state, interruption, stage, now, step, availability)
+                    wait = step.wait
+                else:
+                    asked = await self._count_interruption(
+                        issue, state, stage, policy, counts, interruption
                     )
+                    if asked is None:
+                        return None
+                    if asked:
+                        continue
+                    wait = policy.wait(interruption.error, now)
+                    if policy.notice is not None:
+                        text = policy.notice(interruption.error, now + wait, stage, now)
+                        await self._post_notice(issue, state, text)
                 if not await self._sleep_in_state(issue, state, wait):
                     workflow.logger.info(
                         "%s saiu de %s durante a espera; para", issue.identifier, state
                     )
                     return None
+
+    async def _count_interruption(
+        self,
+        issue: PlanIssueInput,
+        state: str | None,
+        stage: str,
+        policy: InterruptionPolicy,
+        counts: dict[str, int],
+        interruption: SessionInterruption,
+    ) -> bool | None:
+        """Conta a interrupção; na `policy.limit`-ésima seguida pergunta no Linear (sem `state`,
+        falha o workflow). True = perguntou e a resposta zerou o contador (repetir já); False =
+        abaixo do teto; None = a issue saiu de `state` durante a pergunta."""
+        counts[policy.counter] = counts.get(policy.counter, 0) + 1
+        n = counts[policy.counter]
+        if n < policy.limit:
+            return False
+        if state is None:
+            raise ApplicationError(
+                f"{issue.identifier}: sessão de {stage} interrompida {n} vezes"
+                f" seguidas ({policy.label})",
+                non_retryable=True,
+            ) from interruption
+        question = interruption_question(stage, policy, n, state)
+        label = f"Sessão de {stage} interrompida {n} vezes seguidas"
+        if not await self._ask(issue, question, state, label=label):
+            return None
+        counts[policy.counter] = 0
+        return True
+
+    async def _post_pause_notice(
+        self,
+        issue: PlanIssueInput,
+        state: str | None,
+        interruption: SessionInterruption,
+        stage: str,
+        now: datetime,
+        step: LimitStep,
+        availability: ProviderAvailability,
+    ) -> None:
+        text = usage_limit_notice(
+            interruption.error,
+            now + step.wait,
+            stage,
+            now,
+            known_reset=step.known_reset,
+            blocked=availability.blocked,
+        )
+        await self._post_notice(issue, state, text)
+
+    async def _post_notice(self, issue: PlanIssueInput, state: str | None, text: str) -> None:
+        if state is not None:
+            text += f"\n\n_Para parar, mova a issue para fora de {state}._"
+        await workflow.execute_activity(
+            "post_comment",
+            CommentRequest(issue.issue_id, str(workflow.uuid4()), text),
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=5),
+            result_type=str,
+        )
 
     async def _sleep_in_state(
         self, issue: PlanIssueInput, state: str | None, wait: timedelta

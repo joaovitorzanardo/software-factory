@@ -467,18 +467,21 @@ class SandboxActivities:
         assert self.registry is not None
         choice = await asyncio.to_thread(self._choose)
         if choice.provider is None:
+            # O erro descreve o limite do primeiro bloqueado (o reset dele, não o menor): o
+            # workflow consulta `provider_availability`, que acha o menor entre todos.
             first = choice.blocked[0]
-            reason = LimitReason.UNKNOWN
+            reason, resets_at = LimitReason.UNKNOWN, None
             if self.limit_store is not None:
                 try:
                     limit = await asyncio.to_thread(
                         self.limit_store.active, first, datetime.now(UTC)
                     )
-                    reason = limit.reason if limit is not None else reason
+                    if limit is not None:
+                        reason, resets_at = limit.reason, limit.resets_at
                 except Exception:
                     activity.logger.warning("falha ao ler o limite do provedor", exc_info=True)
             raise usage_limit_error(
-                first, choice.resets_at, "nenhum provedor elegível com crédito", reason=reason
+                first, resets_at, "nenhum provedor elegível com crédito", reason=reason
             )
         provider = await asyncio.to_thread(self.registry.build, choice.provider)
         if choice.failover_from is not None:

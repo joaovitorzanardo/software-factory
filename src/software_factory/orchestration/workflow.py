@@ -198,15 +198,9 @@ class PlanIssueWorkflow(SessionWorkflow):
     async def _plan_once(self, issue: PlanIssueInput, target: RepoTarget) -> tuple[str, str, str]:
         """Um sandbox por sessão: cria, clona, gera o plano, commita em factory/<issue> e sempre
         destrói. Devolve (plano, branch, sandbox_id). Limite de uso ou queda do worker no
-        `generate_plan` levanta `SessionInterruption` (sem checkpoint: o push é do
-        `commit_plan`)."""
-        sandbox_id: str = await workflow.execute_activity(
-            "create_sandbox",
-            issue.issue_id,
-            start_to_close_timeout=timedelta(minutes=3),
-            retry_policy=RetryPolicy(maximum_attempts=3),
-            result_type=str,
-        )
+        `generate_plan`, ou nenhum provedor elegível no `create_sandbox`, levanta
+        `SessionInterruption` (sem checkpoint: o push é do `commit_plan`)."""
+        sandbox_id = await self._create_sandbox(issue)
         try:
             await workflow.execute_activity(
                 "clone_repo",

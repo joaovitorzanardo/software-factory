@@ -24,7 +24,6 @@ from software_factory.orchestration.interruptions import (
     LimitStep,
     usage_limit_notice,
     usage_limit_step,
-    usage_limit_wait,
 )
 from software_factory.orchestration.models import ProviderAvailability
 from software_factory.providers.base import CREDIT_RETRY_INTERVAL
@@ -139,32 +138,12 @@ class UsageLimitTests(unittest.TestCase):
         error = usage_limit_error("codex", None, "x", reason=LimitReason.FIVE_HOUR)
         self.assertIs(classify(activity_error(error)), USAGE_LIMIT)
 
-    def test_wait_until_reset_plus_margin(self) -> None:
-        resets = int((NOW + timedelta(hours=2)).timestamp())
-        self.assertEqual(usage_limit_wait(limit_error(resets), NOW), timedelta(hours=2, minutes=2))
-
-    def test_wait_past_or_missing_resets_at_uses_minimum(self) -> None:
-        self.assertEqual(
-            usage_limit_wait(limit_error(int(NOW.timestamp()) - 60), NOW), timedelta(minutes=15)
-        )
-        self.assertEqual(usage_limit_wait(limit_error(None), NOW), timedelta(minutes=15))
-
-    def test_wait_far_future_resets_at_uses_minimum(self) -> None:
-        self.assertEqual(
-            usage_limit_wait(limit_error(int(NOW.timestamp()) * 1000), NOW), timedelta(minutes=15)
-        )
-
-    def test_malformed_details_use_minimum(self) -> None:
-        bad = activity_error(
-            ApplicationError("x", "não é dict", type="ProviderUsageLimit", non_retryable=True)
-        )
-        self.assertEqual(usage_limit_wait(bad, NOW), timedelta(minutes=15))
+    def test_malformed_details_notice_is_generic(self) -> None:
         empty = activity_error(ApplicationError("x", type="ProviderUsageLimit"))
-        self.assertEqual(usage_limit_wait(empty, NOW), timedelta(minutes=15))
-        self.assertIn("conta do provedor", usage_limit_notice(empty, NOW, "review", NOW))
+        self.assertIn("conta do provedor", usage_limit_notice(empty, NOW, "review", NOW, known_reset=False))
 
     def test_notice_shows_resume_time_in_alert_timezone(self) -> None:
-        text = usage_limit_notice(limit_error(1), NOW + timedelta(hours=2), "implementação", NOW)
+        text = usage_limit_notice(limit_error(1), NOW + timedelta(hours=2), "implementação", NOW, known_reset=True)
         self.assertIn("às 14:00 (America/Sao_Paulo)", text)  # 17:00 UTC = 14:00 BRT
         self.assertIn("sessão de implementação", text)
         self.assertIn("conta claude", text)
@@ -178,22 +157,22 @@ class UsageLimitTests(unittest.TestCase):
         self.assertEqual((tz, name), (UTC, "UTC"))
 
     def test_notice_other_day_shows_date(self) -> None:
-        text = usage_limit_notice(limit_error(1), NOW + timedelta(days=1, hours=2), "review", NOW)
+        text = usage_limit_notice(limit_error(1), NOW + timedelta(days=1, hours=2), "review", NOW, known_reset=True)
         self.assertIn("às 03/12 14:00", text)
 
     def test_notice_without_resets_at_says_so(self) -> None:
-        text = usage_limit_notice(limit_error(None), NOW + timedelta(minutes=15), "review", NOW)
+        text = usage_limit_notice(limit_error(None), NOW + timedelta(minutes=30), "review", NOW, known_reset=False)
         self.assertIn("não informou o horário do reset", text)
 
     def test_notice_five_hour_says_window(self) -> None:
-        text = usage_limit_notice(limit_error(1), NOW + timedelta(hours=2), "implementação", NOW)
+        text = usage_limit_notice(limit_error(1), NOW + timedelta(hours=2), "implementação", NOW, known_reset=True)
         self.assertIn("parou no limite da janela de 5 horas da conta claude", text)
 
     def test_notice_old_error_without_reason_keeps_generic_text(self) -> None:
         old = activity_error(
             ApplicationError("x", {"provider": "claude", "resets_at": None}, type="ProviderUsageLimit")
         )
-        text = usage_limit_notice(old, NOW + timedelta(minutes=15), "review", NOW)
+        text = usage_limit_notice(old, NOW + timedelta(minutes=30), "review", NOW, known_reset=False)
         self.assertIn("parou no limite de uso da conta claude, que não informou", text)
 
     def test_seven_day_wait_goes_to_reset_and_notice_says_weekly(self) -> None:
@@ -202,8 +181,11 @@ class UsageLimitTests(unittest.TestCase):
         error = activity_error(
             usage_limit_error("claude", int(reset.timestamp()), "x", reason=LimitReason.SEVEN_DAY)
         )
-        self.assertEqual(usage_limit_wait(error, now), reset + USAGE_LIMIT_MARGIN - now)
-        self.assertIn("limite semanal da conta claude", usage_limit_notice(error, reset, "implementação", now))
+        step = usage_limit_step(availability(resets_at=reset), now)
+        self.assertEqual(step.wait, reset + USAGE_LIMIT_MARGIN - now)
+        text = usage_limit_notice(error, reset, "implementação", now, known_reset=step.known_reset)
+        self.assertIn("limite semanal da conta claude", text)
+        self.assertIn("Retomo sozinho", text)
 
     def test_api_credit_notice_says_credit_and_retries_every_interval(self) -> None:
         error = activity_error(usage_limit_error("claude", None, "x", reason=LimitReason.API_CREDIT))
