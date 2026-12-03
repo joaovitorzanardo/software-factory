@@ -220,6 +220,7 @@ src/software_factory/
     reconcile_workflow.py   # ReconcileIssuesWorkflow (id reconcile-issues), iniciado no startup do servidor
     worker.py         # entrypoint `software-factory-worker`
 tests/                # unittest; payloads.py tem fixtures no formato do Linear
+  parallel.py         # `python3 -m tests.parallel`: divide a suíte em N processos unittest (só stdlib)
   temporal_env.py     # SharedTemporalTestCase: servidor de teste do Temporal por classe; termina no fim de cada teste os workflows que ele iniciou; isolated_client() para cancelamentos com activity em voo
 ```
 
