@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -121,3 +122,34 @@ class ProviderStoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_expires_at_round_trip(self):
+        when = datetime(2027, 1, 2, 3, 4, 5, tzinfo=UTC)
+        self.store.set_credential("claude", CredentialKind.ACCOUNT, "k", expires_at=when)
+        self.assertEqual(self.store.get_credential("claude").expires_at, when)
+
+    def test_paste_clears_expires_at(self):
+        when = datetime.now(UTC) + timedelta(days=1)
+        self.store.set_credential("claude", CredentialKind.ACCOUNT, "k", expires_at=when)
+        self.store.set_credential("claude", CredentialKind.ACCOUNT, "k2")
+        self.assertIsNone(self.store.get_credential("claude").expires_at)
+
+    def test_old_db_gets_expires_at_column(self):
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute("DROP TABLE provider_credentials")
+            conn.execute(
+                "CREATE TABLE provider_credentials(provider TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+                "ciphertext TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO provider_credentials VALUES (?, ?, ?, ?)",
+                ("claude", "api_key", SecretBox(KEY).encrypt("antigo"), "2026-01-01T00:00:00+00:00"),
+            )
+        store = ProviderStore(self.path, SecretBox(KEY))
+        stored = store.get_credential("claude")
+        self.assertEqual(stored.value, "antigo")
+        self.assertIsNone(stored.expires_at)
+
+    def test_can_write(self):
+        self.assertFalse(ProviderStore(self.path, None).can_write())
+        self.assertTrue(self.store.can_write())

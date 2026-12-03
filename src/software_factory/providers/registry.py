@@ -1,5 +1,6 @@
 """Escolha do provedor de IA e das credenciais: o ambiente vence o banco."""
 
+from datetime import datetime
 from pathlib import Path
 
 from software_factory.providers.base import AIProvider, not_configured_error
@@ -72,7 +73,7 @@ class ProviderRegistry:
         stored = self.store.get_credential(provider)
         if stored is None:
             return None
-        return Credential(provider, stored.kind, CredentialSource.STORE, stored.value)
+        return Credential(provider, stored.kind, CredentialSource.STORE, stored.value, stored.expires_at)
 
     def _refuse_env(self, provider: str) -> None:
         if self.credentials.manages(provider):
@@ -81,11 +82,23 @@ class ProviderRegistry:
                 "remova a variável para gerenciá-la pelo banco"
             )
 
-    def set_credential(self, provider: str, kind: CredentialKind, value: str) -> None:
+    def ensure_writable(self, provider: str) -> None:
+        """Levanta `EnvManagedCredential` (env) ou `MasterKeyMissing` (sem chave) antes de gravar."""
+        self._refuse_env(provider)
+        if not self.store.can_write():
+            raise MasterKeyMissing("FACTORY_CREDENTIALS_KEY não está definida")
+
+    def set_credential(
+        self,
+        provider: str,
+        kind: CredentialKind,
+        value: str,
+        expires_at: datetime | None = None,
+    ) -> None:
         self._refuse_env(provider)
         if provider == "codex" and kind is CredentialKind.ACCOUNT:
             validate_codex_account(value)
-        self.store.set_credential(provider, kind, value)
+        self.store.set_credential(provider, kind, value, expires_at)
 
     def delete_credential(self, provider: str) -> bool:
         self._refuse_env(provider)

@@ -1,10 +1,11 @@
 """Status de cada provedor para a API: credencial, último teste, janela e limite (função pura).
 
-Nenhum tipo de credencial atual expõe data de expiração: "expirada" vem só de um teste de
-conexão recusado (401/403) da mesma credencial (mesma impressão digital).
+"Expirada" vem da data de expiração da credencial (sign-in pela API) já vencida, ou de um teste
+de conexão recusado (401/403) da mesma credencial (mesma impressão digital).
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 from software_factory.orchestration.token_usage import WindowSample, provider_label
@@ -38,6 +39,7 @@ class ProviderView:
     limit: ProviderLimit | None
     last_test: ConnectionTest | None  # só o teste da credencial atual
     error: str | None
+    expires_at: datetime | None = None
 
 
 def _role(provider: str, config: ProviderConfig) -> str | None:
@@ -57,6 +59,7 @@ def provider_view(
     last_test: ConnectionTest | None,
     window: WindowSample | None,
     limit: ProviderLimit | None,
+    now: datetime,
 ) -> ProviderView:
     if credential is not None and last_test is not None:
         if last_test.fingerprint != fingerprint(credential):
@@ -65,6 +68,8 @@ def provider_view(
         last_test = None
     if credential is None:
         status = ProviderStatus.DISCONNECTED
+    elif credential.expires_at is not None and credential.expires_at <= now:
+        status = ProviderStatus.EXPIRED
     elif last_test is not None and not last_test.ok:
         status = ProviderStatus.EXPIRED if last_test.auth_error else ProviderStatus.TEST_FAILED
     else:
@@ -84,4 +89,5 @@ def provider_view(
         limit=limit,
         last_test=last_test,
         error=credential_error,
+        expires_at=credential.expires_at if credential else None,
     )

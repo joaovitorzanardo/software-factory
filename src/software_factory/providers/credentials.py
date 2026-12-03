@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -28,6 +29,7 @@ class Credential:
     kind: CredentialKind
     source: CredentialSource
     value: str = field(repr=False)
+    expires_at: datetime | None = None  # o env não tem data
 
 
 @dataclass(frozen=True)

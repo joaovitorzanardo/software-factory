@@ -70,6 +70,7 @@ def _view_json(view: ProviderView) -> dict[str, Any]:
         "managed_by_env": view.managed_by_env,
         "account": view.account,
         "plan": view.plan,
+        "expires_at": view.expires_at.astimezone(UTC).isoformat() if view.expires_at else None,
         "window": (
             {"utilization": view.window.last, "resets_at": _iso(view.window.resets_at)}
             if view.window
@@ -177,6 +178,7 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
                 backend.tests.last(provider),
                 backend.tokens.latest_window(provider, now),
                 backend.limits.active(provider, now),
+                now,
             )
         )
 

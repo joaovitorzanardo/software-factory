@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from temporalio.exceptions import ApplicationError
@@ -10,7 +11,7 @@ from software_factory.providers.base import PROVIDER_NOT_CONFIGURED
 from software_factory.providers.claude_code import ClaudeCodeProvider
 from software_factory.providers.codex import CodexProvider
 from software_factory.providers.codex_auth import CodexAuthFile, StoredCodexAuth
-from software_factory.providers.config_store import ProviderConfig
+from software_factory.providers.config_store import MasterKeyMissing, ProviderConfig
 from software_factory.providers.credentials import CredentialKind, CredentialSource, EnvCredentials
 from software_factory.providers.registry import EnvManagedCredential, ProviderRegistry
 from tests.provider_fixtures import TEST_KEY, registry_for
@@ -141,3 +142,20 @@ class TestProviderRegistry(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_credential_carries_expires_at(self) -> None:
+        reg = registry_for(SETTINGS)
+        when = datetime.now(UTC) + timedelta(days=1)
+        reg.set_credential("claude", CredentialKind.ACCOUNT, "tok", when)
+        self.assertEqual(reg.credential("claude").expires_at, when)
+
+    def test_ensure_writable_env_raises(self) -> None:
+        reg = registry_for(with_env(claude_code_oauth_token="x"))
+        with self.assertRaises(EnvManagedCredential):
+            reg.ensure_writable("claude")
+
+    def test_ensure_writable_without_key_raises(self) -> None:
+        reg = registry_for(replace(SETTINGS, credentials_key=None))
+        with self.assertRaises(MasterKeyMissing):
+            reg.ensure_writable("claude")
+        registry_for(SETTINGS).ensure_writable("claude")
