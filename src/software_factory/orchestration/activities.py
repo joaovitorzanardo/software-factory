@@ -50,6 +50,12 @@ READ_ONLY_REPO_NOTE = (
     "PYTEST_ADDOPTS='-p no:cacheprovider'`); erros \"Read-only file system\" vêm do sandbox, "
     "não do código — não os trate como causa da falha."
 )
+# Sessões repetidas depois de uma interrupção (PER-19) continuam dos checkpoints `wip`.
+RESUME_NOTE = (
+    "A branch pode ter trabalho parcial de uma sessão interrompida (commits `wip: ...`). "
+    "Antes de começar, confira `git log`, `git status` e o diff contra o plano, e continue "
+    "de onde parou, sem refazer o que já está feito."
+)
 PROMPT_PATH = "/home/user/prompt.md"
 IMPLEMENT_PROMPT_PATH = "/home/user/implement-prompt.md"
 ANALYZE_PROMPT_PATH = "/home/user/analyze-prompt.md"
@@ -143,8 +149,7 @@ def build_implement_prompt(
 - Faça um commit local por tarefa concluída.
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
 - {PROTECTED_AGENT_CONFIG}
-- Pode haver trabalho parcial de uma tentativa anterior: confira `git log` e `git status`
-  antes de começar e continue de onde parou.
+- {RESUME_NOTE}
 - Não faça perguntas; termine com um resumo do que foi implementado.
 - Respeite as decisões da pessoa listadas abaixo, se houver.
 
@@ -208,6 +213,9 @@ def build_analyze_prompt(request: AnalyzeRequest, test_command: str) -> str:
     return f"""Os testes do repo falharam depois da implementação da issue abaixo. Ache a causa raiz e planeje a correção.
 
 O repositório está em `{REPO_DIR}`: rode `git` e os testes lá. {READ_ONLY_REPO_NOTE}
+A branch pode ter trabalho parcial de uma sessão interrompida (commits `wip: ...`): confira
+`git log` e o diff contra o plano original antes de investigar; o objetivo continua sendo achar
+a causa raiz da falha.
 
 1. Use a skill `systematic-debugging` para achar a **causa raiz** da falha, seguindo as fases de
    investigação. Pode rodar `{test_command}` e qualquer outro comando. **Não corrija nada no
@@ -242,6 +250,7 @@ def build_fix_prompt(request: FixRequest, test_command: str) -> str:
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
 - {_NO_TEST_TAMPERING}
 - {PROTECTED_AGENT_CONFIG}
+- {RESUME_NOTE}
 - Respeite as decisões da pessoa listadas abaixo, se houver.
 - Não faça perguntas; termine com um resumo do que foi corrigido.
 

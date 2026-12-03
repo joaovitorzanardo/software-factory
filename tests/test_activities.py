@@ -32,6 +32,7 @@ from software_factory.orchestration.activities import (
     IMPLEMENT_PROMPT_PATH,
     QUESTION_PATH,
     REPO_DIR,
+    RESUME_NOTE,
     SandboxActivities,
     ANALYZE_ACCESS,
     WRITE_ACCESS,
@@ -439,6 +440,19 @@ class TestBuildImplementPrompt(unittest.TestCase):
         self.assertIn("Decisões da pessoa", prompt)
         self.assertIn("liberei o arquivo", prompt)
         self.assertNotIn("Decisões da pessoa", build_implement_prompt(ISSUE, "make test"))
+
+
+class TestResumeNote(unittest.TestCase):
+    def test_implement_prompt_has_resume_note(self) -> None:
+        self.assertIn(RESUME_NOTE, build_implement_prompt(ISSUE, "pytest"))
+
+    def test_fix_prompt_has_resume_note(self) -> None:
+        request = FixRequest("sbx-1", ISSUE, "análise", "plano", TARGET)
+        self.assertIn(RESUME_NOTE, build_fix_prompt(request, "pytest"))
+
+    def test_analyze_prompt_mentions_wip_commits(self) -> None:
+        request = AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET)
+        self.assertIn("wip: ...", build_analyze_prompt(request, "pytest"))
 
 
 class TestFixPrompts(unittest.TestCase):
