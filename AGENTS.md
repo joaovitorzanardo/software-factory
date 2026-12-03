@@ -45,6 +45,7 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 - Ao mudar comandos, stack ou comportamento, atualize `README.md` e `docs/architecture.md`.
 - Limite de cada provedor (motivos `five_hour`/`seven_day`/`api_credit`/`unknown`) fica em `provider_limits` no `TOKEN_USAGE_DB`; gravado e limpo só por `_run_session` (`providers/limit_store.py`).
 - Provedor de cada sessão sai de `choose_provider` (`providers/selection.py`: config + `provider_limits`); limite sem `resetsAt` vira espera indefinida a cada `CREDIT_RETRY_INTERVAL`, sem teto.
+- API de provedores em `/api/providers` (`providers/http_api.py`), ligada por `FACTORY_API_TOKEN` (Bearer); nunca devolve segredo e nunca renova o auth.json do Codex.
 - Docs, comentários de issue e commits em português.
 
 ## Git

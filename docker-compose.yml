@@ -67,6 +67,11 @@ services:
     # Os dois processos gravam no mesmo SQLite (WAL exige o mesmo host e volume local).
     volumes:
       - token-data:/data
+      # Com FACTORY_API_TOKEN, a API de provedores lê as credenciais do ambiente: o CODEX_AUTH_FILE
+      # do .env vale para os dois processos e precisa existir aqui também (senão a api não sobe).
+      # A API só lê o auth.json (nunca renova); a montagem é gravável porque a checagem do
+      # CODEX_AUTH_FILE é a mesma do worker.
+      - ./secrets/codex:/codex
     ports:
       - "${PORT:-8000}:8000"
     healthcheck:

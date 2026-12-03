@@ -127,8 +127,8 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 src/software_factory/
   __init__.py         # __version__
   __main__.py         # entrypoint (script `software-factory`): carrega .env e sobe o uvicorn
-  api.py              # create_app(): FastAPI com /health e routers
-  config.py           # Settings (webhook) e FactorySettings (worker) lidas de env
+  api.py              # create_app(): FastAPI com /health e routers (+ /api/providers com FACTORY_API_TOKEN)
+  config.py           # Settings (webhook + API de provedores) e FactorySettings (worker) lidas de env
   storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
@@ -156,6 +156,10 @@ src/software_factory/
     selection.py      # choose_provider, ProviderChoice: provedor elegível pela config e pelos limites (PER-41)
     limit_store.py    # ProviderLimitStore (SQLite: provider_limits, o limite atual de cada provedor), ProviderLimit
     config_store.py   # ProviderStore (SQLite: provider_config e provider_credentials cifradas), ProviderConfig, MasterKeyMissing
+    test_store.py     # ProviderTestStore (SQLite: provider_tests, o último teste de conexão de cada provedor), ConnectionTest
+    connection_test.py  # test_connection (chamada leve direto no provedor, sem renovar o auth.json), mask, fingerprint, credential_text
+    status.py         # provider_view (pura): ProviderStatus e ProviderView a partir de credencial, último teste, janela e limite
+    http_api.py       # build_router (/api/providers, Bearer FACTORY_API_TOKEN), ProvidersBackend
     registry.py       # ProviderRegistry: config, credential (env vence o banco), build, resolve() por sessão; EnvManagedCredential
     cli.py            # software-factory-providers: show, set-config, set-credential, delete-credential
   orchestration/
@@ -484,6 +488,37 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   pode ter rodado no fallback. **Deploy PER-41:** muda a sequência do `_with_interruptions` (activity
   nova depois de um limite) e o `PlanIssueWorkflow` passa a usar `_create_sandbox`: drenar antes, sem
   nenhum `plan-issue-*`, `implement-issue-*` ou `review-issue-*` rodando (sem `workflow.patched`).
+- **API de provedores (PER-42):** `providers/http_api.py` monta em `create_app` o router
+  `/api/providers` só quando `FACTORY_API_TOKEN` (32+ caracteres; comparada com
+  `hmac.compare_digest`) está definida; sem ela as rotas não existem (404). Rotas: `GET` (config +
+  cada provedor), `PUT /config`, `PUT|DELETE /{id}/credential` e `POST /{id}/test`. Usa o mesmo
+  `ProviderRegistry` (env vence banco; credencial do env responde 409) e lê `session_windows`
+  (`TokenStore.latest_window`: maior `resets_at`, depois maior utilização; vazia se a janela já
+  virou), `provider_limits` (`ProviderLimitStore.active`) e a tabela nova
+  `provider_tests(provider PK, tested_at, ok, auth_error, message, account, plan, fingerprint)`
+  (`providers/test_store.py`). O status sai de `provider_view` (`providers/status.py`, pura): sem
+  credencial (ou ilegível: chave mestra ausente/errada, com `error`) → `disconnected`; teste da
+  **mesma** credencial (impressão digital sha256 de 16 hex; para a conta do Codex, do
+  `account_id`/`sub`, porque o `auth.json` muda a cada renovação) que falhou → `expired` se 401/403,
+  senão `test_failed`; senão `connected`. Nenhuma credencial atual tem data de expiração conhecida:
+  "expirada" vem só do teste. Corpos validados à mão (o 422 padrão do FastAPI ecoaria o segredo);
+  respostas só levam a máscara; mensagens do teste passam por `redact()`, trocam o valor literal da
+  credencial e levam no máximo `error.message` cortado em 300 caracteres. **Teste de conexão direto
+  no servidor, sem Temporal:** é interativo e de segundos (`httpx`, timeout 15 s); uma activity
+  obrigaria a API a esperar um workflow. Endpoints: `GET api.anthropic.com/v1/models` (`x-api-key`),
+  `GET api.anthropic.com/api/oauth/profile` (Bearer + `anthropic-beta: oauth-2025-04-20`; conta em
+  `account.email`, plano de `has_claude_max`/`has_claude_pro` ou `organization.organization_type`; se o perfil
+  recusa, como um token de `claude setup-token` sem esse escopo, confere em `/v1/models` com o mesmo
+  Bearer, sem conta nem plano),
+  `GET api.openai.com/v1/models` (Bearer) e, para a conta ChatGPT, conta e plano do `id_token` e
+  `GET chatgpt.com/backend-api/wham/usage` (Bearer + `ChatGPT-Account-Id`). 403 sem corpo JSON (página de bloqueio, ex.: Cloudflare) é
+  `test_failed`, não `expired`. Os endpoints de conta não
+  foram conferidos com credenciais reais (spike da Task 1 do plano pendente). **A API nunca renova o
+  `auth.json` do Codex:** o lock do `CodexAuth` é por processo e renovar aqui correria contra o
+  worker e queimaria o refresh token; access token vencido devolve `ok` com aviso e o worker renova
+  na próxima sessão. No compose, o `api` monta `./secrets/codex:/codex` como o worker, porque com o
+  token ligado ele valida o `CODEX_AUTH_FILE` na subida. **Deploy PER-42:** sem restrição (nenhum
+  workflow nem assinatura de activity muda).
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e

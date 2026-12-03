@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 
 from software_factory.orchestration.token_usage import (
     STAGE_LABELS,
@@ -156,3 +157,16 @@ class TokenStore:
         }
         everything = [row for rows in by_stage.values() for row in rows]
         return IssueUsage(stages, _aggregate(everything) if everything else None)
+
+    def latest_window(self, provider: str, now: datetime) -> WindowSample | None:
+        """Última amostra da janela de 5h do provedor (maior `resets_at`, depois maior utilização);
+        None sem amostra ou se a janela já virou (`now` >= `resets_at`)."""
+        with closing(connect(self._path)) as conn:
+            row = conn.execute(
+                "SELECT resets_at, util_first, util_last FROM session_windows WHERE provider = ?"
+                " ORDER BY resets_at DESC, util_last DESC LIMIT 1",
+                (provider,),
+            ).fetchone()
+        if row is None or now.timestamp() >= row[0]:
+            return None
+        return WindowSample(row[0], row[1], row[2])

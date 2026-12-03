@@ -11,6 +11,7 @@ from software_factory import __version__
 from software_factory.config import Settings
 from software_factory.linear.webhook import router as linear_router
 from software_factory.orchestration.models import ReconcileInput
+from software_factory.providers.http_api import ProvidersBackend, build_router
 from software_factory.orchestration.reconcile_workflow import (
     RECONCILE_WORKFLOW_ID,
     ReconcileIssuesWorkflow,
@@ -36,8 +37,15 @@ async def start_reconcile(client: Any, settings: Settings) -> None:
         logger.info("reconciliação %s iniciada", RECONCILE_WORKFLOW_ID)
 
 
-def create_app(settings: Settings | None = None, temporal_client: Any = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    temporal_client: Any = None,
+    providers_backend: ProvidersBackend | None = None,
+) -> FastAPI:
     settings = settings or Settings.from_env()
+    # Montado já aqui: credencial do ambiente inválida (CODEX_AUTH_FILE) falha na subida.
+    if settings.api_token and providers_backend is None:
+        providers_backend = ProvidersBackend.from_settings(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -50,6 +58,8 @@ def create_app(settings: Settings | None = None, temporal_client: Any = None) ->
     app.state.settings = settings
     app.state.temporal = temporal_client
     app.include_router(linear_router)
+    if settings.api_token and providers_backend is not None:
+        app.include_router(build_router(settings.api_token, providers_backend))
 
     @app.get("/health")
     def health() -> dict[str, str]:
