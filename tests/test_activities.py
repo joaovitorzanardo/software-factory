@@ -4,8 +4,10 @@ import logging
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from unittest import mock
@@ -52,6 +54,7 @@ from software_factory.providers.claude_code import (
 )
 
 from software_factory.orchestration.token_store import TokenStore
+from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.orchestration.models import (
     AnalyzeRequest,
     CloneBranchRequest,
@@ -688,12 +691,15 @@ class FakeProvider(ClaudeCodeProvider):
         self.limit_args: list[tuple[str, str]] = []
         self.out_path: str | None = None
         self.fed: list[str] = []
+        self.on_finish: Callable[[], None] | None = None
 
     async def prepare_sandbox(self, sandbox: Any) -> None:
         self.calls.append("prepare")
 
     async def finish_session(self, sandbox: Any, meter: Any) -> str:
         self.calls.append("finish")
+        if self.on_finish is not None:
+            self.on_finish()
         return self.finish_log
 
     def check_usage_limit(self, stdout: str, log: str) -> None:
@@ -724,6 +730,7 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = TokenStore(os.path.join(tmp.name, "tokens.db"))
+        self.limits = ProviderLimitStore(os.path.join(tmp.name, "tokens.db"))
         self.activities = SandboxActivities(
             SETTINGS, tokens, sandbox_cls=FakeSandbox, provider=self.provider
         )
@@ -780,6 +787,85 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
             self.store.issue_usage("abc").stages["implement"].tokens, TokenCounts(4, 175, 40261, 37118)
         )
 
+    def active_limit(self) -> ProviderLimit | None:
+        return self.limits.active(self.provider.name, datetime.now(UTC))
+
+    async def test_usage_limit_is_recorded_for_the_session_provider(self) -> None:
+        self.activities.limit_store = self.limits
+        reset = int(time.time()) + 3600
+        self.provider.limit_error = usage_limit_error("x", reset, "limite", reason=LimitReason.SEVEN_DAY)
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        with self.assertRaises(ApplicationError) as caught:
+            await self.implement()
+        self.assertIs(caught.exception, self.provider.limit_error)
+        limit = self.active_limit()
+        assert limit is not None
+        self.assertEqual((limit.provider, limit.reason, limit.resets_at), ("claude", LimitReason.SEVEN_DAY, reset))
+        self.assertIsNone(self.limits.active("x", datetime.now(UTC)))
+
+    async def test_implausible_reset_is_recorded_without_reset(self) -> None:  # Review Focus 4
+        self.activities.limit_store = self.limits
+        for resets_at in (int(time.time() * 1000), int(time.time()) - 60):
+            with self.subTest(resets_at=resets_at):
+                self.provider.limit_error = usage_limit_error(
+                    "claude", resets_at, "l", reason=LimitReason.FIVE_HOUR
+                )
+                FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+                with self.assertRaises(ApplicationError):
+                    await self.implement()
+                limit = self.active_limit()
+                assert limit is not None
+                self.assertIsNone(limit.resets_at)
+
+    async def test_successful_session_clears_previous_limit(self) -> None:
+        self.activities.limit_store = self.limits
+        self.limits.record(
+            ProviderLimit(self.provider.name, LimitReason.API_CREDIT, None, datetime.now(UTC) - timedelta(minutes=5))
+        )
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        await self.implement()
+        self.assertIsNone(self.active_limit())
+
+    async def test_failed_session_does_not_clear_limit(self) -> None:
+        self.activities.limit_store = self.limits
+        self.limits.record(
+            ProviderLimit(self.provider.name, LimitReason.API_CREDIT, None, datetime.now(UTC) - timedelta(minutes=5))
+        )
+        FakeSandbox.instance.commands.fail = {"claude -p": ("saida", "erro", 1)}
+        with self.assertRaises(CommandExitException):
+            await self.implement()
+        self.assertIsNotNone(self.active_limit())
+
+    async def test_limit_detected_during_session_survives_its_success(self) -> None:  # Review Focus 3
+        self.activities.limit_store = self.limits
+        # Outra sessão, em paralelo, bate o limite enquanto esta roda.
+        self.provider.on_finish = lambda: self.limits.record(
+            ProviderLimit(self.provider.name, LimitReason.API_CREDIT, None, datetime.now(UTC))
+        )
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        await self.implement()
+        self.assertIsNotNone(self.active_limit())
+
+    async def test_store_failure_keeps_usage_limit_and_success(self) -> None:  # Review Focus 5
+        self.activities.limit_store = self.limits
+        self.provider.limit_error = usage_limit_error("claude", None, "l", reason=LimitReason.API_CREDIT)
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        with mock.patch.object(self.limits, "record", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaises(ApplicationError) as caught:
+                await self.implement()
+        self.assertIs(caught.exception, self.provider.limit_error)
+        self.provider.limit_error = None
+        with mock.patch.object(self.limits, "clear", side_effect=sqlite3.OperationalError("locked")):
+            result = await self.implement()
+        self.assertIsNotNone(result)
+
+    async def test_without_limit_store_nothing_is_recorded(self) -> None:
+        self.provider.limit_error = usage_limit_error("claude", None, "l", reason=LimitReason.API_CREDIT)
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        with self.assertRaises(ApplicationError):
+            await self.implement()
+        self.assertIsNone(self.active_limit())
+
     async def test_claude_limit_with_nonzero_exit_raises_usage_limit(self) -> None:
         self.activities = SandboxActivities(
             SETTINGS,
@@ -787,6 +873,7 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
             sandbox_cls=FakeSandbox,
             provider=ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, REPO_DIR),
             token_store=self.store,
+            limit_store=self.limits,
         )
         limit_stream = stream(
             INIT_EVENT, ASSISTANT_EVENT, USAGE_LIMIT_REJECTED_EVENT, USAGE_LIMIT_RESULT_EVENT
@@ -800,6 +887,10 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
             caught.exception.details[0], {"provider": "claude", "resets_at": 1795065000, "reason": "five_hour"}
         )
         record.assert_called_once()
+        # resets_at da fixture já passou: gravado sem reset, ativo até uma sessão sem limite.
+        limit = self.limits.active("claude", datetime.now(UTC))
+        assert limit is not None
+        self.assertEqual(limit.reason, LimitReason.FIVE_HOUR)
 
     async def test_prepare_sandbox_runs_under_heartbeat(self) -> None:
         beats: list[Any] = []

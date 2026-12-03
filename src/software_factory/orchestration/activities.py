@@ -13,12 +13,22 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from software_factory.config import FactorySettings
-from software_factory.orchestration.interruptions import session_interrupted_error
+from software_factory.orchestration.interruptions import USAGE_LIMIT_MAX_AHEAD, session_interrupted_error
 from software_factory.github.client import TokenProvider
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
 from software_factory.orchestration.token_usage import stage_for_workflow
-from software_factory.providers.base import AIProvider, Access, SessionMeter, Tool, read_only, write
+from software_factory.providers.base import (
+    PROVIDER_USAGE_LIMIT,
+    AIProvider,
+    Access,
+    SessionMeter,
+    Tool,
+    parse_usage_limit,
+    read_only,
+    write,
+)
+from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.orchestration.models import (
     AnalyzeRequest,
@@ -374,6 +384,7 @@ class SandboxActivities:
         token_store: TokenStore | None = None,
         provider: AIProvider | None = None,
         registry: ProviderRegistry | None = None,
+        limit_store: ProviderLimitStore | None = None,
     ) -> None:
         if provider is None and registry is None:
             raise ValueError("SandboxActivities precisa de provider ou registry")
@@ -386,6 +397,7 @@ class SandboxActivities:
         self.sandbox_cls = sandbox_cls
         self.usage_notifier = usage_notifier
         self.token_store = token_store
+        self.limit_store = limit_store
 
     async def _session_provider(self) -> AIProvider:
         """Provedor da sessão: o fixo ou o primário configurado agora (lê o banco)."""
@@ -424,6 +436,7 @@ class SandboxActivities:
 
         stdout, failure, result = "", None, None
         log = ""
+        started = datetime.now(UTC)
         try:
             result = await _run_with_heartbeat(
                 sandbox, cmd, timeout, on_line=on_line, envs=provider.sandbox_env()
@@ -447,10 +460,43 @@ class SandboxActivities:
                         activity.logger.warning(
                             "aviso de uso falhou: %r", task.exception()
                         )
-        provider.check_usage_limit(stdout, log)
+        try:
+            provider.check_usage_limit(stdout, log)
+        except ApplicationError as error:
+            if error.type == PROVIDER_USAGE_LIMIT:
+                await self._record_limit(provider, error)
+            raise
         if failure:
             raise failure
+        await self._clear_limit(provider, started)
         return result
+
+    async def _record_limit(self, provider: AIProvider, error: ApplicationError) -> None:
+        """Grava o limite do provedor da sessão; nunca levanta. `resets_at` ausente, passado ou além
+        de `USAGE_LIMIT_MAX_AHEAD` vira None: ativo até uma sessão terminar sem limite."""
+        if self.limit_store is None:
+            return
+        try:
+            info = parse_usage_limit(error)
+            now = datetime.now(UTC)
+            resets_at = info.resets_at
+            if resets_at is not None and not (
+                now.timestamp() < resets_at <= (now + USAGE_LIMIT_MAX_AHEAD).timestamp()
+            ):
+                resets_at = None
+            limit = ProviderLimit(provider.name, info.reason, resets_at, now)
+            await asyncio.to_thread(self.limit_store.record, limit)
+        except Exception:
+            activity.logger.warning("falha ao gravar o limite do provedor", exc_info=True)
+
+    async def _clear_limit(self, provider: AIProvider, started: datetime) -> None:
+        """Limpa o limite detectado antes do início da sessão que terminou sem limite; nunca levanta."""
+        if self.limit_store is None:
+            return
+        try:
+            await asyncio.to_thread(self.limit_store.clear, provider.name, started)
+        except Exception:
+            activity.logger.warning("falha ao limpar o limite do provedor", exc_info=True)
 
     async def _run_session_or_checkpoint(
         self,
