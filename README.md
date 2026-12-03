@@ -397,6 +397,10 @@ em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 s
 | `PUT /api/providers/{id}/credential` | `{kind: "api_key" \| "account", value}` | 200 = o provedor; 409 credencial do ambiente; 422 inválida; 503 sem `FACTORY_CREDENTIALS_KEY` |
 | `DELETE /api/providers/{id}/credential` | — | 204 (também se não existia); 409 credencial do ambiente |
 | `POST /api/providers/{id}/test` | — | 200 `{ok, auth_error, message, tested_at, account, plan}`; 409 sem credencial |
+| `POST /api/providers/{id}/signin` | — | 200 `{signin_id, method, url, expires_at, ...}`; 409 credencial do ambiente; 502 provedor fora; 503 sem `FACTORY_CREDENTIALS_KEY` |
+| `GET /api/providers/{id}/signin/{signin_id}` | — | 200 `{state, message, provider?}`; 404 id desconhecido |
+| `POST /api/providers/claude/signin/{signin_id}/code` | `{code}` | 200 como o GET; 400 `invalid_code` (continua `pending`); 422 corpo inválido |
+| `DELETE /api/providers/{id}/signin/{signin_id}` | — | 204; 404 id desconhecido |
 
 ```bash
 curl -H "Authorization: Bearer $FACTORY_API_TOKEN" localhost:8000/api/providers
@@ -411,6 +415,30 @@ de expiração: `expired` só aparece depois de um teste recusado (401/403) **da
 trocar a credencial descarta o resultado antigo. Rede fora ou erro do provedor é `test_failed`.
 O teste chama o provedor direto do servidor (leitura leve, sem sandbox) e nunca renova o `auth.json`
 do Codex: access token vencido só é anotado, e o worker renova na próxima sessão.
+
+**Conectar pela API (sign-in).** Sem terminal: a API abre o fluxo, você autoriza no navegador e ela
+grava a credencial `account` (substitui até uma `api_key`) e roda o teste de conexão. Precisa de
+`FACTORY_CREDENTIALS_KEY` e do provedor sem credencial no ambiente. Os fluxos ficam só na memória da
+API (um restart no meio obriga a recomeçar) e expiram em 10 min (Claude) ou 15 min (Codex).
+
+```bash
+H="Authorization: Bearer $FACTORY_API_TOKEN"
+
+# Claude: abra `url`, autorize e cole o código `código#state` que a página mostra
+curl -X POST -H "$H" localhost:8000/api/providers/claude/signin          # -> signin_id, url
+curl -X POST -H "$H" -H 'Content-Type: application/json' -d '{"code": "<código>#<state>"}' \
+  localhost:8000/api/providers/claude/signin/<signin_id>/code            # -> {"state": "connected", ...}
+
+# Codex: abra `url`, digite o `user_code` e consulte até conectar (no máximo a cada `interval` s)
+curl -X POST -H "$H" localhost:8000/api/providers/codex/signin           # -> signin_id, user_code, url
+curl -H "$H" localhost:8000/api/providers/codex/signin/<signin_id>       # pending | connected | denied | expired
+
+curl -X DELETE -H "$H" localhost:8000/api/providers/codex/signin/<signin_id>   # cancelar
+```
+
+O estado é `pending`, `connected` (com `provider`: conta e plano), `expired`, `denied` ou `failed`.
+O token do Claude dura cerca de 1 ano e a data aparece em `expires_at`; o do Codex é renovado pelo
+worker. Para colar um token ou `auth.json` direto, use `PUT /api/providers/{id}/credential`.
 
 Com o túnel ngrok ligado, essas rotas ficam públicas na internet, protegidas só pelo token (PER-30):
 use um token forte e não o reaproveite.

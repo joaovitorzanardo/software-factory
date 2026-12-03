@@ -519,6 +519,32 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   na próxima sessão. No compose, o `api` monta `./secrets/codex:/codex` como o worker, porque com o
   token ligado ele valida o `CODEX_AUTH_FILE` na subida. **Deploy PER-42:** sem restrição (nenhum
   workflow nem assinatura de activity muda).
+- **Sign-in dos provedores pela API (PER-43):** quatro rotas novas no mesmo router (mesmo Bearer):
+  `POST /{id}/signin` (abre o fluxo: Claude devolve `{signin_id, method: "oauth_code", url,
+  expires_at}`; Codex, `{signin_id, method: "device_code", url, user_code, interval, expires_at}`),
+  `GET /{id}/signin/{signin_id}` (estado; no Codex faz o poll do device code),
+  `POST /{id}/signin/{signin_id}/code` (só Claude, corpo `{code}` = `código#state`; Codex responde
+  404) e `DELETE /{id}/signin/{signin_id}` (204). Estados: `pending`, `connected`, `expired`,
+  `denied`, `failed` (+ `message`); `connected` traz também `provider`, a view do `GET /api/providers`
+  já com conta e plano. Código recusado: 400 `{detail: {state: "pending", error: "invalid_code",
+  message}}` e o fluxo continua `pending`. Credencial do env: 409 e sem chave mestra: 503, como no
+  `PUT /credential` (mesmas mensagens, checadas **antes** de falar com o provedor). Rede, 5xx ou 429
+  do provedor ao abrir o fluxo ou trocar o código: 502 com mensagem fixa (o fluxo segue `pending`);
+  no poll do Codex vira `pending` com `message`. Corpos validados à mão (422 sem ecoar o código).
+  **Fluxo em memória, perdido num restart:** `PendingSignIns` (`providers/signin.py`) guarda um fluxo
+  por provedor (um novo `POST /signin` substitui o anterior; id antigo dá 404) com `asyncio.Lock`
+  por fluxo. Toda operação roda sob esse lock: o poll em paralelo chama o provedor uma vez, o
+  `interval` do Codex é respeitado (consulta mais rápida volta `pending` sem rede) e estado terminal
+  fica em `outcome` (GET repetido não grava nem testa de novo). Antes de gravar, a rota confere sob o
+  lock que o fluxo ainda é o atual: um fluxo substituído ou cancelado durante a chamada responde 404
+  e nunca grava. Fluxo terminado ou expirado fica consultável por `RETENTION` (10 min). O sign-in
+  que conecta grava a credencial `account` (substitui até uma `api_key`) com `expires_at`
+  (Claude: `now + expires_in`; Codex: `NULL`, o worker renova) e roda o teste de conexão, gravando em
+  `provider_tests`; falha do teste não muda o estado. O "agora" da API vem de
+  `ProvidersBackend.clock` (testes injetam um relógio). A API grava um `auth.json` novo no Codex mas
+  nunca o renova. Origem dos client IDs e endpoints (CLI 2.1.335 e `codex-rs` `rust-v0.173.0`): seção
+  "Sign-in dos provedores (PER-43)" abaixo. **Deploy PER-43:** sem restrição (nenhum workflow nem
+  assinatura de activity muda).
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
