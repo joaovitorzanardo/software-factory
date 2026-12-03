@@ -58,7 +58,7 @@ ISSUE = PlanIssueInput(
 )
 PR_URL = "https://github.com/acme/app/pull/7"
 TARGET = RepoTarget("acme/app", "pytest")
-# Execução "travada" (sem heartbeat) por mais que o heartbeat timeout de 1 s dos testes.
+# Execução "travada" (sem heartbeat) por mais que o heartbeat timeout de 300 ms dos testes.
 HANG_S = 3
 
 
@@ -407,7 +407,7 @@ def activities(fake: FakeActivities) -> list:
 class TestImplementIssueWorkflow(SharedTemporalTestCase):
     async def run_workflow(self, fake: FakeActivities) -> ImplementResult:
         task_queue = f"test-{uuid.uuid4()}"
-        with mock.patch.object(interruptions, "SESSION_HEARTBEAT_TIMEOUT", timedelta(seconds=1)):
+        with mock.patch.object(interruptions, "SESSION_HEARTBEAT_TIMEOUT", timedelta(milliseconds=300)):
             return await self._run_workflow(fake, task_queue)
 
     async def _run_workflow(self, fake: FakeActivities, task_queue: str) -> ImplementResult:
