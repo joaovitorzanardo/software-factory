@@ -2,6 +2,7 @@ import asyncio
 import functools
 import re
 import shlex
+import textwrap
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -193,7 +194,11 @@ URL: {issue.url or "-"}
 
 
 def build_implement_prompt(
-    issue: PlanIssueInput, test_command: str, clarifications: tuple[Clarification, ...] = ()
+    issue: PlanIssueInput,
+    test_command: str,
+    clarifications: tuple[Clarification, ...] = (),
+    *,
+    skills_dir: str,
 ) -> str:
     path = plan_path(issue.identifier)
     return f"""Implemente a issue abaixo seguindo o plano de implementação em `{path}`.
@@ -202,13 +207,19 @@ def build_implement_prompt(
   uma (TDD: teste primeiro, ver falhar, implementar, ver passar).
 - Os testes do repo rodam com `{test_command}`; rode até ficar verde antes de terminar.
 - Faça um commit local por tarefa concluída.
+- Não edite o plano (nem marque os checkboxes); ele é a base da autoreview.
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
 - {PROTECTED_AGENT_CONFIG}
 - {RESUME_NOTE}
-- Não faça perguntas; termine com um resumo do que foi implementado.
+- Não faça perguntas; termine com um resumo do que foi implementado e da autoreview.
 - Respeite as decisões da pessoa listadas abaixo, se houver.
 
-{_clarifications_section(clarifications)}{_issue_section(issue)}"""
+{_self_review_section(
+        skills_dir,
+        f"o commit que criou o plano: `git log --diff-filter=A --format=%H -1 -- {path}`",
+        f"o plano em `{path}` e a issue abaixo",
+        test_command,
+    )}{_clarifications_section(clarifications)}{_issue_section(issue)}"""
 
 
 PROTECTED_AGENT_CONFIG = (
@@ -220,6 +231,39 @@ _NO_TEST_TAMPERING = (
     "Proibido apagar, pular ou afrouxar testes (nada de `skip`, `xfail`, remover asserts) "
     "e proibido mudar o `.factory.toml`: a correção tem de estar no código, não nos testes."
 )
+
+SECURITY_CHECKLIST = """- injeção (shell, SQL, template);
+- segredos em código ou em log;
+- validação de entrada vinda de fora (webhook, HTTP, arquivo, variável de ambiente);
+- path traversal;
+- SSRF;
+- desserialização insegura;
+- autenticação e autorização;
+- dependência nova (necessária? confiável? versão fixada?);
+- testes apagados, pulados ou afrouxados (`skip`, `xfail`, asserts removidos, comando de testes alterado)."""
+
+
+def _self_review_section(skills_dir: str, base: str, requirements: str, test_command: str) -> str:
+    checklist = textwrap.indent(SECURITY_CHECKLIST, "   ")
+    return f"""## Autoreview (depois dos testes verdes)
+
+Com os testes verdes, antes de terminar, revise o seu próprio trabalho **uma passada só**, com os
+mesmos critérios da review automática que a PR vai ter:
+
+1. Leia `{skills_dir}/requesting-code-review/code-reviewer.md` e faça **você mesmo** a review
+   descrita no prompt do template, **sem despachar subagente**, sobre `git diff BASE_SHA..HEAD`.
+   Preencha os placeholders assim:
+   - DESCRIPTION: a issue abaixo.
+   - PLAN_OR_REQUIREMENTS: {requirements}.
+   - BASE_SHA: {base}.
+   - HEAD_SHA: `HEAD`.
+   O "somente leitura" do template vale só para a review; depois dela, corrija.
+2. No mesmo diff, confira o checklist de segurança:
+{checklist}
+3. Corrija cada achado Critical ou Important com TDD, rode `{test_command}` até ficar verde de novo
+   e faça commit local. Achados Minor ficam como estão. {_NO_TEST_TAMPERING}
+4. Não revise de novo depois de corrigir: é uma passada só.
+5. No resumo final, inclua a seção "Autoreview": os achados (ou "nenhum") e o que foi corrigido."""
 
 
 def _fence(text: str) -> str:
@@ -294,7 +338,7 @@ a causa raiz da falha.
 {attempts}{_clarifications_section(request.clarifications)}{_issue_section(issue)}"""
 
 
-def build_fix_prompt(request: FixRequest, test_command: str) -> str:
+def build_fix_prompt(request: FixRequest, test_command: str, *, skills_dir: str) -> str:
     return f"""Implemente a correção dos testes que falharam na issue abaixo, seguindo o plano em
 `{FIX_PLAN_PATH}` (a análise da causa raiz está em `{ANALYSIS_PATH}`).
 
@@ -307,9 +351,14 @@ def build_fix_prompt(request: FixRequest, test_command: str) -> str:
 - {PROTECTED_AGENT_CONFIG}
 - {RESUME_NOTE}
 - Respeite as decisões da pessoa listadas abaixo, se houver.
-- Não faça perguntas; termine com um resumo do que foi corrigido.
+- Não faça perguntas; termine com um resumo do que foi corrigido e da autoreview.
 
-{_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
+{_self_review_section(
+        skills_dir,
+        "o `HEAD` de antes da sua primeira mudança (rode `git rev-parse HEAD` antes de começar e guarde)",
+        f"o plano de correção em `{FIX_PLAN_PATH}`, a análise em `{ANALYSIS_PATH}` e a issue abaixo",
+        test_command,
+    )}{_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
 
 
 def build_resolve_conflicts_prompt(
@@ -860,7 +909,10 @@ class SandboxActivities:
         await sandbox.files.write(
             IMPLEMENT_PROMPT_PATH,
             build_implement_prompt(
-                request.issue, request.target.test_command, request.clarifications
+                request.issue,
+                request.target.test_command,
+                request.clarifications,
+                skills_dir=provider.skills_dir,
             ),
         )
         result = await self._run_session_or_checkpoint(
@@ -929,7 +981,10 @@ class SandboxActivities:
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
         await sandbox.files.write(FIX_PLAN_PATH, request.plan)
         await sandbox.files.write(
-            FIX_PROMPT_PATH, build_fix_prompt(request, request.target.test_command)
+            FIX_PROMPT_PATH,
+            build_fix_prompt(
+                request, request.target.test_command, skills_dir=provider.skills_dir
+            ),
         )
         result = await self._run_session_or_checkpoint(
             session,
