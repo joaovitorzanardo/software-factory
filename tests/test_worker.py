@@ -47,6 +47,14 @@ class ShutdownHandlerTests(unittest.IsolatedAsyncioTestCase):
 
 class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_availability_is_registered(self) -> None:
+        self.assertIn("provider_availability", await self.registered_activities())
+
+    async def test_split_activities_are_registered(self) -> None:
+        names = await self.registered_activities()
+        self.assertIn("create_sub_issue", names)
+        self.assertIn("create_blocks_relation", names)
+
+    async def registered_activities(self) -> list[str]:
         captured: dict = {}
 
         class CapturingWorker:
@@ -71,8 +79,7 @@ class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(worker_module, "install_shutdown_handlers"),
             ):
                 await worker_module.run_worker(settings)
-        names = [getattr(fn, "__name__", "") for fn in captured["activities"]]
-        self.assertIn("provider_availability", names)
+        return [getattr(fn, "__name__", "") for fn in captured["activities"]]
 
 
 class ComposeTests(unittest.TestCase):

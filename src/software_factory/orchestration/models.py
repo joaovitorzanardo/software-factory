@@ -93,6 +93,20 @@ class SubIssue:
 
 
 @dataclass(frozen=True)
+class SubIssueRequest:
+    parent_issue_id: str
+    new_issue_id: str  # UUID v4 determinístico (`plan_split.sub_issue_id`)
+    title: str
+    description: str
+
+
+@dataclass(frozen=True)
+class BlocksRelationRequest:
+    blocker_id: str
+    blocked_id: str
+
+
+@dataclass(frozen=True)
 class AttachLinkRequest:
     issue_id: str
     url: str
