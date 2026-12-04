@@ -125,19 +125,20 @@ class TokenStore:
                     ],
                 )
 
-    def issue_usage(self, issue_id: str) -> IssueUsage:
+    def _rows(self, where: str, params: tuple) -> dict[str, list[_Row]]:
+        """Sessões (com as janelas) que casam `where` (sobre `sessions s`), agrupadas por etapa."""
         with closing(connect(self._path)) as conn:
             sessions = conn.execute(
                 "SELECT key, stage, complete, input_tokens, output_tokens,"
                 " cache_creation_tokens, cache_read_tokens, cost_usd, provider"
-                " FROM sessions WHERE issue_id = ?",
-                (issue_id,),
+                f" FROM sessions s WHERE {where}",
+                params,
             ).fetchall()
             windows = conn.execute(
                 "SELECT w.session_key, w.resets_at, w.util_first, w.util_last"
                 " FROM session_windows w JOIN sessions s ON s.key = w.session_key"
-                " WHERE s.issue_id = ?",
-                (issue_id,),
+                f" WHERE {where}",
+                params,
             ).fetchall()
         by_key: dict[str, list[WindowSample]] = {}
         for key, resets_at, first, last in windows:
@@ -152,11 +153,21 @@ class TokenStore:
                 provider,
             )
             by_stage.setdefault(stage, []).append(row)
+        return by_stage
+
+    def issue_usage(self, issue_id: str) -> IssueUsage:
+        by_stage = self._rows("s.issue_id = ?", (issue_id,))
         stages = {
             stage: _aggregate(by_stage[stage]) for stage in STAGE_LABELS if stage in by_stage
         }
         everything = [row for rows in by_stage.values() for row in rows]
         return IssueUsage(stages, _aggregate(everything) if everything else None)
+
+    def run_usage(self, workflow_id: str, run_id: str) -> StageUsage | None:
+        """Uso de uma execução de workflow (orçamento da PER-49); None sem sessões."""
+        by_stage = self._rows("s.workflow_id = ? AND s.run_id = ?", (workflow_id, run_id))
+        everything = [row for rows in by_stage.values() for row in rows]
+        return _aggregate(everything) if everything else None
 
     def latest_window(self, provider: str, now: datetime) -> WindowSample | None:
         """Última amostra da janela de 5h do provedor (maior `resets_at`, depois maior utilização);
