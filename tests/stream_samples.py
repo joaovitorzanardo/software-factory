@@ -189,3 +189,48 @@ CREDIT_RESULT_EVENT = {
         "output_tokens": 0,
     },
 }
+
+# Stream real de `claude -p --model claude-sonet-inexistente` (exit 1), recortado: modelo que
+# não existe é erro da sessão, não limite de uso (PER-51).
+MODEL_NOT_FOUND_TEXT = (
+    "There's an issue with the selected model (claude-sonet-inexistente). It may not exist or "
+    "you may not have access to it. Run --model to pick a different model."
+)
+MODEL_NOT_FOUND_ASSISTANT_EVENT = {
+    "type": "assistant",
+    "error": "model_not_found",
+    "is_api_error_message": True,
+    "api_error_status": 404,
+    "api_error_type": "not_found_error",
+    "message": {
+        "id": "1d607b37-1775-4265-8c79-ce0a87cad8fb",
+        "model": "<synthetic>",
+        "role": "assistant",
+        "stop_reason": "stop_sequence",
+        "type": "message",
+        "content": [{"type": "text", "text": MODEL_NOT_FOUND_TEXT}],
+        "usage": {
+            "input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 0,
+        },
+    },
+}
+MODEL_NOT_FOUND_RESULT_EVENT = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": True,
+    "terminal_reason": "api_error",
+    "api_error_status": 404,
+    "api_error_type": "not_found_error",
+    "result": MODEL_NOT_FOUND_TEXT,
+    "num_turns": 1,
+    "total_cost_usd": 0,
+    "usage": {
+        "input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 0,
+    },
+}

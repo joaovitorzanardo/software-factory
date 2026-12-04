@@ -34,6 +34,7 @@ from software_factory.providers.config_store import MasterKeyMissing, ProviderSt
 from software_factory.providers.limit_store import ProviderLimitStore
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.providers.secrets import SecretDecryptError
+from software_factory.providers.session_models import format_models, unpriced_codex_models
 
 
 # Graça para as activities curtas terminarem no SIGTERM; depois o SDK cancela as sessões, que
@@ -73,6 +74,17 @@ def warn_missing_credential(registry: ProviderRegistry, logger: logging.Logger) 
         )
 
 
+def log_session_models(registry: ProviderRegistry, logger: logging.Logger) -> None:
+    """Loga o modelo por tipo de sessão de cada provedor e avisa dos modelos do Codex sem preço
+    (o custo das sessões deles fica vazio). Só nomes de modelo, nenhum segredo."""
+    claude = format_models(None, registry.claude_models) or "padrão do Claude Code"
+    codex = format_models(registry.codex_model, registry.codex_models)
+    logger.info("modelos por sessão: claude %s; codex %s", claude, codex)
+    unpriced = unpriced_codex_models(registry.codex_model, registry.codex_models)
+    if unpriced:
+        logger.warning("modelos do Codex sem preço (custo fica vazio): %s", ", ".join(unpriced))
+
+
 async def run_worker(settings: FactorySettings) -> None:
     logger = logging.getLogger(__name__)
     client = await Client.connect(settings.temporal_address)
@@ -98,8 +110,16 @@ async def run_worker(settings: FactorySettings) -> None:
     github_tokens = github_app.installation_token
     clients = github_clients(github_tokens)
     store = ProviderStore(settings.token_usage_db, settings.secret_box())
-    registry = ProviderRegistry(settings.credentials, store, REPO_DIR, settings.codex_model)
+    registry = ProviderRegistry(
+        settings.credentials,
+        store,
+        REPO_DIR,
+        settings.codex_model,
+        claude_models=settings.claude_models,
+        codex_models=settings.codex_models,
+    )
     warn_missing_credential(registry, logger)
+    log_session_models(registry, logger)
     activities = SandboxActivities(
         settings,
         github_tokens,

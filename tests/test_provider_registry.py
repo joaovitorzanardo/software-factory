@@ -7,7 +7,7 @@ from pathlib import Path
 from temporalio.exceptions import ApplicationError
 
 from software_factory.config import FactorySettings
-from software_factory.providers.base import PROVIDER_NOT_CONFIGURED
+from software_factory.providers.base import PROVIDER_NOT_CONFIGURED, SessionKind
 from software_factory.providers.claude_code import ClaudeCodeProvider
 from software_factory.providers.codex import CodexProvider
 from software_factory.providers.codex_auth import CodexAuthFile, StoredCodexAuth
@@ -48,6 +48,28 @@ class TestProviderRegistry(unittest.TestCase):
         reg.set_credential("claude", CredentialKind.API_KEY, "db")
         self.assertEqual(reg.credential("claude").source, CredentialSource.STORE)
         self.assertEqual(reg.resolve().sandbox_env(), {"ANTHROPIC_API_KEY": "db"})
+
+    def test_build_passes_each_provider_its_own_map(self) -> None:
+        settings = with_env(anthropic_api_key="a", codex_api_key="c")
+        base = registry_for(settings)
+        registry = ProviderRegistry(
+            settings.credentials,
+            base.store,
+            "/r",
+            "gpt-6.2-sol",
+            claude_models={SessionKind.TRIAGE: "claude-sonnet-5-5"},
+            codex_models={SessionKind.TRIAGE: "gpt-mini"},
+        )
+        self.assertEqual(registry.build("claude").model_for(SessionKind.TRIAGE), "claude-sonnet-5-5")
+        self.assertEqual(registry.build("codex").model_for(SessionKind.TRIAGE), "gpt-mini")
+        self.assertIsNone(registry.build("claude").model_for(SessionKind.PLAN))
+        self.assertEqual(registry.build("codex").model_for(SessionKind.PLAN), "gpt-6.2-sol")
+
+    def test_codex_account_gets_its_map(self) -> None:
+        reg = registry_for(SETTINGS)
+        reg.codex_models = {SessionKind.FIX: "gpt-mini"}
+        reg.set_credential("codex", CredentialKind.ACCOUNT, auth_text(None))
+        self.assertEqual(reg.build("codex").model_for(SessionKind.FIX), "gpt-mini")
 
     def test_codex_primary_from_store(self) -> None:
         reg = registry_for(SETTINGS)
