@@ -113,6 +113,9 @@ class ClaudeCodeProvider:
                 names = ",".join(_TOOL_NAMES[t] for t in access.disallowed_tools)
                 cmd += f' --disallowedTools "{names}"'
             return cmd
+        if access.no_tools:
+            # Triagem da review (PER-47): julga só o texto do prompt, sem ler o repo.
+            return cmd + ' --tools ""'
         tools = list(_READ_TOOLS)
         if access.editable_file:
             # A regra Edit(...) cobre também a ferramenta Write. Caminho absoluto (`//`): uma

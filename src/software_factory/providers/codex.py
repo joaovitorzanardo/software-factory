@@ -25,6 +25,8 @@ CODEX_VERSION = "0.173.0"
 CODEX_HOME = "/home/user/.codex-factory"
 SKILLS_DIR = f"{CODEX_HOME}/skills"
 PLAN_OUT_DIR = "/home/user/plan-out"
+# Cwd da sessão sem ferramentas: fora do repo, para não carregar o AGENTS.md do código revisado.
+NO_TOOLS_DIR = "/tmp"
 _AUTH_PATH = f"{CODEX_HOME}/auth.json"
 _INSTALL_COMMAND = (
     f"~/.local/bin/codex --version 2>/dev/null | grep -qx 'codex-cli {CODEX_VERSION}' "
@@ -78,6 +80,9 @@ class CodexProvider:
             if access.disallowed_tools:
                 raise ValueError("Codex não tira ferramentas")
             return cmd + " --dangerously-bypass-approvals-and-sandbox -"
+        if access.no_tools:
+            # Triagem da review (PER-47): julga só o texto do prompt, sem ler o repo.
+            return cmd + f" --disable shell_tool --skip-git-repo-check -C {NO_TOOLS_DIR} --sandbox read-only -"
         if access.editable_file:
             workdir = posixpath.dirname(self.output_path(access.editable_file))
             return cmd + f" --skip-git-repo-check -C {workdir} --sandbox workspace-write -"

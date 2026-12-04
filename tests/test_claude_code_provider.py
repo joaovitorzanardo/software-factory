@@ -12,6 +12,7 @@ from software_factory.providers.base import (
     SessionKind,
     Tool,
     UsageLimitInfo,
+    no_tools,
     parse_usage_limit,
     read_only,
     usage_limit_error,
@@ -49,8 +50,25 @@ class TestAccess(unittest.TestCase):
         with self.assertRaises(ValueError):
             Access(writes_code=False, kind=SessionKind.PLAN, disallowed_tools=(Tool.SHELL,))
 
+    def test_no_tools_rejects_extras(self) -> None:
+        with self.assertRaises(ValueError):
+            Access(writes_code=False, kind=SessionKind.TRIAGE, no_tools=True, extra_tools=(Tool.SHELL,))
+        with self.assertRaises(ValueError):
+            Access(writes_code=False, kind=SessionKind.TRIAGE, no_tools=True, editable_file="/a")
+        with self.assertRaises(ValueError):
+            Access(writes_code=False, kind=SessionKind.TRIAGE, no_tools=True, output_dir="/x")
+        with self.assertRaises(ValueError):
+            Access(writes_code=True, kind=SessionKind.TRIAGE, no_tools=True)
+        self.assertTrue(no_tools(kind=SessionKind.TRIAGE).no_tools)
+
 
 class TestCommand(unittest.TestCase):
+    def test_no_tools_disables_every_tool(self) -> None:
+        cmd = ClaudeCodeProvider({}, "/r").command("/p.md", no_tools(kind=SessionKind.TRIAGE))
+        self.assertIn(' --tools ""', cmd)
+        self.assertNotIn("--allowedTools", cmd)
+        self.assertNotIn("bypassPermissions", cmd)
+
     def test_read_only_base(self) -> None:
         self.assertEqual(
             PROVIDER.command("/p.md", read_only(kind=SessionKind.PLAN)),
