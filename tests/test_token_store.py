@@ -5,7 +5,12 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
-from software_factory.orchestration.token_store import SCHEMA_VERSION, SessionRecord, TokenStore
+from software_factory.orchestration.token_store import (
+    SCHEMA_VERSION,
+    ReviewRoundRecord,
+    SessionRecord,
+    TokenStore,
+)
 from software_factory.orchestration.token_usage import (
     IssueUsage,
     SessionUsage,
@@ -46,6 +51,20 @@ CREATE TABLE sessions(
 CREATE TABLE session_windows(
     session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
     PRIMARY KEY (session_key, resets_at));
+"""
+
+V3_SCHEMA = """
+CREATE TABLE sessions(
+    key TEXT PRIMARY KEY, issue_id TEXT NOT NULL, stage TEXT NOT NULL,
+    workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, recorded_at TEXT,
+    model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+    cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL,
+    provider TEXT NOT NULL DEFAULT 'claude', failover_from TEXT);
+CREATE TABLE session_windows(
+    session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
+    provider TEXT NOT NULL DEFAULT 'claude',
+    PRIMARY KEY (session_key, resets_at));
+CREATE INDEX sessions_issue ON sessions(issue_id);
 """
 
 
@@ -171,9 +190,72 @@ class TestTokenStore(unittest.TestCase):
         store.record(record("b", "implement", usage()))
         conn = sqlite3.connect(path)
         self.addCleanup(conn.close)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         rows = conn.execute("SELECT key, provider, failover_from FROM sessions ORDER BY key").fetchall()
         self.assertEqual(rows, [("a", "codex", "claude"), ("b", "claude", None)])
+
+    def test_records_kind_and_round(self) -> None:
+        self.store.record(dataclasses.replace(record("k1", "review", usage()), kind="triage", round=2))
+        conn = sqlite3.connect(self.path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            conn.execute("SELECT session_kind, round FROM sessions").fetchone(), ("triage", 2)
+        )
+
+    def test_kind_and_round_default_to_null(self) -> None:
+        self.store.record(record("k1", "review", usage()))
+        conn = sqlite3.connect(self.path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            conn.execute("SELECT session_kind, round FROM sessions").fetchone(), (None, None)
+        )
+
+    def test_migrates_v3_database_keeping_rows(self) -> None:
+        path = str(Path(self._tmp.name) / "v3.db")
+        conn = sqlite3.connect(path)
+        conn.executescript(V3_SCHEMA)
+        conn.execute(
+            "INSERT INTO sessions(key, issue_id, stage, complete, input_tokens, output_tokens,"
+            " cache_creation_tokens, cache_read_tokens, cost_usd)"
+            " VALUES ('old','i1','plan',1,1,1,1,1,0.5)"
+        )
+        conn.execute("PRAGMA user_version = 3")
+        conn.commit()
+        conn.close()
+        TokenStore(path)
+        TokenStore(path)
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            conn.execute("SELECT key, cost_usd, session_kind, round FROM sessions").fetchall(),
+            [("old", 0.5, None, None)],
+        )
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue({"review_rounds", "issue_merges"} <= tables)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+
+    def test_review_round_same_key_replaces(self) -> None:
+        def round_record(fix: int) -> ReviewRoundRecord:
+            return ReviewRoundRecord(
+                issue_id="i1", workflow_id="review-issue-i1", run_id="r1", round=1,
+                recorded_at="2026-12-04T10:00:00Z", fix=fix, ask=0, issue=0, note=0, reject=0,
+            )  # fmt: skip
+
+        self.store.record_review_round(round_record(2))
+        self.store.record_review_round(round_record(0))
+        conn = sqlite3.connect(self.path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT round, fix FROM review_rounds").fetchall(), [(1, 0)])
+
+    def test_record_merge_is_idempotent(self) -> None:
+        self.store.record_merge("i1", "ENG-1", "2026-12-04T10:00:00Z")
+        self.store.record_merge("i1", "ENG-1", "2026-12-04T11:00:00Z")
+        conn = sqlite3.connect(self.path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            conn.execute("SELECT issue_id, identifier, recorded_at FROM issue_merges").fetchall(),
+            [("i1", "ENG-1", "2026-12-04T10:00:00Z")],
+        )
 
     def test_record_is_idempotent_by_key(self) -> None:
         w = WindowSample(100, 0.1, 0.2)
