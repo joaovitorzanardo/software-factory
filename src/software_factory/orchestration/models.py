@@ -11,12 +11,27 @@ STATE_PAUSED = "Paused"
 
 
 @dataclass(frozen=True)
+class SplitLimits:
+    """Limites do plano acima dos quais a factory propõe dividir a issue (PER-50); 0 desliga."""
+
+    max_tasks: int = 0
+    max_files: int = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_tasks > 0 or self.max_files > 0
+
+
+@dataclass(frozen=True)
 class RepoTarget:
     repo: str  # owner/repo
     test_command: str
     # FACTORY_CONFIRM_SENSITIVE_FILES do worker, gravado no histórico de cada execução (nunca lido
     # do repo alvo). False: review aprovada com arquivo sensível faz o merge sem perguntar.
     confirm_sensitive_files: bool = True
+    # FACTORY_SPLIT_MAX_TASKS/FACTORY_SPLIT_MAX_FILES do worker (PER-50); default desligado para
+    # históricos anteriores.
+    split_limits: SplitLimits = SplitLimits()
 
 
 @dataclass(frozen=True)

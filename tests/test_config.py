@@ -7,6 +7,7 @@ from unittest import mock
 from cryptography.fernet import Fernet
 
 from software_factory.config import FactorySettings, Settings
+from software_factory.orchestration.models import SplitLimits
 
 BASE = {
     "E2B_API_KEY": "e2b",
@@ -32,6 +33,21 @@ class TestProviderSettings(unittest.TestCase):
     def test_codex_model_default(self) -> None:
         self.assertEqual(self.load(ANTHROPIC_API_KEY="k").codex_model, "gpt-6.2-sol")
         self.assertEqual(self.load(CODEX_MODEL="m").codex_model, "m")
+
+    def test_split_limits_default(self) -> None:
+        self.assertEqual(self.load().split_limits, SplitLimits(8, 20))
+
+    def test_split_limits_from_env(self) -> None:
+        settings = self.load(FACTORY_SPLIT_MAX_TASKS="5", FACTORY_SPLIT_MAX_FILES=" 0 ")
+        self.assertEqual(settings.split_limits, SplitLimits(5, 0))
+
+    def test_split_limits_invalid_fails(self) -> None:
+        for raw in ("-1", "muitas", ""):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(RuntimeError, "FACTORY_SPLIT_MAX_TASKS"):
+                    self.load(FACTORY_SPLIT_MAX_TASKS=raw)
+        with self.assertRaisesRegex(RuntimeError, "FACTORY_SPLIT_MAX_FILES"):
+            self.load(FACTORY_SPLIT_MAX_FILES="2.5")
 
     def test_no_credentials_is_allowed(self) -> None:
         settings = self.load()

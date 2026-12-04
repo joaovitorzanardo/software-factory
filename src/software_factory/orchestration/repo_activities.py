@@ -3,7 +3,12 @@ from temporalio.exceptions import ApplicationError
 
 from software_factory.github.client import GitHubClients
 from software_factory.linear.client import LinearClient
-from software_factory.orchestration.models import PlanIssueInput, RepoResolution, RepoTarget
+from software_factory.orchestration.models import (
+    PlanIssueInput,
+    RepoResolution,
+    RepoTarget,
+    SplitLimits,
+)
 from software_factory.orchestration.repos import (
     FACTORY_CONFIG_PATH,
     FactoryConfigError,
@@ -25,12 +30,17 @@ query($id: String!) {
 
 class RepoActivities:
     def __init__(
-        self, linear: LinearClient, clients: GitHubClients, confirm_sensitive_files: bool = True
+        self,
+        linear: LinearClient,
+        clients: GitHubClients,
+        confirm_sensitive_files: bool = True,
+        split_limits: SplitLimits = SplitLimits(),
     ) -> None:
         self.linear = linear
         self.clients = clients
         # Do ambiente do worker; o `.factory.toml` do repo alvo não muda isso.
         self.confirm_sensitive_files = confirm_sensitive_files
+        self.split_limits = split_limits
 
     @activity.defn
     async def resolve_repo(self, issue: PlanIssueInput) -> RepoResolution:
@@ -68,6 +78,7 @@ class RepoActivities:
                 repo=repo,
                 test_command=test_command,
                 confirm_sensitive_files=self.confirm_sensitive_files,
+                split_limits=self.split_limits,
             )
         )
 

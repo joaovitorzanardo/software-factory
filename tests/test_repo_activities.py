@@ -4,7 +4,12 @@ from typing import Any
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from software_factory.orchestration.models import PlanIssueInput, RepoResolution, RepoTarget
+from software_factory.orchestration.models import (
+    PlanIssueInput,
+    RepoResolution,
+    RepoTarget,
+    SplitLimits,
+)
 from software_factory.orchestration.repo_activities import RepoActivities
 
 ISSUE = PlanIssueInput(
@@ -49,6 +54,7 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
         client_error: ApplicationError | None = None,
         clients_error: ApplicationError | None = None,
         confirm_sensitive_files: bool = True,
+        split_limits: SplitLimits = SplitLimits(),
     ) -> RepoResolution:
         self.client = FakeClient(config, client_error)
         self.requested: list[str] = []
@@ -64,7 +70,10 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
             "attachments": {"nodes": [{"url": u} for u in (pins or [])]},
         }
         activities = RepoActivities(
-            FakeLinear(issue), clients, confirm_sensitive_files  # type: ignore[arg-type]
+            FakeLinear(issue),  # type: ignore[arg-type]
+            clients,  # type: ignore[arg-type]
+            confirm_sensitive_files,
+            split_limits,
         )
         return await ActivityEnvironment().run(activities.resolve_repo, ISSUE)
 
@@ -75,6 +84,10 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             off, RepoResolution(target=RepoTarget("acme/app", "pytest", confirm_sensitive_files=False))
         )
+
+    async def test_split_limits_come_from_worker(self):
+        result = await self.resolve(project("https://github.com/acme/app"), split_limits=SplitLimits(3, 9))
+        self.assertEqual(result.target.split_limits, SplitLimits(3, 9))
 
     async def test_factory_toml_cannot_turn_off_confirmation(self):
         config = 'test_command = "pytest"\nconfirm_sensitive_files = false\n'

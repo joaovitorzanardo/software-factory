@@ -283,6 +283,8 @@ temporal operator namespace update --namespace default --retention 30d
 | `ALERT_EMAIL_TO` | worker | destinatário do aviso; obrigatória com `SMTP_HOST` |
 | `ALERT_TIMEZONE` | worker | fuso do horário do reset no email e no aviso de limite no Linear (default `America/Sao_Paulo`) |
 | `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
+| `FACTORY_SPLIT_MAX_TASKS` | worker | opcional: plano com mais tarefas que isto (default `8`) não segue para a implementação; a factory propõe dividir a issue e espera `dividir` ou `seguir`. `0` desliga. Valor que não é inteiro ≥ 0 impede o worker de subir |
+| `FACTORY_SPLIT_MAX_FILES` | worker | opcional: o mesmo para arquivos distintos citados no plano (default `20`). `0` desliga. Valor inválido impede o worker de subir |
 | `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens, da config/credenciais e do limite atual de cada provedor (WAL; o worker, a CLI e a API de provedores gravam; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
 ### GitHub App
