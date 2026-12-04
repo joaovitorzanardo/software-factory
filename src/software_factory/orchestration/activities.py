@@ -36,7 +36,9 @@ from software_factory.providers.limit_store import ProviderLimit, ProviderLimitS
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.providers.secrets import SecretDecryptError
 from software_factory.providers.selection import ProviderChoice, choose_provider
+from software_factory.orchestration.plan_split import SPLIT_SECTION_FORMAT
 from software_factory.orchestration.models import (
+    SplitLimits,
     ProviderAvailability,
     ProviderAvailabilityRequest,
     AnalyzeRequest,
@@ -134,7 +136,28 @@ ANALYZE_ACCESS = read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL, output_dir=FIX_DIR
 WRITE_ACCESS = write()
 
 
-def build_plan_prompt(issue: PlanIssueInput, output_path: str | None = None) -> str:
+def _split_instruction(limits: SplitLimits) -> str:
+    """Item do prompt do plano que pede a seção de divisão (PER-50); vazio sem limites."""
+    if not limits.enabled:
+        return ""
+    active = []
+    if limits.max_tasks > 0:
+        active.append(f"{limits.max_tasks} tarefas")
+    if limits.max_files > 0:
+        active.append(f"{limits.max_files} arquivos distintos")
+    return f"""- Se o plano passar de {" ou ".join(active)}, termine-o com a seção abaixo, que
+  propõe dividir a issue em issues menores: partes na ordem de dependência, cada tarefa em
+  exatamente uma parte (pelos números de `### Task N`), cada parte entregável e testável sozinha.
+
+```markdown
+{SPLIT_SECTION_FORMAT}
+```
+"""
+
+
+def build_plan_prompt(
+    issue: PlanIssueInput, output_path: str | None = None, limits: SplitLimits = SplitLimits()
+) -> str:
     if output_path:
         where = (
             f"- Salve o plano exatamente em `{output_path}` (substitui o caminho padrão da skill)."
@@ -149,7 +172,7 @@ def build_plan_prompt(issue: PlanIssueInput, output_path: str | None = None) -> 
 - Não altere nenhum outro arquivo.
 - Pule a seção "Execution Handoff": não faça perguntas; termine assim que o plano
   estiver salvo e revisado.
-
+{_split_instruction(limits)}
 ## Issue {issue.identifier}: {issue.title}
 
 URL: {issue.url or "-"}
@@ -720,7 +743,11 @@ class SandboxActivities:
             )
         await sandbox.files.write(
             PROMPT_PATH,
-            build_plan_prompt(request.issue, output_path=out if out != repo_file else None),
+            build_plan_prompt(
+                request.issue,
+                output_path=out if out != repo_file else None,
+                limits=request.split_limits,
+            ),
         )
         result = await self._run_session(
             session,

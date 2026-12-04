@@ -53,6 +53,8 @@ class PlanIssueInput:
 class PlanRequest:
     sandbox_id: str
     issue: PlanIssueInput
+    # Limites do worker (PER-50): ligados, o prompt pede a seção `## Divisão proposta`.
+    split_limits: SplitLimits = SplitLimits()
 
 
 @dataclass(frozen=True)

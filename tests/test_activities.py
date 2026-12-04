@@ -76,6 +76,7 @@ from software_factory.orchestration.models import (
     ImplementRequest,
     PlanIssueInput,
     PlanRequest,
+    SplitLimits,
     RepoTarget,
     ResolveConflictsRequest,
     RunTestsRequest,
@@ -434,6 +435,21 @@ class TestBuildPlanPrompt(unittest.TestCase):
         prompt = build_plan_prompt(ISSUE)
         self.assertIn("writing-plans", prompt)
         self.assertIn("docs/superpowers/plans/ENG-12.md", prompt)
+
+    def test_plan_prompt_asks_for_split_section_over_limits(self) -> None:
+        prompt = build_plan_prompt(ISSUE, limits=SplitLimits(8, 20))
+        self.assertIn("## Divisão proposta", prompt)
+        self.assertIn("8 tarefas", prompt)
+        self.assertIn("20 arquivos", prompt)
+        self.assertIn("Tarefas: 1, 2", prompt)
+
+    def test_plan_prompt_without_limits_has_no_split_section(self) -> None:
+        self.assertNotIn("Divisão proposta", build_plan_prompt(ISSUE))
+
+    def test_plan_prompt_mentions_only_active_limit(self) -> None:
+        prompt = build_plan_prompt(ISSUE, limits=SplitLimits(0, 20))
+        self.assertIn("20 arquivos", prompt)
+        self.assertNotIn("0 tarefas", prompt)
 
 
 class TestBuildImplementPrompt(unittest.TestCase):
@@ -1311,6 +1327,16 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run["cwd"], REPO_DIR)
         self.assertNotIn("anthropic-key", run["cmd"])
         self.assertTrue(self.heartbeats)
+        self.assertNotIn("Divisão proposta", files.written["/home/user/prompt.md"])
+
+    async def test_generate_plan_passes_limits_to_prompt(self) -> None:
+        self.claude_saves_plan()
+        await self.env.run(
+            self.activities.generate_plan,
+            PlanRequest(sandbox_id="sbx-1", issue=ISSUE, split_limits=SplitLimits(8, 20)),
+        )
+        prompt = FakeSandbox.instance.files.written["/home/user/prompt.md"]
+        self.assertIn("## Divisão proposta", prompt)
 
     async def test_generate_plan_removes_stale_plan(self) -> None:
         FakeSandbox.instance.files.written[PLAN_FILE] = "antigo"
