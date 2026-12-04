@@ -41,6 +41,21 @@ class Tool(StrEnum):
     SHELL = "shell"
 
 
+class SessionKind(StrEnum):
+    """Tipo da sessão de IA: escolhe o modelo de cada provedor (PER-51) e vai para o registro
+    da sessão (PER-45)."""
+
+    PLAN = "plan"
+    IMPLEMENT = "implement"
+    ANALYZE = "analyze"
+    FIX = "fix"
+    LENS_CORRECTNESS = "lens_correctness"
+    LENS_SECURITY = "lens_security"
+    TRIAGE = "triage"
+    REVIEW_FIX = "review_fix"
+    RESOLVE_CONFLICTS = "resolve_conflicts"
+
+
 @dataclass(frozen=True)
 class Access:
     """Perfil de permissão da sessão, independente do provedor."""
