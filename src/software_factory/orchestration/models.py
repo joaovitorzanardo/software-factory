@@ -81,6 +81,16 @@ class PlanResult:
 
 
 @dataclass(frozen=True)
+class SubIssue:
+    """Sub-issue criada pela divisão do plano (PER-50); `state` é o nome do status atual."""
+
+    issue_id: str
+    identifier: str
+    url: str
+    state: str
+
+
+@dataclass(frozen=True)
 class AttachLinkRequest:
     issue_id: str
     url: str
