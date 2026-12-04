@@ -300,6 +300,7 @@ temporal operator namespace update --namespace default --retention 30d
 | `FACTORY_BUDGET_REVIEW_USD` | worker | opcional: o mesmo para a review (default `5`). `0` desliga |
 | `FACTORY_BUDGET_WINDOW_PERCENT` | worker | opcional: % da janela de 5h do provedor que uma etapa pode gastar (default `50`). `0` desliga. Valor fora de 0–100 impede o worker de subir |
 | `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens, da config/credenciais e do limite atual de cada provedor (WAL; o worker, a CLI e a API de provedores gravam; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
+| `FACTORY_LOG_DIR` | worker | opcional: diretório dos logs das sessões de IA e dos testes (PER-25; ver "Log das sessões"). Default `session-logs/` ao lado do `TOKEN_USAGE_DB`; precisa estar no mesmo volume que a `api` lê (no compose, `/data/session-logs`). Sem limpeza automática |
 
 ### GitHub App
 
@@ -505,6 +506,29 @@ sqlite3 token_usage.db "SELECT AVG(t / (s*100)) FROM (SELECT SUM(input_tokens+ou
 # uma sessão terminar sem limite)
 sqlite3 token_usage.db "SELECT * FROM provider_limits"
 ```
+
+### Log das sessões
+
+Toda sessão de IA (todos os tipos, Claude e Codex) e toda execução de `run_tests` grava, enquanto roda,
+um log legível em `FACTORY_LOG_DIR/<AAAA-MM-DD, UTC>/<key>.jsonl`, onde `<key>` é a mesma `key` da
+tabela `sessions` (nos testes, a `key` de `test_runs`). Cada linha é um JSON
+`{"ts": "<ISO 8601 UTC com ms>", "level": "INFO|WARN|ERROR|RUN", "text": "..."}`; o texto tem no máximo 500
+caracteres. Ao lado fica o `<key>.raw.jsonl` com o stdout bruto da sessão (o teste não tem bruto: a saída é o
+próprio log; só as primeiras 3000 linhas e as últimas 1000 são guardadas). No fim os arquivos viram `.jsonl.gz`.
+O que o log cobre e o caminho vão para o SQLite (`TOKEN_USAGE_DB`): `session_logs` (status, `log_path`,
+`raw_path`, skills usadas e arquivos escritos) e `test_runs` (comando, saída, status, resumo da falha).
+
+**Redação:** toda linha e todo bruto passam pela redação antes de ir para o disco: valores das credenciais do
+provedor no sandbox, tokens (GitHub, Anthropic, Linear, E2B, JWT), URLs com credencial e valores de chaves
+JSON sensíveis viram `[redigido]`. Gravar o log nunca derruba a sessão: se o diretório não for gravável, a
+sessão termina normalmente e o log é desligado com um warning.
+
+```bash
+sqlite3 token_usage.db "SELECT session_key, session_kind, status, log_path FROM session_logs WHERE issue_id = ?"
+zcat <log_path> | jq -r '"\(.ts) \(.level) \(.text)"'
+```
+
+Não há limpeza automática: os logs antigos ficam no disco até alguém apagá-los.
 
 ### KPIs de consumo
 

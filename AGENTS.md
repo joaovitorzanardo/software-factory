@@ -40,6 +40,7 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 ## Key Conventions
 - GitHub e Linear são chamados com `httpx` puro (`github/client.py`, `linear/client.py`); não adicione SDK.
 - Toda sessão de IA passa por `AIProvider` (`providers/base.py`); não monte comando `claude`/`codex` fora dos provedores.
+- Log de sessão e de testes: `orchestration/session_log.py` (writer, redação) + `log_store.py` (`session_logs`/`test_runs`); gravar o log nunca derruba a sessão; o log nunca passa pelo payload do Temporal.
 - Pergunte antes de introduzir tecnologia nova; deploy ainda não está definido.
 - Testes: `unittest`; workflows herdam de `SharedTemporalTestCase` (`tests/temporal_env.py`: um servidor time-skipping por classe, worker e task queue por teste; cancelamento com activity em voo usa `isolated_client()`) com activities mockadas; fixtures do Linear em `tests/payloads.py`.
 - Durante uma task, rode só o módulo de teste afetado (`PYTHONPATH=src python3 -m unittest tests.test_<modulo>`); a suíte completa (`python3 -m tests.parallel`) só no fechamento da task e no fim do plano.

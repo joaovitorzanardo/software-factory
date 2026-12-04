@@ -131,6 +131,16 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   `token-data`); rodar a CLI no host grava outro `./token_usage.db` que o worker nunca lê (e o
   `CODEX_AUTH_FILE=/codex/auth.json` do `.env` não vale no host). Use `docker compose run --rm -T worker
   software-factory-providers ...` (`-T` deixa o stdin ser redirecionado, ex.: `< ~/.codex/auth.json`).
+- **Log das sessões (PER-25):** no mesmo SQLite, `session_logs` (uma linha por sessão de IA, criada `running` no
+  início e fechada no fim; `session_key` = `sessions.key`; status `running`/`completed`/`failed`/`timeout`/
+  `interrupted`; `log_path`, `raw_path`, `skills`, `outputs`, `error`) e `test_runs` (uma por `run_tests`: comando,
+  `exit_code`, `duration_s`, `failing_count`, `failure_summary`, `log_path`), ambas por `CREATE TABLE IF NOT
+  EXISTS`, sem mexer no `user_version`. As linhas são JSONL legível em `FACTORY_LOG_DIR` (default `session-logs/`
+  ao lado do `TOKEN_USAGE_DB`; `FactorySettings.log_dir = None` desliga). Cada provedor converte o próprio
+  stream em linhas via `AIProvider.log_formatter()` (`claude_stream.LogFormatter`, `codex_stream.LogFormatter`);
+  `_run_session` alimenta writer e formatter no mesmo `on_line` do `TokenMeter`. O log nunca passa pelo payload do
+  Temporal e a gravação nunca levanta (o writer se desliga no primeiro `OSError`; chamadas ao `LogStore` ficam em
+  `try/except` + `asyncio.to_thread`). A leitura/API fica para a PER-29; retenção não existe (sem limpeza).
 
 
 ## Estrutura
@@ -199,6 +209,9 @@ src/software_factory/
                       # `review_rounds` (record_review_round) e `issue_merges` (record_merge)
     kpis.py           # KPIs de consumo (PER-45), só leitura: issue_kpis, summarize, cost_by_kind, render e a CLI
                       # `software-factory-kpis` (main)
+    session_log.py    # PER-25: LogLevel/LogEntry, redact_log, SessionTrace (skills e arquivos), finish_line,
+                      # SessionLogWriter (JSONL ao vivo + bruto, gzip no fim, nunca levanta) e TestOutputLog (cabeça + cauda)
+    log_store.py      # LogStore (SQLite): tabelas `session_logs` e `test_runs`, SessionStatus/TestRunStatus
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
@@ -640,6 +653,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   **Deploy PER-46:** `ReviewRequest.previous_sha`, `ReviewReport`/`ReviewRound.reviewed_sha`, `delta_base` e
   `security_skipped` entram com default: deploy sem `review-issue-*` rodando (workflow em voo desserializa
   `reviewed_sha = ""` e faz review completa na rodada seguinte).
+  **Deploy PER-25:** não muda assinatura de activity nem sequência de workflow (`AIProvider.log_formatter` é
+  interno ao worker); pode ir a deploy com workflows rodando.
   **Deploy PER-45:** `FixRequest.attempt` entra com default (`0` grava rodada nula) e nenhuma sequência
   de workflow muda; `GitHubActivities` recebe o `token_store` só no construtor. Deploy livre, mesmo
   com `plan-`, `implement-` ou `review-issue-*` rodando.

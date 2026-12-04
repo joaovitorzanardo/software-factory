@@ -40,6 +40,7 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app_key
       TOKEN_USAGE_DB: /data/token_usage.db
+      FACTORY_LOG_DIR: /data/session-logs
       # CODEX_AUTH_FILE: /codex/auth.json
     secrets:
       - github_app_key
@@ -64,6 +65,7 @@ services:
       HOST: 0.0.0.0
       PORT: "8000"
       TOKEN_USAGE_DB: /data/token_usage.db
+      FACTORY_LOG_DIR: /data/session-logs
     # Os dois processos gravam no mesmo SQLite (WAL exige o mesmo host e volume local).
     volumes:
       - token-data:/data
