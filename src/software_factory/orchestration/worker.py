@@ -136,7 +136,11 @@ async def run_worker(settings: FactorySettings) -> None:
     github = GitHubActivities(clients)
     cancel = CancelActivities(client)
     repo = RepoActivities(
-        linear_client, clients, settings.confirm_sensitive_files, settings.split_limits
+        linear_client,
+        clients,
+        settings.confirm_sensitive_files,
+        settings.split_limits,
+        settings.budget,
     )
     worker = Worker(
         client,
@@ -168,6 +172,7 @@ async def run_worker(settings: FactorySettings) -> None:
             linear.attach_link,
             linear.unfinished_blockers,
             tokens.token_usage_report,
+            tokens.stage_spend,
             github.plan_exists,
             github.open_pull_request,
             github.pull_request_info,

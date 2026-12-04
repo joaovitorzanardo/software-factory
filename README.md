@@ -189,6 +189,14 @@ Toda pergunta vira um comentário na issue; a resposta é um **reply na thread d
 Sem resposta em 7 dias o workflow falha. Para parar uma etapa, mova a issue para fora do status
 dela.
 
+**Orçamento e estagnação (PER-49):** antes de cada sessão, a factory confere quanto a execução
+atual da etapa já gastou (custo em US$ e fatia da janela de 5h, limites `FACTORY_BUDGET_*`). Passou
+do limite: pergunta no Linear antes de abrir outra sessão. Cada resposta libera mais um bloco do
+mesmo tamanho (2× o limite, depois 3×...) e entra como orientação nas próximas sessões. O orçamento
+recomeça quando a issue sai do status e volta. No loop de correção, duas correções seguidas que
+terminam com os mesmos testes vermelhos e o mesmo erro (ignorando números, endereços e caminhos
+temporários) viram pergunta antes das 5 tentativas; a resposta reinicia as duas contagens.
+
 Se o worker cai ou é desligado no meio de uma sessão, o trabalho dela vira um checkpoint
 `wip: ... (sessão interrompida)` e a sessão se repete num sandbox novo, sem contar tentativa. Depois
 de 3 interrupções seguidas na mesma sessão, o workflow pergunta no Linear antes de repetir.
@@ -287,6 +295,10 @@ temporal operator namespace update --namespace default --retention 30d
 | `FACTORY_CONFIRM_SENSITIVE_FILES` | worker | opcional: `true` (default) pergunta no Linear antes do merge de PR com arquivo sensível; `false` faz o merge direto e lista os arquivos no resumo da rodada. Valor inválido impede o worker de subir |
 | `FACTORY_SPLIT_MAX_TASKS` | worker | opcional: plano com mais tarefas que isto (default `8`) não segue para a implementação; a factory propõe dividir a issue e espera `dividir` ou `seguir`. `0` desliga. Valor que não é inteiro ≥ 0 impede o worker de subir |
 | `FACTORY_SPLIT_MAX_FILES` | worker | opcional: o mesmo para arquivos distintos citados no plano (default `20`). `0` desliga. Valor inválido impede o worker de subir |
+| `FACTORY_BUDGET_PLAN_USD` | worker | opcional: custo, em US$, que uma execução do planejamento pode gastar antes de perguntar no Linear (default `1`). `0` desliga |
+| `FACTORY_BUDGET_IMPLEMENT_USD` | worker | opcional: o mesmo para a implementação (default `2`). `0` desliga |
+| `FACTORY_BUDGET_REVIEW_USD` | worker | opcional: o mesmo para a review (default `5`). `0` desliga |
+| `FACTORY_BUDGET_WINDOW_PERCENT` | worker | opcional: % da janela de 5h do provedor que uma etapa pode gastar (default `50`). `0` desliga. Valor fora de 0–100 impede o worker de subir |
 | `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens, da config/credenciais e do limite atual de cada provedor (WAL; o worker, a CLI e a API de provedores gravam; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
 
 ### GitHub App

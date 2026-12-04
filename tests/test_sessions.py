@@ -4,12 +4,14 @@ import unittest
 from temporalio.api.enums.v1 import RetryState
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError
 
-from software_factory.orchestration.models import RepoTarget
+from software_factory.orchestration.models import FixAttempt, RepoTarget, TestRunResult
 from software_factory.orchestration.sessions import (
     SessionWorkflow,
     failure_message,
     format_question,
     is_cancellation,
+    stagnant,
+    stagnation_question,
 )
 
 
@@ -25,6 +27,29 @@ def activity_error(cause: BaseException) -> ActivityError:
     )
     error.__cause__ = cause
     return error
+
+
+def attempts(*signatures: str) -> list[FixAttempt]:
+    return [FixAttempt(n, "a", "o", signature=sig) for n, sig in enumerate(signatures, 1)]
+
+
+class StagnationTests(unittest.TestCase):
+    def test_stagnant_needs_two_equal_signatures(self) -> None:
+        self.assertFalse(stagnant(attempts("a")))
+        self.assertTrue(stagnant(attempts("a", "a")))
+        self.assertFalse(stagnant(attempts("a", "b")))
+        self.assertFalse(stagnant(attempts("", "")))
+        self.assertTrue(stagnant(attempts("a", "b", "b")))
+
+    def test_stagnation_question_names_tests(self) -> None:
+        last = FixAttempt(3, "causa X", "saída", summary="mexi em Y")
+        tests = TestRunResult(False, "saída", ("t1", "t2"), "t1,t2#abc")
+        text = stagnation_question(last, tests)
+        for part in ("tentativas 2 e 3", "`t1`, `t2`", "causa X", "mexi em Y", "saída"):
+            self.assertIn(part, text)
+        bare = stagnation_question(last, TestRunResult(False, "saída", (), "#abc"))
+        self.assertNotIn("testes `", bare)
+        self.assertNotIn("(testes", bare)
 
 
 class FormatQuestionTests(unittest.TestCase):

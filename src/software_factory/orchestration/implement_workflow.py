@@ -45,10 +45,11 @@ class ImplementIssueWorkflow(SessionWorkflow):
     Cada sessão (implementação, análise, correção) usa um sandbox próprio e empurra um
     checkpoint para factory/<issue>. Com testes vermelhos, entra no loop analisar → planejar →
     corrigir até ficarem verdes; decisões grandes (ou MAX_FIX_ATTEMPTS correções seguidas sem
-    verde) viram pergunta no Linear, respondida na thread do comentário. Antes de implementar,
+    verde, ou duas seguidas com a mesma falha) viram pergunta no Linear, respondida na thread do comentário. Antes de implementar,
     factory/<issue> recebe um merge da branch default (conflito: sessão de resolução). Verde: abre a PR e move
     a issue para In Review. Sem plano, volta para In Planning. Issue fora de In Progress: para
-    (OUTCOME_STOPPED), sem PR.
+    (OUTCOME_STOPPED), sem PR. Antes de cada sessão confere o orçamento da etapa (PER-49): gasto
+    acima do limite vira pergunta no Linear, e cada resposta libera mais um bloco.
 
     Em falha (inclusive sem resposta em HUMAN_ANSWER_TIMEOUT) a issue fica em In Progress
     (sem compensação)."""

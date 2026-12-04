@@ -111,7 +111,7 @@ def _int(value: int) -> str:
     return f"{value:,}".replace(",", ".")
 
 
-def _usd(value: float) -> str:
+def format_usd(value: float) -> str:
     return "US$ " + f"{value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
@@ -135,13 +135,13 @@ def _summary_line(label: str, stage: StageUsage) -> str:
     for provider, share in stage.shares:
         line += f" · {f'{share * 100:.1f}'.replace('.', ',')}% da sessão do {provider_label(provider)}"
     if stage.cost_usd is not None:
-        line += f" · {_usd(stage.cost_usd)}"
+        line += f" · {format_usd(stage.cost_usd)}"
     return line
 
 
 def _table_row(label: str, stage: StageUsage) -> str:
     t = stage.tokens
-    cost = _usd(stage.cost_usd) if stage.cost_usd is not None else "—"
+    cost = format_usd(stage.cost_usd) if stage.cost_usd is not None else "—"
     cells = [
         label,
         str(stage.sessions),

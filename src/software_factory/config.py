@@ -1,9 +1,10 @@
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from software_factory.notify.email import EmailSettings
-from software_factory.orchestration.models import SplitLimits
+from software_factory.orchestration.models import SplitLimits, StageBudget
 from software_factory.providers.base import SessionKind
 from software_factory.providers.credentials import EnvCredentials
 from software_factory.providers.secrets import SecretBox
@@ -50,6 +51,22 @@ def _int_env(name: str, default: int) -> int:
         value = -1
     if value < 0:
         raise RuntimeError(f"{name} inválida: {raw!r} (use um inteiro >= 0)")
+    return value
+
+
+def _float_env(name: str, default: float, maximum: float | None = None) -> float:
+    """Número >= 0 (e <= `maximum`) do ambiente; valor inválido falha na inicialização."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = -1.0
+    # `not (value >= 0)` também barra NaN.
+    if not (value >= 0) or math.isinf(value) or (maximum is not None and value > maximum):
+        limit = f" e <= {maximum:g}" if maximum is not None else ""
+        raise RuntimeError(f"{name} inválida: {raw!r} (use um número >= 0{limit})")
     return value
 
 
@@ -139,6 +156,8 @@ class FactorySettings:
     confirm_sensitive_files: bool = True
     # Plano com mais tarefas ou arquivos que isto propõe dividir a issue (PER-50); 0 desliga.
     split_limits: SplitLimits = SplitLimits(8, 20)
+    # FACTORY_BUDGET_* (PER-49): US$ por etapa e fatia da janela de 5h; 0 desliga cada limite.
+    budget: StageBudget = StageBudget(1.0, 2.0, 5.0, 0.5)
     codex_model: str = "gpt-6.2-sol"
     # Modelo por tipo de sessão (CLAUDE_MODELS/CODEX_MODELS); tipo fora do mapa = padrão.
     claude_models: dict[SessionKind, str] = field(default_factory=dict)
@@ -173,6 +192,13 @@ class FactorySettings:
             split_limits=SplitLimits(
                 max_tasks=_int_env("FACTORY_SPLIT_MAX_TASKS", 8),
                 max_files=_int_env("FACTORY_SPLIT_MAX_FILES", 20),
+            ),
+            budget=StageBudget(
+                plan_usd=_float_env("FACTORY_BUDGET_PLAN_USD", 1.0),
+                implement_usd=_float_env("FACTORY_BUDGET_IMPLEMENT_USD", 2.0),
+                review_usd=_float_env("FACTORY_BUDGET_REVIEW_USD", 5.0),
+                window_share=_float_env("FACTORY_BUDGET_WINDOW_PERCENT", 50.0, maximum=100.0)
+                / 100,
             ),
             codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
             claude_models=parse_model_map("CLAUDE_MODELS", os.environ.get("CLAUDE_MODELS")),

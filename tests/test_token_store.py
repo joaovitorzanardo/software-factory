@@ -183,6 +183,50 @@ class TestTokenStore(unittest.TestCase):
         self.assertEqual(result.stages["plan"].sessions, 1)
         self.assertEqual(result.stages["plan"].tokens.input_tokens, 10)
 
+    def test_run_usage_filters_by_run(self) -> None:
+        def run_record(key: str, run_id: str, cost: float) -> SessionRecord:
+            return dataclasses.replace(
+                record(key, "implement", usage(cost=cost)),
+                workflow_id="implement-issue-1",
+                run_id=run_id,
+            )
+
+        self.store.record(run_record("a", "r1", 0.50))
+        self.store.record(run_record("b", "r1", 0.25))
+        self.store.record(run_record("c", "r0", 9.0))
+        result = self.store.run_usage("implement-issue-1", "r1")
+        assert result is not None
+        self.assertAlmostEqual(result.cost_usd or 0, 0.75)
+        self.assertEqual(result.sessions, 2)
+        self.assertIsNone(self.store.run_usage("x", "y"))
+
+    def test_run_usage_without_cost_counts_zero(self) -> None:
+        window = WindowSample(100, 0.10, 0.30)
+        self.store.record(record("a", "implement", usage(windows=(window,))))
+        result = self.store.run_usage("implement-issue-i1", "run-a")
+        assert result is not None
+        self.assertIsNone(result.cost_usd)
+        [(provider, share)] = result.shares
+        self.assertEqual(provider, "claude")
+        self.assertAlmostEqual(share, 0.20)
+
+    def test_run_usage_share_ignores_consumption_between_sessions(self) -> None:
+        # Entre as sessões, outro workflow (ou o usuário) levou a janela de 15% a 60%.
+        def run_record(key: str, window: WindowSample) -> SessionRecord:
+            return dataclasses.replace(
+                record(key, "implement", usage(windows=(window,))),
+                workflow_id="implement-issue-1",
+                run_id="r1",
+            )
+
+        self.store.record(run_record("a", WindowSample(100, 0.10, 0.15)))
+        self.store.record(run_record("b", WindowSample(100, 0.60, 0.62)))
+        result = self.store.run_usage("implement-issue-1", "r1")
+        assert result is not None
+        [(provider, share)] = result.shares
+        self.assertEqual(provider, "claude")
+        self.assertAlmostEqual(share, 0.07)
+
     def test_empty_issue(self) -> None:
         self.assertEqual(self.store.issue_usage("nope"), IssueUsage(stages={}, total=None))
 

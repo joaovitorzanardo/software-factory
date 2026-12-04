@@ -8,13 +8,19 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from software_factory.orchestration.models import CommentRequest, UsageReportRequest
+from software_factory.orchestration.models import (
+    CommentRequest,
+    StageSpend,
+    StageSpendRequest,
+    UsageReportRequest,
+)
 from software_factory.orchestration.token_activities import TokenUsageActivities
 from software_factory.orchestration.token_reporting import publish_token_usage
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
 from software_factory.orchestration.token_usage import (
     SessionUsage,
     TokenCounts,
+    WindowSample,
     token_usage_comment_id,
 )
 
@@ -50,6 +56,37 @@ class TestTokenUsageReport(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Total", body)
         partial = await self.activities.token_usage_report(UsageReportRequest("i1"))
         self.assertNotIn("Total", partial)
+
+
+class TestStageSpend(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.store = TokenStore(str(Path(self._tmp.name) / "t.db"))
+        self.activities = TokenUsageActivities(self.store)
+
+    def _record(self, key: str, provider: str, cost: float | None, share: float) -> None:
+        session = SessionUsage(
+            TokenCounts(10, 1, 2, 3), cost, "m", True, (WindowSample(100, 0.0, share),)
+        )
+        self.store.record(
+            SessionRecord(
+                key, "i1", "implement", "implement-issue-i1", "r1", "implement_plan", 1,
+                "2026-11-18T10:00:00Z", session, provider,
+            )  # fmt: skip
+        )
+
+    async def test_stage_spend_picks_largest_share(self) -> None:
+        self._record("a", "claude", 0.4, 0.1)
+        self._record("b", "codex", None, 0.3)
+        spend = await self.activities.stage_spend(StageSpendRequest("implement-issue-i1", "r1"))
+        self.assertAlmostEqual(spend.cost_usd, 0.4)
+        self.assertAlmostEqual(spend.share, 0.3)
+        self.assertEqual(spend.share_provider, "codex")
+
+    async def test_stage_spend_without_sessions(self) -> None:
+        spend = await self.activities.stage_spend(StageSpendRequest("implement-issue-i1", "r1"))
+        self.assertEqual(spend, StageSpend())
 
 
 class TestPublishTokenUsage(unittest.IsolatedAsyncioTestCase):

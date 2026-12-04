@@ -194,6 +194,9 @@ src/software_factory/
                       # StageUsage/IssueUsage, render_usage_comment, stage_for_workflow, token_usage_comment_id
     token_store.py    # TokenStore (SQLite), SessionRecord; tabelas `sessions` e `session_windows`
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
+                          # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
+    budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
+    failure_signature.py  # assinatura da falha dos testes (PER-49): failed_test_names, failure_signature
     token_reporting.py    # publish_token_usage: helper dos workflows (report → upsert_comment; falha só loga)
     linear_activities.py  # LinearActivities: move_issue (muda o status por nome, no time da issue),
                           # unfinished_blockers (bloqueadores abertos da issue), post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar), create_issue, create_sub_issue (em Backlog, filha da mãe) e create_blocks_relation (idempotentes,
@@ -587,6 +590,30 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   nunca o renova. Origem dos client IDs e endpoints (CLI 2.1.335 e `codex-rs` `rust-v0.173.0`): seção
   "Sign-in dos provedores (PER-43)" abaixo. **Deploy PER-43:** sem restrição (nenhum workflow nem
   assinatura de activity muda).
+- **Orçamento por etapa (PER-49):** `_with_interruptions` chama `_check_budget` antes de cada
+  execução do corpo (inclusive depois de interrupção ou failover). Ele lê, pela activity
+  `stage_spend` (30 s, 3 tentativas), o custo conhecido e a maior fatia da janela de 5h entre os
+  provedores das sessões desta execução (soma das fatias de cada sessão, para não contar o que
+  outros workflows ou o usuário gastaram entre elas) (`workflow_id` + `run_id` no `TokenStore`; custo `None`, como
+  no Codex, conta 0). Estoura com `custo >= limite_usd × blocos` ou `fatia >= limite_fatia × blocos`
+  (`budget.py`); aí pergunta no Linear (`_ask`, rótulo `budget_label`) e cada resposta soma um bloco
+  (`_budget_blocks`, começa em 1) e confere de novo, sem rodar sessão no meio. Os limites
+  (`FACTORY_BUDGET_PLAN_USD`/`_IMPLEMENT_USD`/`_REVIEW_USD`, defaults 1/2/5, e
+  `FACTORY_BUDGET_WINDOW_PERCENT`, default 50; `0` desliga cada um) chegam no `RepoTarget.budget`
+  pelo `resolve_repo`. Sem limite ligado para a etapa, sem `state` ou com id de workflow sem etapa,
+  não chama a activity. Falha ao ler o gasto só gera warning e a sessão segue. Escopo: a execução,
+  não a issue — tirar a issue do status e devolver recomeça o orçamento.
+- **Estagnação (PER-49):** `run_tests` grava em `TestRunResult` os testes vermelhos
+  (`failed_test_names`: pytest, unittest, go, jest/vitest) e a assinatura
+  `nomes#sha256[:12]` das linhas de erro normalizadas (sem números, endereços `0x`, caminhos `/tmp/`;
+  sem linha de erro, as últimas 20), calculada sobre stdout + stderr inteiros; timeout usa o texto
+  fixo `TIMEOUT_SIGNATURE_TEXT`. A assinatura fica na activity para mudar a normalização sem quebrar
+  replay. `fix_attempt` a copia para `FixAttempt.signature`, e `_fix_until_green` pergunta
+  (`stagnation_question`, rótulo `STAGNATION_QUESTION`) quando as duas últimas tentativas da rodada
+  (`stagnant`) têm a mesma assinatura não vazia, antes da checagem de `MAX_FIX_ATTEMPTS`. A
+  implementação inicial não conta; a resposta reinicia a rodada (`round_start`).
+  **Deploy PER-49:** adiciona `stage_spend` antes de cada sessão e a pergunta de estagnação: deploy
+  sem `plan-`, `implement-` ou `review-issue-*` rodando.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e

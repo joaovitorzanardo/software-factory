@@ -157,7 +157,8 @@ class ReviewIssueWorkflow(SessionWorkflow):
     no loop de correção). Repete até a review aprovar; então faz squash merge no sha revisado e
     move a issue para Done. Cada rodada começa com o merge da branch default em factory/<issue>
     (conflito: sessão de resolução). MAX_REVIEW_ROUNDS rodadas seguidas sem aprovação viram pergunta.
-    Issue fora de In Review: para (OUTCOME_STOPPED), sem merge. Em falha, sem compensação."""
+    Issue fora de In Review: para (OUTCOME_STOPPED), sem merge. Antes de cada sessão confere o
+    orçamento da etapa (PER-49), como a implementação. Em falha, sem compensação."""
 
     def __init__(self) -> None:
         super().__init__()

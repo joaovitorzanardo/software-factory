@@ -1,5 +1,6 @@
 """Persistência em SQLite do uso de tokens por sessão do Claude, agregado por issue e etapa."""
 
+import dataclasses
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -125,19 +126,20 @@ class TokenStore:
                     ],
                 )
 
-    def issue_usage(self, issue_id: str) -> IssueUsage:
+    def _rows(self, where: str, params: tuple) -> dict[str, list[_Row]]:
+        """Sessões (com as janelas) que casam `where` (sobre `sessions s`), agrupadas por etapa."""
         with closing(connect(self._path)) as conn:
             sessions = conn.execute(
                 "SELECT key, stage, complete, input_tokens, output_tokens,"
                 " cache_creation_tokens, cache_read_tokens, cost_usd, provider"
-                " FROM sessions WHERE issue_id = ?",
-                (issue_id,),
+                f" FROM sessions s WHERE {where}",
+                params,
             ).fetchall()
             windows = conn.execute(
                 "SELECT w.session_key, w.resets_at, w.util_first, w.util_last"
                 " FROM session_windows w JOIN sessions s ON s.key = w.session_key"
-                " WHERE s.issue_id = ?",
-                (issue_id,),
+                f" WHERE {where}",
+                params,
             ).fetchall()
         by_key: dict[str, list[WindowSample]] = {}
         for key, resets_at, first, last in windows:
@@ -152,11 +154,32 @@ class TokenStore:
                 provider,
             )
             by_stage.setdefault(stage, []).append(row)
+        return by_stage
+
+    def issue_usage(self, issue_id: str) -> IssueUsage:
+        by_stage = self._rows("s.issue_id = ?", (issue_id,))
         stages = {
             stage: _aggregate(by_stage[stage]) for stage in STAGE_LABELS if stage in by_stage
         }
         everything = [row for rows in by_stage.values() for row in rows]
         return IssueUsage(stages, _aggregate(everything) if everything else None)
+
+    def run_usage(self, workflow_id: str, run_id: str) -> StageUsage | None:
+        """Uso de uma execução de workflow (orçamento da PER-49); None sem sessões. A fatia da
+        janela é a soma das fatias de cada sessão, não a amplitude da janela na execução."""
+        by_stage = self._rows("s.workflow_id = ? AND s.run_id = ?", (workflow_id, run_id))
+        everything = [row for rows in by_stage.values() for row in rows]
+        if not everything:
+            return None
+        # Fatia por sessão, somada: a amplitude da janela entre sessões incluiria o consumo de
+        # outros workflows e do usuário no intervalo, e o orçamento perguntaria sem motivo.
+        by_provider: dict[str, float] = {}
+        for row in everything:
+            share = session_share(row.windows)
+            if share is not None:
+                by_provider[row.provider] = by_provider.get(row.provider, 0.0) + share
+        shares = tuple((p, by_provider[p]) for p in order_providers(by_provider))
+        return dataclasses.replace(_aggregate(everything), shares=shares)
 
     def latest_window(self, provider: str, now: datetime) -> WindowSample | None:
         """Última amostra da janela de 5h do provedor (maior `resets_at`, depois maior utilização);
