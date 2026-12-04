@@ -37,6 +37,7 @@ from software_factory.orchestration.review_prompts import (
     CORRECTNESS_PATH,
     REVIEW_DIR,
     SECURITY_PATH,
+    delta_command,
 )
 from tests.provider_fixtures import registry_for
 from software_factory.providers.base import PROVIDER_USAGE_LIMIT
@@ -366,6 +367,129 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         request = ReviewRequest(
             sandbox_id="sbx-1", issue=ISSUE, base_sha="main; rm -rf /", target=TARGET
         )
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.env.run(self.activities.review_pull, request)
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertEqual(FakeSandbox.instance.commands.runs, [])
+
+    # --- rodadas seguintes: delta, security condicional e régua ---
+
+    PREV = "a" * 40
+
+    def later_request(self, history: tuple[ReviewRound, ...] = ()) -> ReviewRequest:
+        return dataclasses.replace(self.request, previous_sha=self.PREV, history=history)
+
+    def delta_setup(self, patch: str, ancestor: str = "yes\n") -> None:
+        FakeSandbox.instance.commands.responses.update(
+            {"merge-base --is-ancestor": ancestor, "git log -p -U0": patch}
+        )
+
+    def cmds(self) -> list[str]:
+        return [r["cmd"] for r in FakeSandbox.instance.commands.runs]
+
+    async def test_first_round_is_full_review(self) -> None:
+        events = self.claude_reviews()
+        report = await self.env.run(self.activities.review_pull, self.request)
+        self.assertFalse(any("merge-base --is-ancestor" in c for c in self.cmds()))
+        self.assertIn("start:correctness", events)
+        self.assertIn("start:security", events)
+        self.assertEqual(report.delta_base, "")
+        self.assertIs(report.security_skipped, False)
+
+    async def test_later_round_uses_branch_only_delta(self) -> None:
+        events = self.claude_reviews()
+        self.delta_setup("+x = subprocess.run(a)\n")
+        report = await self.env.run(self.activities.review_pull, self.later_request())
+        runs = FakeSandbox.instance.commands.runs
+        ancestor = next(r for r in runs if "merge-base --is-ancestor" in r["cmd"])
+        self.assertIn(f"git merge-base --is-ancestor {self.PREV} HEAD", ancestor["cmd"])
+        self.assertEqual(ancestor["cwd"], REPO_DIR)
+        log = next(r for r in runs if "git log -p -U0" in r["cmd"])
+        self.assertIn(
+            f"git log -p -U0 --first-parent --no-merges --format= {self.PREV}..HEAD", log["cmd"]
+        )
+        self.assertEqual(log["cwd"], REPO_DIR)
+        self.assertIn(
+            delta_command(self.PREV), FakeSandbox.instance.files.written[CORRECTNESS_PROMPT_PATH]
+        )
+        self.assertIn("start:correctness", events)
+        self.assertIn("start:security", events)
+        self.assertEqual(report.delta_base, self.PREV)
+        self.assertIs(report.security_skipped, False)
+
+    async def test_later_round_skips_security_without_risk(self) -> None:
+        # Só a correctness roda: o hook de claude_reviews espera as duas, então grava à mão.
+        FakeSandbox.instance.files.written[CORRECTNESS_PATH] = lens_json(
+            "C.", {**LENS_FINDING, "severity": "minor"}
+        )
+        self.delta_setup("+x = 1\n")
+        report = await self.env.run(self.activities.review_pull, self.later_request())
+        self.assertFalse(any(SECURITY_PROMPT_PATH in c for c in self.cmds()))
+        self.assertTrue(any(CORRECTNESS_PROMPT_PATH in c for c in self.cmds()))
+        self.assertIs(report.security_skipped, True)
+        self.assertEqual([f.lens for f in report.findings], ["correctness"])
+
+    async def test_later_round_runs_security_for_open_security_finding(self) -> None:
+        previous = ReviewRound(1, "Antes.", (ReviewFinding(**FINDING),), reviewed_sha=self.PREV)
+        self.claude_reviews()
+        self.delta_setup("+x = 1\n")
+        report = await self.env.run(self.activities.review_pull, self.later_request((previous,)))
+        self.assertTrue(any(SECURITY_PROMPT_PATH in c for c in self.cmds()))
+        self.assertIs(report.security_skipped, False)
+
+    async def test_later_round_empty_delta(self) -> None:
+        FakeSandbox.instance.files.written[CORRECTNESS_PATH] = lens_json("C.")
+        self.delta_setup("")
+        report = await self.env.run(self.activities.review_pull, self.later_request())
+        self.assertTrue(any(CORRECTNESS_PROMPT_PATH in c for c in self.cmds()))
+        self.assertFalse(any(SECURITY_PROMPT_PATH in c for c in self.cmds()))
+        self.assertIs(report.security_skipped, True)
+        self.assertEqual(report.findings, ())
+
+    async def test_later_round_not_ancestor_falls_back_to_full(self) -> None:
+        events = self.claude_reviews(correctness_json=lens_json("C.", LENS_FINDING))
+        self.delta_setup("", ancestor="no\n")
+        report = await self.env.run(self.activities.review_pull, self.later_request())
+        self.assertIn("start:security", events)
+        self.assertFalse(any("git log -p -U0" in c for c in self.cmds()))
+        prompt = FakeSandbox.instance.files.written[CORRECTNESS_PROMPT_PATH]
+        self.assertIn(BASE_SHA, prompt)
+        self.assertNotIn(delta_command(self.PREV), prompt)
+        self.assertEqual(report.delta_base, "")
+        self.assertIs(report.security_skipped, False)
+        self.assertEqual(self.triage_commands(), [])
+        self.assertEqual([f.decision for f in report.findings], ["issue"])
+
+    async def test_later_round_new_important_is_issue_without_triage(self) -> None:
+        self.claude_reviews(correctness_json=lens_json("C.", LENS_FINDING))
+        self.delta_setup("+x = subprocess.run(a)\n")
+        report = await self.env.run(self.activities.review_pull, self.later_request())
+        self.assertEqual(self.triage_commands(), [])
+        self.assertEqual([f.decision for f in report.findings], ["issue"])
+
+    async def test_later_round_triage_cannot_fix_rejected_important(self) -> None:
+        rejected = ReviewRound(
+            1, "Antes.", (ReviewFinding(**{**FINDING, "decision": "reject"}),), reviewed_sha=self.PREV
+        )
+        self.claude_reviews(security_json=lens_json("S.", LENS_FINDING), triage=triage_json("fix"))
+        self.delta_setup("+x = subprocess.run(a)\n")
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.env.run(self.activities.review_pull, self.later_request((rejected,)))
+        self.assertTrue(ctx.exception.non_retryable)
+
+    async def test_later_round_still_flags_sensitive_files_on_full_diff(self) -> None:
+        self.claude_reviews()
+        self.delta_setup("+x = subprocess.run(a)\n")
+        FakeSandbox.instance.commands.responses["git diff --name-only"] = "CLAUDE.md\n"
+        report = await self.env.run(self.activities.review_pull, self.later_request())
+        self.assertTrue(
+            any(f"git diff --name-only --no-renames {BASE_SHA} HEAD" in c for c in self.cmds())
+        )
+        self.assertEqual(report.sensitive_files, ("CLAUDE.md",))
+
+    async def test_review_pull_rejects_unsafe_previous_sha(self) -> None:
+        self.claude_reviews()
+        request = dataclasses.replace(self.request, previous_sha="a; rm -rf /")
         with self.assertRaises(ApplicationError) as ctx:
             await self.env.run(self.activities.review_pull, request)
         self.assertTrue(ctx.exception.non_retryable)
