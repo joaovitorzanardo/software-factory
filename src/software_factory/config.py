@@ -151,6 +151,8 @@ class FactorySettings:
     alert_email: EmailSettings | None = None
     # SQLite com o uso de tokens por sessão do Claude.
     token_usage_db: str = "token_usage.db"
+    # FACTORY_LOG_DIR (PER-25): log ao vivo de cada sessão de IA; None desliga (default dos testes).
+    log_dir: str | None = None
     # Review aprovada com arquivo sensível pergunta no Linear antes do merge. Vem só do ambiente
     # do worker (nunca do repo alvo), para uma PR não conseguir desligar.
     confirm_sensitive_files: bool = True
@@ -176,6 +178,7 @@ class FactorySettings:
                 "FACTORY_PROVIDER foi removida: tire-a do ambiente e configure o provedor "
                 "primário com software-factory-providers"
             )
+        token_usage_db = os.environ.get("TOKEN_USAGE_DB", "token_usage.db")
         return cls(
             e2b_api_key=_required("E2B_API_KEY"),
             credentials=EnvCredentials.from_env(),
@@ -187,7 +190,9 @@ class FactorySettings:
             task_queue=os.environ.get("TASK_QUEUE", DEFAULT_TASK_QUEUE),
             e2b_template=os.environ.get("E2B_TEMPLATE", "claude"),
             alert_email=EmailSettings.from_env(),
-            token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
+            token_usage_db=token_usage_db,
+            log_dir=os.environ.get("FACTORY_LOG_DIR")
+            or str(Path(token_usage_db).resolve().parent / "session-logs"),
             confirm_sensitive_files=_bool_env("FACTORY_CONFIRM_SENSITIVE_FILES", True),
             split_limits=SplitLimits(
                 max_tasks=_int_env("FACTORY_SPLIT_MAX_TASKS", 8),

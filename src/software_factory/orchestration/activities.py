@@ -22,13 +22,27 @@ from software_factory.orchestration.failure_signature import (
 )
 from software_factory.orchestration.interruptions import USAGE_LIMIT_MAX_AHEAD, session_interrupted_error
 from software_factory.github.client import TokenProvider
+from software_factory.orchestration.log_store import (
+    LogStore,
+    SessionLogEnd,
+    SessionLogStart,
+    SessionStatus,
+)
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
+from software_factory.orchestration.session_log import (
+    LogEntry,
+    LogLevel,
+    SessionLogWriter,
+    finish_line,
+    redact_log,
+)
 from software_factory.orchestration.token_store import SessionRecord, TokenStore
 from software_factory.orchestration.token_usage import order_providers, stage_for_workflow
 from software_factory.providers.base import (
     PROVIDER_USAGE_LIMIT,
     AIProvider,
     LimitReason,
+    LogFormatter,
     Access,
     SessionKind,
     SessionMeter,
@@ -117,6 +131,17 @@ CLONE_BRANCH_DEPTH = 50
 GIT_NO_HOOKS = "git -c core.hooksPath=/dev/null"
 GIT_AUTHOR_NAME = "software-factory"
 GIT_AUTHOR_EMAIL = "software-factory@users.noreply.github.com"
+
+
+def session_status(error: BaseException | None) -> SessionStatus:
+    """Status final da sessão pela exceção que terminou `_run_session` (None: completou)."""
+    if error is None:
+        return SessionStatus.COMPLETED
+    if isinstance(error, TimeoutException):
+        return SessionStatus.TIMEOUT
+    if isinstance(error, asyncio.CancelledError):
+        return SessionStatus.INTERRUPTED
+    return SessionStatus.FAILED
 
 
 def plan_path(identifier: str) -> str:
@@ -491,6 +516,7 @@ class SandboxActivities:
         provider: AIProvider | None = None,
         registry: ProviderRegistry | None = None,
         limit_store: ProviderLimitStore | None = None,
+        log_store: LogStore | None = None,
     ) -> None:
         if provider is None and registry is None:
             raise ValueError("SandboxActivities precisa de provider ou registry")
@@ -504,6 +530,8 @@ class SandboxActivities:
         self.usage_notifier = usage_notifier
         self.token_store = token_store
         self.limit_store = limit_store
+        # Log ao vivo das sessões (PER-25): arquivos em `settings.log_dir` (None desliga).
+        self.log_store = log_store
 
     def _usable(self, provider: str) -> bool:
         """Tem credencial utilizável (sem decifrar o que não abre). Só para o fallback."""
@@ -585,6 +613,9 @@ class SandboxActivities:
         """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens
         com o tipo (`access.kind`) e a rodada da sessão.
 
+        O log ao vivo (PER-25) e a linha de `sessions` usam a mesma `key`; o log fecha (gzip e
+        status) também em erro, timeout e cancelamento, e nunca derruba a sessão.
+
         A credencial do provedor vai só no `envs` do comando da sessão."""
         provider = session.provider
         notifier = self.usage_notifier
@@ -594,6 +625,14 @@ class SandboxActivities:
         meter = provider.token_meter(access.kind)
         cmd = provider.command(prompt_path, access)
         tasks: set[asyncio.Task[bool]] = set()
+        key = uuid.uuid4().hex
+        secrets = tuple(provider.sandbox_env().values())
+        writer: SessionLogWriter | None = None
+        formatter: LogFormatter | None = None
+        if self.settings.log_dir:
+            writer = SessionLogWriter(self.settings.log_dir, key, secrets=secrets)
+            formatter = provider.log_formatter()
+            await self._start_session_log(writer, key, provider, info, access, round)
 
         def on_line(chunk: str) -> None:
             # Exceção aqui faria o E2B parar de ler o stdout e falhar a sessão.
@@ -601,6 +640,13 @@ class SandboxActivities:
                 meter.feed(chunk)
             except Exception:
                 activity.logger.warning("falha ao contar os tokens da sessão", exc_info=True)
+            if writer is not None and formatter is not None:
+                try:
+                    writer.write_raw(chunk)
+                    for entry in formatter.feed(chunk):
+                        writer.write(entry)
+                except Exception:
+                    activity.logger.warning("falha ao gravar o log da sessão", exc_info=True)
             if watcher is None or notifier is None:
                 return
             try:
@@ -609,42 +655,129 @@ class SandboxActivities:
             except Exception:
                 activity.logger.warning("falha ao ler o uso da sessão", exc_info=True)
 
-        stdout, failure, result = "", None, None
-        log = ""
-        started = datetime.now(UTC)
+        outcome: BaseException | None = None
         try:
-            result = await _run_with_heartbeat(
-                sandbox, cmd, timeout, on_line=on_line, envs=provider.sandbox_env()
-            )
-            stdout = result.stdout
-        except CommandExitException as error:
-            stdout, failure = error.stdout or "", error
-        finally:
-            # Também em timeout e cancelamento: o log final ainda conta tokens e uso.
-            log = await self._finish(provider, sandbox, meter)
-            if log:
-                on_line("\n" + (log if log.endswith("\n") else log + "\n"))
-            await self._record_session(session, meter, info, access, round)
-            if tasks:
-                # O aviso nunca derruba a sessão: erros e demora ficam só no log.
-                done, pending = await asyncio.wait(tasks, timeout=NOTIFY_WAIT_S)
-                for task in pending:
-                    task.cancel()
-                for task in done:
-                    if not task.cancelled() and task.exception():
-                        activity.logger.warning(
-                            "aviso de uso falhou: %r", task.exception()
-                        )
-        try:
-            provider.check_usage_limit(stdout, log)
-        except ApplicationError as error:
-            if error.type == PROVIDER_USAGE_LIMIT:
-                await self._record_limit(provider, error)
+            stdout, failure, result = "", None, None
+            log = ""
+            started = datetime.now(UTC)
+            try:
+                result = await _run_with_heartbeat(
+                    sandbox, cmd, timeout, on_line=on_line, envs=provider.sandbox_env()
+                )
+                stdout = result.stdout
+            except CommandExitException as error:
+                stdout, failure = error.stdout or "", error
+            finally:
+                # Também em timeout e cancelamento: o log final ainda conta tokens e uso.
+                log = await self._finish(provider, sandbox, meter)
+                if log:
+                    on_line("\n" + (log if log.endswith("\n") else log + "\n"))
+                await self._record_session(session, meter, info, access, round, key)
+                if tasks:
+                    # O aviso nunca derruba a sessão: erros e demora ficam só no log.
+                    done, pending = await asyncio.wait(tasks, timeout=NOTIFY_WAIT_S)
+                    for task in pending:
+                        task.cancel()
+                    for task in done:
+                        if not task.cancelled() and task.exception():
+                            activity.logger.warning(
+                                "aviso de uso falhou: %r", task.exception()
+                            )
+            try:
+                provider.check_usage_limit(stdout, log)
+            except ApplicationError as error:
+                if error.type == PROVIDER_USAGE_LIMIT:
+                    await self._record_limit(provider, error)
+                raise
+            if failure:
+                raise failure
+            await self._clear_limit(provider, started)
+            return result
+        except BaseException as exc:
+            outcome = exc
             raise
-        if failure:
-            raise failure
-        await self._clear_limit(provider, started)
-        return result
+        finally:
+            if writer is not None:
+                await self._finish_session_log(writer, formatter, key, outcome, meter, secrets)
+
+    async def _start_session_log(
+        self,
+        writer: SessionLogWriter,
+        key: str,
+        provider: AIProvider,
+        info: Any,
+        access: Access,
+        round: int | None,
+    ) -> None:
+        """Linha de início no log e linha `running` em `session_logs`; nunca levanta."""
+        model = provider.model_for(access.kind)
+        started = " · ".join(p for p in ("Session started", provider.name, model) if p)
+        writer.write(LogEntry(LogLevel.INFO, started))
+        if self.log_store is None:
+            return
+        stage = stage_for_workflow(info.workflow_id)
+        start = SessionLogStart(
+            key=key,
+            issue_id=stage[1] if stage else None,
+            stage=stage[0] if stage else None,
+            workflow_id=info.workflow_id,
+            run_id=info.workflow_run_id,
+            activity=info.activity_type,
+            attempt=info.attempt,
+            kind=access.kind.value,
+            round=round,
+            provider=provider.name,
+            model=model,
+            started_at=datetime.now(UTC).isoformat(),
+            log_path=writer.log_path,
+            raw_path=writer.raw_path,
+        )
+        try:
+            await asyncio.to_thread(self.log_store.start_session, start)
+        except Exception:
+            activity.logger.warning("falha ao gravar o início do log da sessão", exc_info=True)
+
+    async def _finish_session_log(
+        self,
+        writer: SessionLogWriter,
+        formatter: LogFormatter | None,
+        key: str,
+        error: BaseException | None,
+        meter: SessionMeter,
+        secrets: tuple[str, ...],
+    ) -> None:
+        """Linha de fim, gzip e status final em `session_logs`; nunca levanta."""
+        status = session_status(error)
+        message = (
+            redact_log(str(error), secrets)[:300] if status == SessionStatus.FAILED else None
+        )
+        try:
+            usage = meter.usage()
+        except Exception:
+            usage = None
+
+        def close() -> tuple[str | None, str | None]:
+            writer.write(finish_line(status, usage, message))
+            return writer.close()
+
+        log_path, raw_path = await asyncio.to_thread(close)
+        if self.log_store is None:
+            return
+        try:
+            end = SessionLogEnd(
+                key=key,
+                finished_at=datetime.now(UTC).isoformat(),
+                status=status,
+                log_path=log_path,
+                raw_path=raw_path,
+                skills=formatter.skills() if formatter else (),
+                outputs=formatter.outputs() if formatter else (),
+                model=usage.model if usage else None,
+                error=message,
+            )
+            await asyncio.to_thread(self.log_store.finish_session, end)
+        except Exception:
+            activity.logger.warning("falha ao gravar o fim do log da sessão", exc_info=True)
 
     async def _record_limit(self, provider: AIProvider, error: ApplicationError) -> None:
         """Grava o limite do provedor da sessão; nunca levanta. `resets_at` ausente, passado ou além
@@ -730,15 +863,17 @@ class SandboxActivities:
         info: Any,
         access: Access,
         round: int | None,
+        key: str,
     ) -> None:
-        """Grava o uso da sessão; nunca levanta (timeout e erro da sessão também gravam)."""
+        """Grava o uso da sessão com a `key` do log dela; nunca levanta (timeout e erro da sessão
+        também gravam)."""
         try:
             stage = stage_for_workflow(info.workflow_id)
             usage = meter.usage()
             if self.token_store is None or stage is None or usage is None:
                 return
             record = SessionRecord(
-                key=uuid.uuid4().hex,
+                key=key,
                 issue_id=stage[1],
                 stage=stage[0],
                 workflow_id=info.workflow_id,

@@ -14,6 +14,7 @@ from software_factory.github.client import github_clients
 from software_factory.linear.client import LinearClient
 from software_factory.orchestration.activities import REPO_DIR, SandboxActivities
 from software_factory.orchestration.token_activities import TokenUsageActivities
+from software_factory.orchestration.log_store import LogStore
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.cancel_activities import CancelActivities
 from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
@@ -127,6 +128,7 @@ async def run_worker(settings: FactorySettings) -> None:
         token_store=token_store,
         registry=registry,
         limit_store=ProviderLimitStore(settings.token_usage_db),
+        log_store=LogStore(settings.token_usage_db),
     )
     tokens = TokenUsageActivities(token_store)
     review = ReviewActivities(activities)

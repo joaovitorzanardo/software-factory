@@ -9,6 +9,8 @@ from unittest import mock
 
 import software_factory.orchestration.worker as worker_module
 from software_factory.config import FactorySettings
+from software_factory.orchestration.activities import SandboxActivities
+from software_factory.orchestration.log_store import LogStore
 from software_factory.providers.credentials import EnvCredentials
 from software_factory.orchestration.worker import (
     WORKER_GRACEFUL_SHUTDOWN,
@@ -54,7 +56,19 @@ class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("create_sub_issue", names)
         self.assertIn("create_blocks_relation", names)
 
+    async def test_sandbox_activities_get_log_store_on_token_db(self) -> None:
+        (sandbox,) = {
+            fn.__self__ for fn in await self.registered_functions()
+            if isinstance(getattr(fn, "__self__", None), SandboxActivities)
+        }  # fmt: skip
+        self.assertIsInstance(sandbox.log_store, LogStore)
+        self.assertEqual(sandbox.log_store._path, sandbox.settings.token_usage_db)
+
     async def registered_activities(self) -> list[str]:
+        return [getattr(fn, "__name__", "") for fn in await self.registered_functions()]
+
+    async def registered_functions(self) -> list:
+
         captured: dict = {}
 
         class CapturingWorker:
@@ -79,7 +93,7 @@ class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(worker_module, "install_shutdown_handlers"),
             ):
                 await worker_module.run_worker(settings)
-        return [getattr(fn, "__name__", "") for fn in captured["activities"]]
+        return captured["activities"]
 
 
 class ComposeTests(unittest.TestCase):

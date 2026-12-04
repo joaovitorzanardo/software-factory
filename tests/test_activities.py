@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import logging
 import os
@@ -37,6 +38,7 @@ from software_factory.orchestration.activities import (
     RESUME_NOTE,
     SandboxActivities,
     ANALYZE_ACCESS,
+    session_status,
     CONFLICTS_ACCESS,
     FIX_ACCESS,
     IMPLEMENT_ACCESS,
@@ -73,6 +75,8 @@ from software_factory.orchestration.failure_signature import (
     failure_signature,
 )
 from software_factory.orchestration.token_store import TokenStore
+from software_factory.orchestration.log_store import LogStore, SessionStatus
+from software_factory.orchestration.session_log import LogEntry, LogLevel, finish_line
 from software_factory.providers.codex import SKILLS_DIR as CODEX_SKILLS_DIR, CodexProvider
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.orchestration.models import (
@@ -101,7 +105,7 @@ from software_factory.orchestration.models import (
     TestRunResult,
     UsageAlert,
 )
-from software_factory.orchestration.token_usage import TokenCounts
+from software_factory.orchestration.token_usage import SessionUsage, TokenCounts
 from tests.provider_fixtures import TEST_KEY, registry_for
 from tests.stream_samples import (
     ASSISTANT_EVENT,
@@ -1108,6 +1112,271 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
             any("mkdir -p" in r["cmd"] and "/home/user/plan-out" in r["cmd"]
                 for r in FakeSandbox.instance.commands.runs)
         )
+
+
+TOOL_EVENT = {
+    "type": "assistant",
+    "message": {
+        "id": "msg_tool",
+        "usage": {"input_tokens": 1, "output_tokens": 2},
+        "content": [
+            {"type": "tool_use", "id": "tu_1", "name": "Read",
+             "input": {"file_path": f"{REPO_DIR}/README.md"}},
+        ],
+    },
+}  # fmt: skip
+
+
+def tool_event(*blocks: dict[str, Any]) -> dict[str, Any]:
+    return {**TOOL_EVENT, "message": {**TOOL_EVENT["message"], "content": list(blocks)}}
+
+
+class TestSessionLogHelpers(unittest.TestCase):
+    def test_session_status(self) -> None:
+        self.assertEqual(session_status(None), SessionStatus.COMPLETED)
+        self.assertEqual(session_status(TimeoutException("t")), SessionStatus.TIMEOUT)
+        self.assertEqual(session_status(asyncio.CancelledError()), SessionStatus.INTERRUPTED)
+        self.assertEqual(session_status(ValueError("x")), SessionStatus.FAILED)
+        self.assertEqual(
+            session_status(CommandExitException(stderr="", stdout="", exit_code=1, error=None)),
+            SessionStatus.FAILED,
+        )
+
+    def test_finish_line(self) -> None:
+        usage = SessionUsage(TokenCounts(900, 2800, 200, 5000), 0.0612, "m", True, ())
+        cases = [
+            (SessionStatus.COMPLETED, usage, None,
+             LogEntry(LogLevel.INFO, "Session finished · 6.1K in · 2.8K out · $0.06")),
+            (SessionStatus.COMPLETED, None, None, LogEntry(LogLevel.INFO, "Session finished")),
+            (SessionStatus.FAILED, replace(usage, cost_usd=None), "boom",
+             LogEntry(LogLevel.ERROR, "Session failed · boom · 6.1K in · 2.8K out")),
+            (SessionStatus.TIMEOUT, None, None, LogEntry(LogLevel.ERROR, "Session timed out")),
+            (SessionStatus.INTERRUPTED, usage, None,
+             LogEntry(LogLevel.WARN, "Session interrupted · 6.1K in · 2.8K out · $0.06")),
+        ]  # fmt: skip
+        for status, use, error, expected in cases:
+            with self.subTest(status=status, usage=use):
+                self.assertEqual(finish_line(status, use, error), expected)
+
+
+class TestSessionLog(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        FakeSandbox.reset()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.log_dir = self.tmp / "session-logs"
+        db = str(self.tmp / "factory.db")
+        self.db = db
+        self.token_store = TokenStore(db)
+        self.log_store = LogStore(db)
+        self.provider: ClaudeCodeProvider = FakeProvider()
+        self.activities = self.make()
+        env = ActivityEnvironment()
+        env.info = replace(env.info, workflow_id="plan-issue-abc")
+        self.env = env
+        files = FakeSandbox.instance.files
+
+        def on_run(cmd: str) -> None:
+            if "claude -p" in cmd:
+                files.written[PLAN_FILE] = "# Plano"
+
+        FakeSandbox.instance.commands.on_run = on_run
+
+    def make(self, log_dir: str | None = "default", log_store: Any = "default") -> SandboxActivities:
+        return SandboxActivities(
+            replace(SETTINGS, log_dir=str(self.log_dir) if log_dir == "default" else log_dir),
+            tokens,
+            sandbox_cls=FakeSandbox,
+            provider=self.provider,
+            token_store=self.token_store,
+            log_store=self.log_store if log_store == "default" else log_store,
+        )
+
+    def plan(self) -> Awaitable[str]:
+        return self.env.run(
+            self.activities.generate_plan, PlanRequest(sandbox_id="sbx-1", issue=ISSUE)
+        )
+
+    def query(self, sql: str) -> list[sqlite3.Row]:
+        conn = sqlite3.connect(self.db)
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        return conn.execute(sql).fetchall()
+
+    def only_row(self) -> sqlite3.Row:
+        (row,) = self.query("SELECT * FROM session_logs")
+        return row
+
+    @staticmethod
+    def read_gz(path: str) -> str:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return f.read()
+
+    def log_lines(self, row: sqlite3.Row) -> list[dict[str, str]]:
+        self.assertTrue(row["log_path"].endswith(".jsonl.gz"))
+        return [json.loads(line) for line in self.read_gz(row["log_path"]).splitlines()]
+
+    async def test_session_log_written_and_linked_to_session_record(self) -> None:
+        FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, TOOL_EVENT, RESULT_EVENT_OK)
+        self.assertEqual(await self.plan(), "# Plano")
+        row = self.only_row()
+        self.assertEqual(
+            (row["status"], row["session_kind"], row["provider"], row["issue_id"], row["stage"]),
+            ("completed", "plan", "claude", "abc", "plan"),
+        )
+        self.assertTrue(row["raw_path"].endswith(".raw.jsonl.gz"))
+        self.assertIsNone(row["error"])
+        (session,) = self.query("SELECT key FROM sessions")
+        self.assertEqual(session["key"], row["session_key"])
+        self.assertIn(row["session_key"], row["log_path"])
+        lines = self.log_lines(row)
+        self.assertEqual(lines[0]["text"], "Session started · claude")
+        self.assertIn({"level": "INFO", "text": "Read README.md"}, [
+            {"level": line["level"], "text": line["text"]} for line in lines
+        ])  # fmt: skip
+        self.assertEqual(
+            (lines[-1]["level"], lines[-1]["text"]),
+            ("INFO", "Session finished · 77.4K in · 175 out · $0.33"),
+        )
+        self.assertFalse(list(self.log_dir.glob("*/*.jsonl")))  # só os .gz ficam
+
+    async def test_session_log_live_before_finish(self) -> None:
+        paused, release = asyncio.Event(), asyncio.Event()
+        commands = FakeSandbox.instance.commands
+
+        async def hook(cmd: str) -> None:
+            if "claude -p" in cmd:
+                commands.runs[-1]["on_stdout"](stream(INIT_EVENT, TOOL_EVENT))
+                paused.set()
+                await release.wait()
+
+        commands.hook = hook
+        commands.stdout = stream(RESULT_EVENT_OK)
+        task = asyncio.create_task(self.plan())
+        await asyncio.wait_for(paused.wait(), timeout=1)
+        try:
+            (live,) = [p for p in self.log_dir.glob("*/*.jsonl") if ".raw." not in p.name]
+            texts = [json.loads(line)["text"] for line in live.read_text().splitlines()]
+            self.assertEqual(texts, ["Session started · claude", "Read README.md"])
+            self.assertEqual(self.only_row()["status"], "running")
+        finally:
+            release.set()
+            await task
+        self.assertEqual(self.only_row()["status"], "completed")
+
+    async def test_session_log_redacts_provider_env_values(self) -> None:
+        secret = "sk-ant-oat01-SEGREDO-123456"
+        bash = {"type": "tool_use", "id": "tu_2", "name": "Bash",
+                "input": {"command": f"echo {secret}"}}  # fmt: skip
+        FakeSandbox.instance.commands.stdout = stream(tool_event(bash), RESULT_EVENT_OK)
+        with mock.patch.object(
+            self.provider, "sandbox_env", return_value={"CLAUDE_CODE_OAUTH_TOKEN": secret}
+        ):
+            await self.plan()
+        row = self.only_row()
+        log, raw = self.read_gz(row["log_path"]), self.read_gz(row["raw_path"])
+        self.assertIn("Bash echo [redigido]", log)
+        self.assertNotIn("SEGREDO", log)
+        self.assertIn("[redigido]", raw)
+        self.assertNotIn("SEGREDO", raw)
+
+    async def test_failed_session_keeps_log_and_status(self) -> None:
+        FakeSandbox.instance.commands.fail = {"claude -p": (stream(INIT_EVENT), "erro", 1)}
+        with self.assertRaises(CommandExitException):
+            await self.plan()
+        row = self.only_row()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("code 1", row["error"])
+        last = self.log_lines(row)[-1]
+        self.assertEqual(last["level"], "ERROR")
+        self.assertTrue(last["text"].startswith("Session failed · Command exited with code 1"))
+
+    def raising_command(self, error: BaseException) -> None:
+        async def hook(cmd: str) -> None:
+            if "claude -p" in cmd:
+                raise error
+
+        FakeSandbox.instance.commands.hook = hook
+
+    async def test_timeout_session_status_timeout(self) -> None:
+        self.raising_command(TimeoutException("deadline"))
+        with self.assertRaises(TimeoutException):
+            await self.plan()
+        row = self.only_row()
+        self.assertEqual(row["status"], "timeout")
+        last = self.log_lines(row)[-1]
+        self.assertEqual((last["level"], last["text"]), ("ERROR", "Session timed out"))
+
+    async def test_cancelled_session_status_interrupted(self) -> None:
+        self.raising_command(asyncio.CancelledError())
+        with self.assertRaises(asyncio.CancelledError):
+            await self.plan()
+        row = self.only_row()
+        self.assertEqual(row["status"], "interrupted")
+        last = self.log_lines(row)[-1]
+        self.assertEqual((last["level"], last["text"]), ("WARN", "Session interrupted"))
+
+    async def test_usage_limit_session_failed(self) -> None:
+        self.provider = ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, REPO_DIR)
+        self.activities = self.make()
+        limit_stream = stream(
+            INIT_EVENT, ASSISTANT_EVENT, USAGE_LIMIT_REJECTED_EVENT, USAGE_LIMIT_RESULT_EVENT
+        )
+        FakeSandbox.instance.commands.fail = {"claude -p": (limit_stream, "", 1)}
+        with self.assertRaises(ApplicationError) as caught:
+            await self.plan()
+        self.assertEqual(caught.exception.type, PROVIDER_USAGE_LIMIT)
+        row = self.only_row()
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], str(caught.exception)[:300])
+        self.assertIn("Usage limit reached", [line["text"] for line in self.log_lines(row)])
+
+    async def test_unwritable_log_dir_does_not_fail_session(self) -> None:
+        blocker = self.tmp / "arquivo"
+        blocker.write_text("")
+        self.activities = self.make(log_dir=str(blocker))
+        FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, TOOL_EVENT, RESULT_EVENT_OK)
+        with self.assertLogs("software_factory.orchestration.session_log", "WARNING"):
+            self.assertEqual(await self.plan(), "# Plano")
+        self.assertEqual(len(self.query("SELECT key FROM sessions")), 1)
+        row = self.only_row()
+        self.assertEqual(row["status"], "completed")
+        self.assertIsNone(row["log_path"])
+
+    async def test_log_store_failure_does_not_fail_session(self) -> None:
+        FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, RESULT_EVENT_OK)
+        with (
+            mock.patch.object(
+                self.log_store, "start_session", side_effect=sqlite3.OperationalError("locked")
+            ),
+            mock.patch.object(
+                self.log_store, "finish_session", side_effect=sqlite3.OperationalError("locked")
+            ),
+            self.assertLogs("temporalio.activity", "WARNING") as logs,
+        ):
+            self.assertEqual(await self.plan(), "# Plano")
+        self.assertEqual(len(logs.records), 2)
+        self.assertEqual(len(self.query("SELECT key FROM sessions")), 1)
+
+    async def test_log_disabled_without_log_dir(self) -> None:
+        for log_store in (self.log_store, None):
+            with self.subTest(log_store=log_store):
+                self.activities = self.make(log_dir=None, log_store=log_store)
+                FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, RESULT_EVENT_OK)
+                self.assertEqual(await self.plan(), "# Plano")
+                self.assertFalse(self.log_dir.exists())
+                self.assertEqual(self.query("SELECT * FROM session_logs"), [])
+
+    async def test_skills_and_outputs_recorded(self) -> None:
+        skill = {"type": "tool_use", "id": "tu_3", "name": "Skill", "input": {"skill": "writing-plans"}}
+        write = {"type": "tool_use", "id": "tu_4", "name": "Write",
+                 "input": {"file_path": PLAN_FILE, "content": "# Plano"}}  # fmt: skip
+        FakeSandbox.instance.commands.stdout = stream(tool_event(skill, write), RESULT_EVENT_OK)
+        await self.plan()
+        row = self.only_row()
+        self.assertEqual(json.loads(row["skills"]), ["writing-plans"])
+        self.assertEqual(json.loads(row["outputs"]), ["docs/superpowers/plans/ENG-12.md"])
 
 
 class TestPlanPromptOutputPath(unittest.TestCase):

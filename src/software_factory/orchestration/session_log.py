@@ -16,6 +16,8 @@ from typing import Any
 from pathlib import Path
 from typing import IO
 
+from software_factory.orchestration.log_store import SessionStatus
+from software_factory.orchestration.token_usage import SessionUsage
 from software_factory.providers.base import redact
 
 logger = logging.getLogger(__name__)
@@ -108,6 +110,25 @@ def compact_count(n: int) -> str:
     if n < 999_950:
         return f"{n / 1000:.1f}K"
     return f"{n / 1_000_000:.1f}M"
+
+
+def finish_line(status: SessionStatus, usage: SessionUsage | None, error: str | None) -> LogEntry:
+    """Última linha do log da sessão: o desfecho e, quando medidos, tokens e custo."""
+    if status == SessionStatus.FAILED:
+        parts, level = ["Session failed", error or "error"], LogLevel.ERROR
+    elif status == SessionStatus.TIMEOUT:
+        parts, level = ["Session timed out"], LogLevel.ERROR
+    elif status == SessionStatus.INTERRUPTED:
+        parts, level = ["Session interrupted"], LogLevel.WARN
+    else:
+        parts, level = ["Session finished"], LogLevel.INFO
+    if usage is not None:
+        t = usage.tokens
+        tokens_in = t.input_tokens + t.cache_creation_tokens + t.cache_read_tokens
+        parts += [f"{compact_count(tokens_in)} in", f"{compact_count(t.output_tokens)} out"]
+        if usage.cost_usd is not None:
+            parts.append(f"${usage.cost_usd:.2f}")
+    return LogEntry(level, " · ".join(parts))
 
 
 def _now() -> datetime:
