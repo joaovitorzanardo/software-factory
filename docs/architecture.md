@@ -27,6 +27,15 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   `Access` (só leitura + ferramentas extras, ou escrita) e o provedor monta o comando, instala as
   skills, mede tokens/uso e faz o parse do resultado. Há duas implementações, `ClaudeCodeProvider`
   (`providers/claude_code.py`) e `CodexProvider` (`providers/codex.py`).
+- **Modelo por tipo de sessão (PER-51):** cada perfil `Access` leva o tipo da sessão
+  (`SessionKind`: `plan`, `implement`, `analyze`, `fix`, `lens_correctness`, `lens_security`,
+  `triage`, `review_fix`, `resolve_conflicts`). O `ProviderRegistry` entrega a cada provedor o
+  próprio mapa tipo → modelo (`CLAUDE_MODELS`, `CODEX_MODELS`, lidos por
+  `providers/session_models.py`), e o provedor resolve o modelo em `model_for` (`--model` no
+  Claude, só quando mapeado; `-m` no Codex, com `CODEX_MODEL` de padrão). Um mapa por provedor
+  porque o failover troca de provedor na mesma activity. O modelo usado vai para `sessions.model`.
+  Sem as variáveis, os comandos são os de antes. O worker loga os mapas na subida e avisa dos
+  modelos do Codex sem preço.
 - **Config de provedores e credenciais (PER-40):** o provedor primário (`claude`, default, ou `codex`;
   mais `fallback`/`failover`, usados pelo failover da PER-41) fica na tabela `provider_config`
   do SQLite e as credenciais, cifradas com Fernet (`cryptography`, chave mestra
@@ -144,7 +153,8 @@ src/software_factory/
     client.py         # GitHubClient: REST com httpx (default_branch, get_file, find_open_pull, create_pull, merge_branches...);
                       # TokenProvider e GitHubClients/github_clients (um client por repo)
   providers/
-    base.py           # AIProvider (Protocol), Access/Tool (read_only, write), SessionMeter, UsageMonitor, redact
+    base.py           # AIProvider (Protocol), Access/Tool/SessionKind (read_only, write), SessionMeter, UsageMonitor, redact
+    session_models.py # parse_model_map (CLAUDE_MODELS/CODEX_MODELS → SessionKind → modelo), unpriced_codex_models, format_models
     claude_code.py    # ClaudeCodeProvider: comando `claude -p`, prepare_sandbox, parse_result/parse_session_result,
                       # stop_session (pkill); SKILLS_DIR, BYPASS_PERMISSIONS
     claude_stream.py  # stream-json do Claude: TokenMeter (tokens, custo, modelo, janela) e UsageWatcher (rate_limit_event → UsageAlert)

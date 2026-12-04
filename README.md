@@ -272,7 +272,9 @@ temporal operator namespace update --namespace default --retention 30d
 | `FACTORY_PROVIDER` | worker | **removida**: se ainda estiver definida, o worker não sobe. Escolha o provedor com `software-factory-providers set-config --primary ...` |
 | `CODEX_API_KEY` | worker | opcional: auth do Codex via API; defina só uma entre esta e `CODEX_AUTH_FILE` |
 | `CODEX_AUTH_FILE` | worker | opcional: auth do Codex pela conta ChatGPT: caminho de uma cópia do `~/.codex/auth.json` (fora do repo; o worker renova o token e grava de volta o que o Codex renovar). No compose, use `/codex/auth.json` (ver "Docker") |
-| `CODEX_MODEL` | worker, webhook | modelo do Codex (default `gpt-6.2-sol`) |
+| `CODEX_MODEL` | worker, webhook | modelo padrão do Codex (default `gpt-6.2-sol`) |
+| `CLAUDE_MODELS` | worker, CLI, webhook | opcional: modelo do Claude por tipo de sessão, em pares `tipo=modelo` separados por vírgula (ex.: `triage=claude-sonnet-5-5,lens_security=claude-sonnet-5-5`). Tipos: `plan`, `implement`, `analyze`, `fix`, `lens_correctness`, `lens_security`, `triage`, `review_fix`, `resolve_conflicts`. Tipo fora do mapa usa o padrão do Claude Code (sem `--model`, como antes). Tipo desconhecido ou repetido, ou modelo com caractere fora de `A-Z a-z 0-9 . _ : / [ ] -`, impede o worker de subir |
+| `CODEX_MODELS` | worker, CLI, webhook | opcional: o mesmo para o Codex; tipo fora do mapa usa `CODEX_MODEL`. Modelo sem preço em `codex_stream.PRICES_USD_PER_MTOK` gera aviso na subida do worker e fica sem custo na tela Usage |
 | `GITHUB_APP_ID` | worker | id do GitHub App (ver "GitHub App") |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | worker | caminho do arquivo `.pem` com a private key do GitHub App |
 | `LINEAR_API_KEY` | worker | personal API key do Linear, com escrita em issues (muda o status) |

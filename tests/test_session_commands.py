@@ -11,17 +11,23 @@ from software_factory.orchestration.activities import (
     FIX_PROMPT_PATH,
     IMPLEMENT_PROMPT_PATH,
     PROMPT_PATH,
+    CONFLICTS_ACCESS,
+    FIX_ACCESS,
+    IMPLEMENT_ACCESS,
     REPO_DIR,
-    WRITE_ACCESS,
     plan_access,
 )
 from software_factory.orchestration.review_activities import (
     CORRECTNESS_PROMPT_PATH,
-    REVIEW_ACCESS,
+    LENS_CORRECTNESS_ACCESS,
+    LENS_SECURITY_ACCESS,
+    REVIEW_FIX_ACCESS,
     REVIEW_FIX_PROMPT_PATH,
     SECURITY_PROMPT_PATH,
+    TRIAGE_ACCESS,
     TRIAGE_PROMPT_PATH,
 )
+from software_factory.providers.base import SessionKind
 from software_factory.providers.claude_code import ClaudeCodeProvider
 
 PROVIDER = ClaudeCodeProvider({}, REPO_DIR)
@@ -41,17 +47,30 @@ EXPECTED = {
 }
 
 
-def actual_commands() -> dict[str, str]:
+KIND_OF = {
+    "plan": "plan",
+    "implement": "implement",
+    "analyze": "analyze",
+    "fix": "fix",
+    "conflicts": "resolve_conflicts",
+    "lens_correctness": "lens_correctness",
+    "lens_security": "lens_security",
+    "triage": "triage",
+    "review_fix": "review_fix",
+}
+
+
+def actual_commands(provider: ClaudeCodeProvider = PROVIDER) -> dict[str, str]:
     return {
-        "plan": PROVIDER.command(PROMPT_PATH, plan_access("ENG-12")),
-        "implement": PROVIDER.command(IMPLEMENT_PROMPT_PATH, WRITE_ACCESS),
-        "analyze": PROVIDER.command(ANALYZE_PROMPT_PATH, ANALYZE_ACCESS),
-        "fix": PROVIDER.command(FIX_PROMPT_PATH, WRITE_ACCESS),
-        "conflicts": PROVIDER.command(CONFLICT_PROMPT_PATH, WRITE_ACCESS),
-        "lens_correctness": PROVIDER.command(CORRECTNESS_PROMPT_PATH, REVIEW_ACCESS),
-        "lens_security": PROVIDER.command(SECURITY_PROMPT_PATH, REVIEW_ACCESS),
-        "triage": PROVIDER.command(TRIAGE_PROMPT_PATH, REVIEW_ACCESS),
-        "review_fix": PROVIDER.command(REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS),
+        "plan": provider.command(PROMPT_PATH, plan_access("ENG-12")),
+        "implement": provider.command(IMPLEMENT_PROMPT_PATH, IMPLEMENT_ACCESS),
+        "analyze": provider.command(ANALYZE_PROMPT_PATH, ANALYZE_ACCESS),
+        "fix": provider.command(FIX_PROMPT_PATH, FIX_ACCESS),
+        "conflicts": provider.command(CONFLICT_PROMPT_PATH, CONFLICTS_ACCESS),
+        "lens_correctness": provider.command(CORRECTNESS_PROMPT_PATH, LENS_CORRECTNESS_ACCESS),
+        "lens_security": provider.command(SECURITY_PROMPT_PATH, LENS_SECURITY_ACCESS),
+        "triage": provider.command(TRIAGE_PROMPT_PATH, TRIAGE_ACCESS),
+        "review_fix": provider.command(REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS),
     }
 
 
@@ -61,6 +80,15 @@ class TestSessionCommandsUnchanged(unittest.TestCase):
         for name, expected in EXPECTED.items():
             with self.subTest(session=name):
                 self.assertEqual(actual[name], expected)
+
+    def test_each_session_kind_gets_its_model(self) -> None:
+        models = {kind: f"m-{kind}" for kind in SessionKind}
+        provider = ClaudeCodeProvider({}, REPO_DIR, models)
+        for name, cmd in actual_commands(provider).items():
+            with self.subTest(session=name):
+                self.assertEqual(
+                    cmd, EXPECTED[name].replace(PREFIX, f"{PREFIX} --model m-{KIND_OF[name]}")
+                )
 
 
 class TestNoClaudeCommandInActivities(unittest.TestCase):

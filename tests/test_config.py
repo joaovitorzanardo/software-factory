@@ -8,6 +8,7 @@ from cryptography.fernet import Fernet
 
 from software_factory.config import FactorySettings, Settings
 from software_factory.orchestration.models import SplitLimits
+from software_factory.providers.base import SessionKind
 
 BASE = {
     "E2B_API_KEY": "e2b",
@@ -48,6 +49,16 @@ class TestProviderSettings(unittest.TestCase):
                     self.load(FACTORY_SPLIT_MAX_TASKS=raw)
         with self.assertRaisesRegex(RuntimeError, "FACTORY_SPLIT_MAX_FILES"):
             self.load(FACTORY_SPLIT_MAX_FILES="2.5")
+
+    def test_model_maps(self) -> None:
+        settings = self.load()
+        self.assertEqual(settings.claude_models, {})
+        self.assertEqual(settings.codex_models, {})
+        settings = self.load(CLAUDE_MODELS="triage=claude-sonnet-5-5", CODEX_MODELS="plan=gpt-x")
+        self.assertEqual(settings.claude_models, {SessionKind.TRIAGE: "claude-sonnet-5-5"})
+        self.assertEqual(settings.codex_models, {SessionKind.PLAN: "gpt-x"})
+        with self.assertRaisesRegex(RuntimeError, "CODEX_MODELS"):
+            self.load(CODEX_MODELS="bogus=x")
 
     def test_no_credentials_is_allowed(self) -> None:
         settings = self.load()
@@ -108,6 +119,16 @@ class TestApiSettings(unittest.TestCase):
     def load(self, **extra: str) -> Settings:
         with mock.patch.dict(os.environ, {"LINEAR_WEBHOOK_SECRET": "s", **extra}, clear=True):
             return Settings.from_env()
+
+    def test_model_maps(self) -> None:
+        self.assertEqual(self.load().claude_models, {})
+        self.assertEqual(self.load().codex_models, {})
+        self.assertEqual(
+            self.load(CLAUDE_MODELS="triage=claude-sonnet-5-5").claude_models,
+            {SessionKind.TRIAGE: "claude-sonnet-5-5"},
+        )
+        with self.assertRaisesRegex(RuntimeError, "CODEX_MODELS"):
+            self.load(CODEX_MODELS="bogus=x")
 
     def test_api_token_optional(self) -> None:
         settings = self.load()

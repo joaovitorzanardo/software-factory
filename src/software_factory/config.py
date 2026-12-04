@@ -4,8 +4,10 @@ from pathlib import Path
 
 from software_factory.notify.email import EmailSettings
 from software_factory.orchestration.models import SplitLimits
+from software_factory.providers.base import SessionKind
 from software_factory.providers.credentials import EnvCredentials
 from software_factory.providers.secrets import SecretBox
+from software_factory.providers.session_models import parse_model_map
 
 DEFAULT_TRIGGER_LABELS = frozenset({"feature", "bug"})
 DEFAULT_TEMPORAL_ADDRESS = "localhost:7233"
@@ -83,6 +85,9 @@ class Settings:
     credentials_key: str | None = field(default=None, repr=False)
     token_usage_db: str = "token_usage.db"
     codex_model: str = "gpt-6.2-sol"
+    # Modelo por tipo de sessão (CLAUDE_MODELS/CODEX_MODELS); tipo fora do mapa = padrão.
+    claude_models: dict[SessionKind, str] = field(default_factory=dict)
+    codex_models: dict[SessionKind, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.api_token is not None and len(self.api_token) < MIN_API_TOKEN_LENGTH:
@@ -103,6 +108,8 @@ class Settings:
             credentials_key=os.environ.get("FACTORY_CREDENTIALS_KEY") or None,
             token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
             codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
+            claude_models=parse_model_map("CLAUDE_MODELS", os.environ.get("CLAUDE_MODELS")),
+            codex_models=parse_model_map("CODEX_MODELS", os.environ.get("CODEX_MODELS")),
         )
 
 
@@ -133,6 +140,9 @@ class FactorySettings:
     # Plano com mais tarefas ou arquivos que isto propõe dividir a issue (PER-50); 0 desliga.
     split_limits: SplitLimits = SplitLimits(8, 20)
     codex_model: str = "gpt-6.2-sol"
+    # Modelo por tipo de sessão (CLAUDE_MODELS/CODEX_MODELS); tipo fora do mapa = padrão.
+    claude_models: dict[SessionKind, str] = field(default_factory=dict)
+    codex_models: dict[SessionKind, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _check_credentials_key(self.credentials_key)
@@ -165,4 +175,6 @@ class FactorySettings:
                 max_files=_int_env("FACTORY_SPLIT_MAX_FILES", 20),
             ),
             codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
+            claude_models=parse_model_map("CLAUDE_MODELS", os.environ.get("CLAUDE_MODELS")),
+            codex_models=parse_model_map("CODEX_MODELS", os.environ.get("CODEX_MODELS")),
         )

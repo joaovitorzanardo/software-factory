@@ -1,6 +1,7 @@
 """Claude Code como provedor de IA: `claude -p` headless com stream-json no sandbox."""
 
 import json
+import shlex
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,6 +13,7 @@ from software_factory.providers.base import (
     DENIAL_PATH_CAP,
     SESSION_SUMMARY_CAP,
     Access,
+    SessionKind,
     SessionMeter,
     Tool,
     redact,
@@ -84,15 +86,27 @@ class ClaudeCodeProvider:
     name = "claude"
     skills_dir = SKILLS_DIR
 
-    def __init__(self, auth_env: Mapping[str, str], repo_dir: str) -> None:
+    def __init__(
+        self,
+        auth_env: Mapping[str, str],
+        repo_dir: str,
+        models: Mapping[SessionKind, str] | None = None,
+    ) -> None:
         self._auth_env = dict(auth_env)
         self.repo_dir = repo_dir
+        self._models = dict(models or {})
+
+    def model_for(self, kind: SessionKind) -> str | None:
+        return self._models.get(kind)
 
     def sandbox_env(self) -> dict[str, str]:
         return dict(self._auth_env)
 
     def command(self, prompt_path: str, access: Access) -> str:
         cmd = f"cat {prompt_path} | {_BASE_COMMAND}"
+        model = self.model_for(access.kind)
+        if model is not None:
+            cmd += f" --model {shlex.quote(model)}"
         if access.writes_code:
             cmd += f" {BYPASS_PERMISSIONS}"
             if access.disallowed_tools:
@@ -124,7 +138,8 @@ class ClaudeCodeProvider:
             message, resets_at, reason = found
             raise usage_limit_error(self.name, resets_at, message, reason=reason)
 
-    def token_meter(self) -> claude_stream.TokenMeter:
+    def token_meter(self, kind: SessionKind) -> claude_stream.TokenMeter:
+        # O Claude informa o modelo no evento `system/init`.
         return claude_stream.TokenMeter()
 
     def usage_monitor(self, source: str) -> claude_stream.UsageWatcher:

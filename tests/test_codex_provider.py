@@ -15,18 +15,23 @@ from software_factory.orchestration.activities import (
     FIX_PROMPT_PATH,
     IMPLEMENT_PROMPT_PATH,
     PROMPT_PATH,
+    CONFLICTS_ACCESS,
+    FIX_ACCESS,
+    IMPLEMENT_ACCESS,
     REPO_DIR,
-    WRITE_ACCESS,
     plan_access,
 )
 from software_factory.orchestration.review_activities import (
     CORRECTNESS_PROMPT_PATH,
-    REVIEW_ACCESS,
+    LENS_CORRECTNESS_ACCESS,
+    LENS_SECURITY_ACCESS,
+    REVIEW_FIX_ACCESS,
     REVIEW_FIX_PROMPT_PATH,
     SECURITY_PROMPT_PATH,
+    TRIAGE_ACCESS,
     TRIAGE_PROMPT_PATH,
 )
-from software_factory.providers.base import Tool, read_only, write
+from software_factory.providers.base import SessionKind, Tool, read_only, write
 from software_factory.providers.codex import CODEX_HOME, CodexProvider
 from software_factory.providers.codex_auth import CodexAuthFile
 from software_factory.providers.codex_stream import TokenMeter
@@ -60,7 +65,7 @@ class TestCommands(unittest.TestCase):
                 f"cat /home/user/prompt.md | {PREFIX} {wd} /home/user/plan-out --sandbox workspace-write -",
             ),
             "implement": (
-                IMPLEMENT_PROMPT_PATH, WRITE_ACCESS,
+                IMPLEMENT_PROMPT_PATH, IMPLEMENT_ACCESS,
                 f"cat /home/user/implement-prompt.md | {BYPASS}",
             ),
             "analyze": (
@@ -68,27 +73,27 @@ class TestCommands(unittest.TestCase):
                 ANALYZE_ACCESS,
                 f"cat /home/user/analyze-prompt.md | {PREFIX} {wd} /home/user/fix --sandbox workspace-write {NET} -",
             ),
-            "fix": (FIX_PROMPT_PATH, WRITE_ACCESS, f"cat /home/user/fix-prompt.md | {BYPASS}"),
+            "fix": (FIX_PROMPT_PATH, FIX_ACCESS, f"cat /home/user/fix-prompt.md | {BYPASS}"),
             "conflicts": (
-                CONFLICT_PROMPT_PATH, WRITE_ACCESS, f"cat /home/user/conflict-prompt.md | {BYPASS}"
+                CONFLICT_PROMPT_PATH, CONFLICTS_ACCESS, f"cat /home/user/conflict-prompt.md | {BYPASS}"
             ),
             "lens_correctness": (
                 CORRECTNESS_PROMPT_PATH,
-                REVIEW_ACCESS,
+                LENS_CORRECTNESS_ACCESS,
                 f"cat /home/user/review-correctness-prompt.md | {PREFIX} {wd} /home/user/review --sandbox workspace-write {NET} -",
             ),
             "lens_security": (
                 SECURITY_PROMPT_PATH,
-                REVIEW_ACCESS,
+                LENS_SECURITY_ACCESS,
                 f"cat /home/user/review-security-prompt.md | {PREFIX} {wd} /home/user/review --sandbox workspace-write {NET} -",
             ),
             "triage": (
                 TRIAGE_PROMPT_PATH,
-                REVIEW_ACCESS,
+                TRIAGE_ACCESS,
                 f"cat /home/user/review-triage-prompt.md | {PREFIX} {wd} /home/user/review --sandbox workspace-write {NET} -",
             ),
             "review_fix": (
-                REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS, f"cat /home/user/review-fix-prompt.md | {BYPASS}"
+                REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, f"cat /home/user/review-fix-prompt.md | {BYPASS}"
             ),
         }
         for name, (path, access, expected) in cases.items():
@@ -97,17 +102,35 @@ class TestCommands(unittest.TestCase):
 
     def test_plain_read_only(self) -> None:
         self.assertEqual(
-            provider().command("/p.md", read_only()),
+            provider().command("/p.md", read_only(kind=SessionKind.PLAN)),
             f"cat /p.md | {PREFIX} --sandbox read-only -",
         )
 
     def test_output_dir_without_shell_has_no_network(self) -> None:
-        cmd = provider().command("/p.md", read_only(Tool.WRITE, output_dir="/home/user/o"))
+        cmd = provider().command("/p.md", read_only(Tool.WRITE, output_dir="/home/user/o", kind=SessionKind.PLAN))
         self.assertNotIn("network_access", cmd)
 
     def test_write_disallowed_raises(self) -> None:
         with self.assertRaises(ValueError):
-            provider().command("/p.md", write(disallowed=(Tool.SHELL,)))
+            provider().command("/p.md", write(disallowed=(Tool.SHELL,), kind=SessionKind.IMPLEMENT))
+
+    def test_model_per_kind(self) -> None:
+        p = provider(models={SessionKind.TRIAGE: "gpt-mini"})
+        self.assertIn(" -m gpt-mini ", p.command("/p.md", read_only(kind=SessionKind.TRIAGE)))
+        self.assertIn(f" -m {MODEL} ", p.command("/p.md", write(kind=SessionKind.IMPLEMENT)))
+        self.assertEqual(p.model_for(SessionKind.TRIAGE), "gpt-mini")
+        self.assertEqual(p.model_for(SessionKind.PLAN), MODEL)
+
+    def test_model_is_shell_quoted(self) -> None:
+        p = provider(models={SessionKind.TRIAGE: "gpt[x]"})
+        self.assertIn(" -m 'gpt[x]' ", p.command("/p.md", read_only(kind=SessionKind.TRIAGE)))
+
+    def test_token_meter_uses_kind_model(self) -> None:
+        meter = provider(models={SessionKind.TRIAGE: "gpt-mini"}).token_meter(SessionKind.TRIAGE)
+        meter.feed(sample("session_ok.jsonl"))
+        usage = meter.usage()
+        assert usage is not None
+        self.assertEqual(usage.model, "gpt-mini")
 
     def test_output_path(self) -> None:
         self.assertEqual(

@@ -72,7 +72,12 @@ class ProvidersBackend:
         box = SecretBox(settings.credentials_key) if settings.credentials_key else None
         path = settings.token_usage_db
         registry = ProviderRegistry(
-            EnvCredentials.from_env(), ProviderStore(path, box), REPO_DIR, settings.codex_model
+            EnvCredentials.from_env(),
+            ProviderStore(path, box),
+            REPO_DIR,
+            settings.codex_model,
+            claude_models=settings.claude_models,
+            codex_models=settings.codex_models,
         )
         return cls(registry, ProviderTestStore(path), TokenStore(path), ProviderLimitStore(path))
 

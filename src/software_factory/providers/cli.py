@@ -19,6 +19,7 @@ from software_factory.providers.config_store import MasterKeyMissing, ProviderCo
 from software_factory.providers.credentials import CredentialKind, EnvCredentials
 from software_factory.providers.registry import EnvManagedCredential, ProviderRegistry
 from software_factory.providers.secrets import SecretBox
+from software_factory.providers.session_models import format_models, parse_model_map
 
 _CHOICES = sorted(PROVIDERS)
 
@@ -29,7 +30,12 @@ def _registry() -> ProviderRegistry:
         os.environ.get("TOKEN_USAGE_DB", "token_usage.db"), SecretBox(key) if key else None
     )
     return ProviderRegistry(
-        EnvCredentials.from_env(), store, REPO_DIR, os.environ.get("CODEX_MODEL", "gpt-6.2-sol")
+        EnvCredentials.from_env(),
+        store,
+        REPO_DIR,
+        os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
+        claude_models=parse_model_map("CLAUDE_MODELS", os.environ.get("CLAUDE_MODELS")),
+        codex_models=parse_model_map("CODEX_MODELS", os.environ.get("CODEX_MODELS")),
     )
 
 
@@ -67,6 +73,9 @@ def _show(registry: ProviderRegistry, stdout: TextIO) -> None:
     for provider in _CHOICES:
         kind, origin = _origin(registry, provider)
         print(f"{provider}: tipo {kind}, origem {origin}", file=stdout)
+    claude = format_models(None, registry.claude_models) or "padrão do Claude Code"
+    print(f"claude modelos: {claude}", file=stdout)
+    print(f"codex modelos: {format_models(registry.codex_model, registry.codex_models)}", file=stdout)
 
 
 def _read_value(stdin: TextIO) -> str:

@@ -11,7 +11,6 @@ from software_factory.orchestration.activities import (
     GIT_COMMAND_TIMEOUT_S,
     IMPLEMENT_COMMAND_TIMEOUT_S,
     REPO_DIR,
-    WRITE_ACCESS,
     SandboxActivities,
     prepare_with_heartbeat,
 )
@@ -33,7 +32,7 @@ from software_factory.orchestration.review_prompts import (
     parse_review,
     sensitive_files,
 )
-from software_factory.providers.base import Tool, read_only
+from software_factory.providers.base import SessionKind, Tool, read_only, write
 
 CORRECTNESS_PROMPT_PATH = "/home/user/review-correctness-prompt.md"
 SECURITY_PROMPT_PATH = "/home/user/review-security-prompt.md"
@@ -43,7 +42,15 @@ REVIEW_FIX_PROMPT_PATH = "/home/user/review-fix-prompt.md"
 REVIEW_LENS_TIMEOUT_S = 12 * 60
 REVIEW_TRIAGE_TIMEOUT_S = 10 * 60
 # Lentes e triagem: só leitura, com Bash (git diff) e Write (arquivos em REVIEW_DIR).
-REVIEW_ACCESS = read_only(Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR)
+LENS_CORRECTNESS_ACCESS = read_only(
+    Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR, kind=SessionKind.LENS_CORRECTNESS
+)
+LENS_SECURITY_ACCESS = read_only(
+    Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR, kind=SessionKind.LENS_SECURITY
+)
+TRIAGE_ACCESS = read_only(Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR, kind=SessionKind.TRIAGE)
+# Correção da review: escreve código (bypass no Claude, como IMPLEMENT_ACCESS).
+REVIEW_FIX_ACCESS = write(kind=SessionKind.REVIEW_FIX)
 # O SHA vai para comando shell e prompts: só hex.
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 
@@ -92,10 +99,13 @@ class ReviewActivities:
         lenses = [
             asyncio.create_task(
                 self.sandbox._run_session(
-                    session, sandbox, path, REVIEW_ACCESS, REVIEW_LENS_TIMEOUT_S
+                    session, sandbox, path, access, REVIEW_LENS_TIMEOUT_S
                 )
             )
-            for path in (CORRECTNESS_PROMPT_PATH, SECURITY_PROMPT_PATH)
+            for path, access in (
+                (CORRECTNESS_PROMPT_PATH, LENS_CORRECTNESS_ACCESS),
+                (SECURITY_PROMPT_PATH, LENS_SECURITY_ACCESS),
+            )
         ]
         try:
             results = await asyncio.gather(*lenses)
@@ -110,7 +120,7 @@ class ReviewActivities:
                 raise ApplicationError(f"o agente não salvou o relatório em {path}")
 
         result = await self.sandbox._run_session(
-            session, sandbox, TRIAGE_PROMPT_PATH, REVIEW_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
+            session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
         )
         provider.parse_result(result.stdout)
         try:
@@ -134,6 +144,6 @@ class ReviewActivities:
             build_review_fix_prompt(request, request.target.test_command),
         )
         result = await self.sandbox._run_session(
-            session, sandbox, REVIEW_FIX_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            session, sandbox, REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
         return provider.parse_session_result(result.stdout)
