@@ -481,6 +481,8 @@ class ReviewRound:
     findings: tuple[ReviewFinding, ...] = ()
     # Resumo da sessão de correção (o que corrigiu e o que não, e por quê).
     fix_notes: str = ""
+    # Sha do HEAD que esta rodada revisou; vazio se não houve review de fato (histórico antigo).
+    reviewed_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -491,6 +493,8 @@ class ReviewRequest:
     target: RepoTarget
     history: tuple[ReviewRound, ...] = ()
     clarifications: tuple[Clarification, ...] = ()
+    # Sha revisado na rodada anterior; não vazio = rodada seguinte (régua mais dura, delta).
+    previous_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -499,6 +503,10 @@ class ReviewReport:
     findings: tuple[ReviewFinding, ...]
     # Preenchido pela activity a partir do diff (não pelo LLM): exige confirmação do merge.
     sensitive_files: tuple[str, ...] = ()
+    # Sha anterior quando a review ficou restrita ao delta; vazio = review completa.
+    delta_base: str = ""
+    # True quando a lente de security foi pulada (delta sem superfície de risco).
+    security_skipped: bool = False
 
 
 @dataclass(frozen=True)
