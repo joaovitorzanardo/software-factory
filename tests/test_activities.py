@@ -66,6 +66,10 @@ from software_factory.providers.claude_code import (
     parse_session_result,
 )
 
+from software_factory.orchestration.failure_signature import (
+    TIMEOUT_SIGNATURE_TEXT,
+    failure_signature,
+)
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.providers.codex import CodexProvider
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
@@ -1774,6 +1778,8 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         FakeSandbox.instance.commands.stdout = "5 passed"
         result = await self.env.run(self.activities.run_tests, RunTestsRequest("sbx-1", TARGET))
         self.assertEqual(result, TestRunResult(True, "5 passed"))
+        self.assertEqual(result.signature, "")
+        self.assertEqual(result.failed_tests, ())
         (run,) = FakeSandbox.instance.commands.runs
         self.assertEqual(run["cmd"], "python -m pytest")
         self.assertEqual(run["cwd"], REPO_DIR)
@@ -1803,6 +1809,8 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.passed)
         self.assertEqual(len(result.output), 4000)
         self.assertTrue(result.output.endswith("FAILED test_a"))
+        self.assertEqual(result.failed_tests, ("test_a",))
+        self.assertEqual(result.signature, failure_signature("x" * 5000 + "\nFAILED test_a"))
 
     async def test_run_tests_timeout_is_red(self) -> None:
         def time_out(cmd: str) -> None:
@@ -1812,6 +1820,22 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         result = await self.env.run(self.activities.run_tests, RunTestsRequest("sbx-1", TARGET))
         self.assertFalse(result.passed)
         self.assertIn("o comando de testes estourou o timeout de 10 min", result.output)
+
+    async def test_timeout_message_has_stable_signature(self) -> None:
+        signatures = []
+        for text in ("context deadline exceeded", "deadline exceeded after 600.2s"):
+
+            def time_out(cmd: str, text: str = text) -> None:
+                raise TimeoutException(text)
+
+            FakeSandbox.instance.commands.on_run = time_out
+            result = await self.env.run(
+                self.activities.run_tests, RunTestsRequest("sbx-1", TARGET)
+            )
+            self.assertNotEqual(result.signature, "")
+            signatures.append(result.signature)
+        self.assertEqual(signatures[0], signatures[1])
+        self.assertEqual(signatures[0], failure_signature(TIMEOUT_SIGNATURE_TEXT))
 
     async def run_commit_implementation(self, head: str, remote: str, **kwargs: Any) -> str:
         FakeSandbox.instance.commands.responses = {"rev-parse": head, "ls-remote": remote}

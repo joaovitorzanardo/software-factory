@@ -247,6 +247,9 @@ class TestRunResult:
     passed: bool
     # Fim da saída (stdout + stderr) do comando de testes.
     output: str
+    # Vermelho (PER-49): testes citados na saída e assinatura da falha; vazios no verde.
+    failed_tests: tuple[str, ...] = ()
+    signature: str = ""
 
 
 @dataclass(frozen=True)

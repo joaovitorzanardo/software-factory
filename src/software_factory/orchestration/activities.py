@@ -14,6 +14,11 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from software_factory.config import PROVIDERS, FactorySettings
+from software_factory.orchestration.failure_signature import (
+    TIMEOUT_SIGNATURE_TEXT,
+    failed_test_names,
+    failure_signature,
+)
 from software_factory.orchestration.interruptions import USAGE_LIMIT_MAX_AHEAD, session_interrupted_error
 from software_factory.github.client import TokenProvider
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
@@ -1007,7 +1012,15 @@ class SandboxActivities:
             )
         except CommandExitException as error:
             output = (error.stdout or "") + (error.stderr or "")
-            return TestRunResult(passed=False, output=output[-TEST_OUTPUT_TAIL:])
+            # Assinatura sobre a saída inteira, com stdout e stderr em linhas separadas: o corte
+            # do fim não muda os nomes, e uma linha `FAILED` do stderr continua no começo da linha.
+            whole = f"{error.stdout or ''}\n{error.stderr or ''}"
+            return TestRunResult(
+                passed=False,
+                output=output[-TEST_OUTPUT_TAIL:],
+                failed_tests=failed_test_names(whole),
+                signature=failure_signature(whole),
+            )
         except TimeoutException as error:
             # Timeout é vermelho, não falha: alimenta o loop de correção (teste travado/lento).
             return TestRunResult(
@@ -1017,6 +1030,8 @@ class SandboxActivities:
                     f" {TEST_COMMAND_TIMEOUT_S // 60} min"
                     f" ({error}); algum teste travou ou ficou lento demais."
                 ),
+                # A mensagem traz o erro variável do E2B; a assinatura usa um texto fixo.
+                signature=failure_signature(TIMEOUT_SIGNATURE_TEXT),
             )
         output = (result.stdout or "") + (getattr(result, "stderr", "") or "")
         return TestRunResult(passed=True, output=output[-TEST_OUTPUT_TAIL:])
