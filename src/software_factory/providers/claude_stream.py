@@ -6,7 +6,13 @@ import re
 from typing import Any
 
 from software_factory.orchestration.models import UsageAlert
-from software_factory.orchestration.session_log import OUTPUTS_CAP, LogEntry, LogLevel, clip
+from software_factory.orchestration.session_log import (
+    LogEntry,
+    LogLevel,
+    SessionTrace,
+    clip,
+    strings,
+)
 from software_factory.orchestration.token_usage import SessionUsage, TokenCounts, WindowSample
 from software_factory.providers.base import LimitReason
 
@@ -266,33 +272,20 @@ def _input_path(tool_input: dict[str, Any]) -> str | None:
     return None
 
 
-def _strings(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [s for v in value.values() for s in _strings(v)]
-    if isinstance(value, list):
-        return [s for v in value for s in _strings(v)]
-    return []
-
-
 class LogFormatter:
     """Remonta as linhas do stdout em chunks e as converte em linhas de log legíveis, além de
     anotar as skills usadas e os arquivos escritos."""
 
     def __init__(self, repo_dir: str, skills_dir: str) -> None:
-        self._repo_prefix = repo_dir.rstrip("/") + "/"
-        self._skills_re = re.compile(re.escape(skills_dir.rstrip("/")) + r"/([\w.-]+)/")
+        self._trace = SessionTrace(repo_dir, skills_dir)
         self._pending = ""
         self._tools: dict[str, str] = {}
-        self._skills: dict[str, None] = {}
-        self._outputs: dict[str, None] = {}
 
     def skills(self) -> tuple[str, ...]:
-        return tuple(self._skills)
+        return self._trace.skills()
 
     def outputs(self) -> tuple[str, ...]:
-        return tuple(self._outputs)
+        return self._trace.outputs()
 
     def feed(self, chunk: str) -> list[LogEntry]:
         *lines, self._pending = (self._pending + chunk).split("\n")
@@ -305,9 +298,6 @@ class LogFormatter:
             if isinstance(event, dict):
                 entries.extend(self._handle(event))
         return entries
-
-    def _path(self, path: str) -> str:
-        return path.removeprefix(self._repo_prefix)
 
     def _handle(self, event: dict[str, Any]) -> list[LogEntry]:
         kind = event.get("type")
@@ -346,19 +336,16 @@ class LogFormatter:
         tool_input = raw if isinstance(raw, dict) else {}
         if isinstance(block.get("id"), str):
             self._tools[block["id"]] = name
-        for text in _strings(tool_input):
-            for skill in self._skills_re.findall(text):
-                self._skills.setdefault(skill)
+        self._trace.skills_in(strings(tool_input))
         path = _input_path(tool_input)
-        shown = self._path(path) if path is not None else None
+        shown = self._trace.path(path) if path is not None else None
         if name == "Skill":
             skill = tool_input.get("skill") or tool_input.get("command")
             if isinstance(skill, str):
-                self._skills.setdefault(skill)
+                self._trace.skill(skill)
                 return LogEntry(LogLevel.INFO, clip(f"Skill {skill}"))
         if name in _EDIT_TOOLS and shown is not None:
-            if len(self._outputs) < OUTPUTS_CAP:
-                self._outputs.setdefault(shown)
+            self._trace.output(shown)
             return LogEntry(LogLevel.INFO, clip(f"{_EDIT_TOOLS[name]} {shown}"))
         if name == "Read" and shown is not None:
             return LogEntry(LogLevel.INFO, clip(f"Read {shown}"))
@@ -381,7 +368,7 @@ class LogFormatter:
             ):
                 continue
             tool = self._tools.get(block.get("tool_use_id"), "Tool")
-            text = "\n".join(_strings(block.get("content"))).strip()
+            text = "\n".join(strings(block.get("content"))).strip()
             first = text.splitlines()[0] if text else ""
             entries.append(LogEntry(LogLevel.ERROR, clip(f"{tool} failed: {first}")))
         return entries

@@ -145,6 +145,9 @@ class CodexProvider:
                 logger.warning("write-back do auth.json do Codex falhou (%s)", type(exc).__name__)
         return stdout
 
+    def log_formatter(self) -> codex_stream.LogFormatter:
+        return codex_stream.LogFormatter(self.repo_dir, SKILLS_DIR)
+
     def check_usage_limit(self, stdout: str, log: str) -> None:
         found = codex_stream.usage_limit(stdout, log)
         if found is not None:

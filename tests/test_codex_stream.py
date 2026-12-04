@@ -8,7 +8,9 @@ from software_factory.orchestration.models import SessionResult
 from software_factory.orchestration.token_usage import TokenCounts, WindowSample
 from software_factory.providers import base
 from software_factory.providers.base import LimitReason
+from software_factory.orchestration.session_log import LogEntry, LogLevel
 from software_factory.providers.codex_stream import (
+    LogFormatter,
     TokenMeter,
     UsageWatcher,
     parse_result,
@@ -174,6 +176,76 @@ class CodexStreamTest(unittest.TestCase):
     def test_redact_keeps_words_containing_sk(self):
         for text in ("risk-assessment-of-the-thing", "disk-usage-report-for-the-node", "task-" + "a" * 30):
             self.assertEqual(base.redact(text), text)
+
+
+class TestCodexLogFormatter(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fmt = LogFormatter("/home/user/repo", "/home/user/.codex-factory/skills")
+
+    def feed(self, event: dict) -> list[LogEntry]:
+        return self.fmt.feed(json.dumps(event) + "\n")
+
+    def test_session_ok_sample(self) -> None:
+        entries = self.fmt.feed(sample("session_ok.jsonl"))
+        self.assertEqual(
+            [e.level for e in entries],
+            [LogLevel.INFO, LogLevel.RUN, LogLevel.RUN, LogLevel.INFO],
+        )
+        self.assertTrue(entries[0].text.startswith("Vou listar os arquivos"))
+        self.assertEqual([e.text for e in entries[1:3]], ["Bash cat README.md", "Bash rg --files --hidden src"])
+        self.assertTrue(entries[3].text.startswith("## Resumo do projeto"))
+
+    def test_chunks_are_reassembled(self) -> None:
+        text = sample("session_ok.jsonl")
+        entries = [e for i in range(0, len(text), 7) for e in self.fmt.feed(text[i : i + 7])]
+        self.assertEqual(len(entries), 4)
+
+    def test_failed_command(self) -> None:
+        item = {"type": "command_execution", "command": "/bin/bash -lc 'pytest -q'", "exit_code": 2}
+        self.assertEqual(
+            self.feed({"type": "item.completed", "item": item}),
+            [LogEntry(LogLevel.ERROR, "Exit 2: pytest -q")],
+        )
+
+    def test_command_without_wrapper_or_bad_quoting(self) -> None:
+        for command in ("ls -la", "/bin/bash -lc 'oops"):
+            item = {"type": "command_execution", "command": command, "exit_code": None}
+            self.assertEqual(
+                self.feed({"type": "item.started", "item": item}),
+                [LogEntry(LogLevel.RUN, f"Bash {command}")],
+            )
+
+    def test_file_change(self) -> None:
+        changes = [
+            {"path": "/home/user/repo/src/a.py", "kind": "update"},
+            {"path": "/home/user/repo/b.md", "kind": "add"},
+            {"path": "/home/user/repo/c.py", "kind": "delete"},
+        ]
+        entries = self.feed({"type": "item.completed", "item": {"type": "file_change", "changes": changes}})
+        self.assertEqual([e.text for e in entries], ["Edited src/a.py", "Wrote b.md", "Deleted c.py"])
+        self.assertEqual(self.fmt.outputs(), ("src/a.py", "b.md"))
+
+    def test_malformed_file_change_is_ignored(self) -> None:
+        item = {"type": "file_change", "changes": [None, {"kind": "add"}, "x"]}
+        self.assertEqual(self.feed({"type": "item.completed", "item": item}), [])
+
+    def test_turn_failed_and_error(self) -> None:
+        self.assertEqual(
+            self.feed({"type": "turn.failed", "error": {"message": "boom"}}),
+            [LogEntry(LogLevel.ERROR, "boom")],
+        )
+        self.assertEqual(self.feed({"type": "error", "message": "bad"}), [LogEntry(LogLevel.ERROR, "bad")])
+
+    def test_skill_from_command(self) -> None:
+        item = {
+            "type": "command_execution",
+            "command": "cat /home/user/.codex-factory/skills/systematic-debugging/SKILL.md",
+        }
+        self.feed({"type": "item.started", "item": item})
+        self.assertEqual(self.fmt.skills(), ("systematic-debugging",))
+
+    def test_rollout_lines_ignored(self) -> None:
+        self.assertEqual(self.fmt.feed(sample("rollout_ok.jsonl")), [])
 
 
 if __name__ == "__main__":

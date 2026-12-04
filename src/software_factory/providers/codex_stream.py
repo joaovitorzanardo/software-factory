@@ -2,11 +2,13 @@
 
 import json
 import math
+import shlex
 from typing import Any
 
 from temporalio.exceptions import ApplicationError
 
 from software_factory.orchestration.models import SessionResult, UsageAlert
+from software_factory.orchestration.session_log import LogEntry, LogLevel, SessionTrace, clip
 from software_factory.orchestration.token_usage import SessionUsage, TokenCounts, WindowSample
 from software_factory.providers.base import SESSION_SUMMARY_CAP, LimitReason, redact
 
@@ -261,3 +263,86 @@ def usage_limit(stdout: str, log: str) -> tuple[str, int | None, LimitReason] | 
         return message, None, LimitReason.UNKNOWN
     resets_at, reason = max(resets, key=lambda item: item[0])
     return message, resets_at, reason
+
+
+_FILE_VERBS = {"add": "Wrote", "delete": "Deleted"}
+
+
+def _command_text(command: str) -> str:
+    """O comando sem o invólucro `/bin/bash -lc '<cmd>'`; sem ele (ou com aspas ruins), o inteiro."""
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return command
+    if len(parts) == 3 and parts[1] == "-lc" and parts[0].endswith(("bash", "sh")):
+        return parts[2]
+    return command
+
+
+class LogFormatter:
+    """Remonta as linhas do JSONL em chunks e as converte em linhas de log legíveis, além de
+    anotar as skills usadas e os arquivos escritos. Linhas do rollout não geram log."""
+
+    def __init__(self, repo_dir: str, skills_dir: str) -> None:
+        self._trace = SessionTrace(repo_dir, skills_dir)
+        self._pending = ""
+
+    def skills(self) -> tuple[str, ...]:
+        return self._trace.skills()
+
+    def outputs(self) -> tuple[str, ...]:
+        return self._trace.outputs()
+
+    def feed(self, chunk: str) -> list[LogEntry]:
+        *lines, self._pending = (self._pending + chunk).split("\n")
+        entries: list[LogEntry] = []
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                entries.extend(self._handle(event))
+        return entries
+
+    def _handle(self, event: dict[str, Any]) -> list[LogEntry]:
+        kind = event.get("type")
+        if kind == "turn.failed":
+            error = event.get("error")
+            message = error.get("message") if isinstance(error, dict) else None
+            return [LogEntry(LogLevel.ERROR, clip(message))] if isinstance(message, str) else []
+        if kind == "error":
+            message = event.get("message")
+            return [LogEntry(LogLevel.ERROR, clip(message))] if isinstance(message, str) else []
+        item = event.get("item")
+        if kind not in ("item.started", "item.completed") or not isinstance(item, dict):
+            return []
+        completed = kind == "item.completed"
+        item_type = item.get("type")
+        if item_type == "agent_message" and completed and isinstance(item.get("text"), str):
+            return [LogEntry(LogLevel.INFO, clip(item["text"]))]
+        if item_type == "command_execution" and isinstance(item.get("command"), str):
+            command = _command_text(item["command"])
+            if not completed:
+                self._trace.skills_in([item["command"]])
+                return [LogEntry(LogLevel.RUN, clip(f"Bash {command}"))]
+            code = item.get("exit_code")
+            if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                return [LogEntry(LogLevel.ERROR, clip(f"Exit {code}: {command}"))]
+        if item_type == "file_change" and completed:
+            return self._file_change(item.get("changes"))
+        return []
+
+    def _file_change(self, changes: Any) -> list[LogEntry]:
+        entries: list[LogEntry] = []
+        for change in changes if isinstance(changes, list) else []:
+            path = change.get("path") if isinstance(change, dict) else None
+            if not isinstance(path, str):
+                continue
+            kind = change.get("kind")
+            shown = self._trace.path(path)
+            if kind != "delete":
+                self._trace.output(shown)
+            verb = _FILE_VERBS.get(kind, "Edited") if isinstance(kind, str) else "Edited"
+            entries.append(LogEntry(LogLevel.INFO, clip(f"{verb} {shown}")))
+        return entries

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 from pathlib import Path
 from typing import IO
 
@@ -56,6 +57,49 @@ def clip(text: str, cap: int = LINE_TEXT_CAP) -> str:
     if len(text) <= cap:
         return text
     return text[: cap - 1] + "…"
+
+
+def strings(value: Any) -> list[str]:
+    """Todas as strings de um valor JSON aninhado."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in strings(v)]
+    return []
+
+
+class SessionTrace:
+    """Skills usadas e arquivos escritos de uma sessão, em ordem de primeira aparição; caminhos
+    relativos ao repo."""
+
+    def __init__(self, repo_dir: str, skills_dir: str) -> None:
+        self._repo_prefix = repo_dir.rstrip("/") + "/"
+        self._skills_re = re.compile(re.escape(skills_dir.rstrip("/")) + r"/([\w.-]+)/")
+        self._skills: dict[str, None] = {}
+        self._outputs: dict[str, None] = {}
+
+    def path(self, path: str) -> str:
+        return path.removeprefix(self._repo_prefix)
+
+    def skill(self, name: str) -> None:
+        self._skills.setdefault(name)
+
+    def skills_in(self, texts: Iterable[str]) -> None:
+        for text in texts:
+            for name in self._skills_re.findall(text):
+                self.skill(name)
+
+    def output(self, shown: str) -> None:
+        if len(self._outputs) < OUTPUTS_CAP:
+            self._outputs.setdefault(shown)
+
+    def skills(self) -> tuple[str, ...]:
+        return tuple(self._skills)
+
+    def outputs(self) -> tuple[str, ...]:
+        return tuple(self._outputs)
 
 
 def compact_count(n: int) -> str:
