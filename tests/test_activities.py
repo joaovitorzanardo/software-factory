@@ -591,6 +591,8 @@ class TestSelfReviewSection(unittest.TestCase):
         self.assertIn("Minor ficam como estão", text)
         self.assertIn(_NO_TEST_TAMPERING, text)
         self.assertIn('seção "Autoreview"', text)
+        self.assertIn("git diff BASE_SHA..HEAD", text)
+        self.assertIn('O "somente leitura" do template vale só para a review; depois dela, corrija.', text)
 
 
 class TestSelfReviewPrompts(unittest.TestCase):
@@ -609,7 +611,10 @@ class TestSelfReviewPrompts(unittest.TestCase):
 
     def test_implement_prompt_self_review_base_is_plan_commit(self) -> None:
         prompt = self.implement()
-        self.assertIn("git log -1 --format=%H -- docs/superpowers/plans/ENG-12.md", prompt)
+        self.assertIn(
+            "git log --diff-filter=A --format=%H -1 -- docs/superpowers/plans/ENG-12.md", prompt
+        )
+        self.assertIn("Não edite o plano", prompt)
         self.assertIn("PLAN_OR_REQUIREMENTS: o plano em `docs/superpowers/plans/ENG-12.md`", prompt)
 
     def test_fix_prompt_self_review_base_is_head_before_fix(self) -> None:

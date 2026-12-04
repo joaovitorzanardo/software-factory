@@ -207,6 +207,7 @@ def build_implement_prompt(
   uma (TDD: teste primeiro, ver falhar, implementar, ver passar).
 - Os testes do repo rodam com `{test_command}`; rode até ficar verde antes de terminar.
 - Faça um commit local por tarefa concluída.
+- Não edite o plano (nem marque os checkboxes); ele é a base da autoreview.
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
 - {PROTECTED_AGENT_CONFIG}
 - {RESUME_NOTE}
@@ -215,7 +216,7 @@ def build_implement_prompt(
 
 {_self_review_section(
         skills_dir,
-        f"o último commit que tocou o plano: `git log -1 --format=%H -- {path}`",
+        f"o commit que criou o plano: `git log --diff-filter=A --format=%H -1 -- {path}`",
         f"o plano em `{path}` e a issue abaixo",
         test_command,
     )}{_clarifications_section(clarifications)}{_issue_section(issue)}"""
@@ -250,12 +251,13 @@ Com os testes verdes, antes de terminar, revise o seu próprio trabalho **uma pa
 mesmos critérios da review automática que a PR vai ter:
 
 1. Leia `{skills_dir}/requesting-code-review/code-reviewer.md` e faça **você mesmo** a review
-   descrita no prompt do template, **sem despachar subagente**, sobre `git diff <BASE>..HEAD`.
+   descrita no prompt do template, **sem despachar subagente**, sobre `git diff BASE_SHA..HEAD`.
    Preencha os placeholders assim:
    - DESCRIPTION: a issue abaixo.
    - PLAN_OR_REQUIREMENTS: {requirements}.
    - BASE_SHA: {base}.
    - HEAD_SHA: `HEAD`.
+   O "somente leitura" do template vale só para a review; depois dela, corrija.
 2. No mesmo diff, confira o checklist de segurança:
 {checklist}
 3. Corrija cada achado Critical ou Important com TDD, rode `{test_command}` até ficar verde de novo

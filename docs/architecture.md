@@ -398,7 +398,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   plano via API do GitHub antes de criar sandbox (sem plano → move para `In Planning`), clona
   `factory/<IDENTIFIER>` (`--depth 50`, para a análise ver o histórico recente), roda o Claude em bypass
   (`implement_plan`, 30 min, sem retry; o prompt termina com a **autoreview**, PER-48: com os testes
-  verdes, a sessão revisa o próprio diff, `git diff <último commit do plano>..HEAD`, sem subagente,
+  verdes, a sessão revisa o próprio diff, `git diff <commit que criou o plano>..HEAD` (a sessão não edita o plano), sem subagente,
   pelos critérios do `requesting-code-review/code-reviewer.md` do `skills_dir` do provedor e pelo
   `SECURITY_CHECKLIST`, o mesmo da lente de segurança; corrige Critical e Important com TDD e deixa
   os Minor como estão), roda o `test_command` (`run_tests`; timeout de 10 min =
