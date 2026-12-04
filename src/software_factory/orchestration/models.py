@@ -23,6 +23,44 @@ class SplitLimits:
 
 
 @dataclass(frozen=True)
+class StageBudget:
+    """Orçamento de uma execução de etapa (PER-49): US$ por etapa e fatia (0 a 1) da janela de 5h.
+
+    0 desliga cada limite.
+    """
+
+    plan_usd: float = 0.0
+    implement_usd: float = 0.0
+    review_usd: float = 0.0
+    window_share: float = 0.0
+
+    def usd_for(self, stage: str) -> float:
+        return {
+            "plan": self.plan_usd,
+            "implement": self.implement_usd,
+            "review": self.review_usd,
+        }.get(stage, 0.0)
+
+    def enabled_for(self, stage: str) -> bool:
+        return self.usd_for(stage) > 0 or self.window_share > 0
+
+
+@dataclass(frozen=True)
+class StageSpendRequest:
+    workflow_id: str
+    run_id: str
+
+
+@dataclass(frozen=True)
+class StageSpend:
+    """Gasto da execução: custo conhecido somado e a maior fatia da janela de 5h, com o provedor."""
+
+    cost_usd: float = 0.0
+    share: float = 0.0
+    share_provider: str = ""
+
+
+@dataclass(frozen=True)
 class RepoTarget:
     repo: str  # owner/repo
     test_command: str
@@ -32,6 +70,8 @@ class RepoTarget:
     # FACTORY_SPLIT_MAX_TASKS/FACTORY_SPLIT_MAX_FILES do worker (PER-50); default desligado para
     # históricos anteriores.
     split_limits: SplitLimits = SplitLimits()
+    # FACTORY_BUDGET_* do worker (PER-49); default desligado para históricos anteriores.
+    budget: StageBudget = StageBudget()
 
 
 @dataclass(frozen=True)
