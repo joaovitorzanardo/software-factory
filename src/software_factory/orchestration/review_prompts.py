@@ -1,10 +1,7 @@
-"""Prompts da review automática (lentes, triagem e correção) e o parser do review.json."""
+"""Prompts da review automática (lentes, triagem e correção)."""
 
-import json
 import textwrap
-from typing import Any
-
-from temporalio.exceptions import ApplicationError
+from collections.abc import Mapping, Sequence
 
 from software_factory.orchestration.activities import (
     _clarifications_section,
@@ -17,23 +14,23 @@ from software_factory.orchestration.activities import (
     SECURITY_CHECKLIST,
     plan_path,
 )
-from software_factory.orchestration.review_triage import FINDING_DETAIL_CAP
+from software_factory.orchestration.review_triage import (
+    FINDING_DETAIL_CAP,
+    Decision,
+    LensFinding,
+    LensReport,
+)
 from software_factory.orchestration.models import (
-    REVIEW_DECISIONS,
-    REVIEW_LENSES,
-    REVIEW_SEVERITIES,
     ReviewFinding,
     ReviewFixRequest,
-    ReviewReport,
     ReviewRequest,
     ReviewRound,
 )
 
 # Arquivos da review fora do repo (nunca commitados).
 REVIEW_DIR = "/home/user/review"
-CORRECTNESS_PATH = f"{REVIEW_DIR}/correctness.md"
-SECURITY_PATH = f"{REVIEW_DIR}/security.md"
-REVIEW_JSON_PATH = f"{REVIEW_DIR}/review.json"
+CORRECTNESS_PATH = f"{REVIEW_DIR}/correctness.json"
+SECURITY_PATH = f"{REVIEW_DIR}/security.json"
 # Arquivos que mudam o comportamento do agente, da CI ou dos testes: o código revisado pode
 # controlar o revisor por eles, então a aprovação deles pede confirmação humana antes do merge.
 # Terminado em "/" = diretório (em qualquer nível); senão, nome de arquivo em qualquer diretório.
@@ -51,8 +48,6 @@ SENSITIVE_PATTERNS = (
     "Makefile",
     ".factory.toml",
 )
-
-_FINDING_FIELDS = ("lens", "severity", "file", "line", "title", "detail", "decision", "reason")
 
 _READ_ONLY = (
     "A review é só leitura: não edite arquivos do repo, não faça commit, checkout, stash nem "
@@ -96,6 +91,34 @@ def _review_context(request: ReviewRequest) -> str:
 _REPO_LOCATION = f"O repositório está em `{REPO_DIR}`: rode `git` e os testes lá. {READ_ONLY_REPO_NOTE}"
 
 
+def _lens_output_section(path: str) -> str:
+    return f"""Confirme cada achado no código antes de reportar: abra o arquivo na linha; sem
+confirmação, não reporte.
+
+Grave `{path}` com JSON válido, exatamente neste schema (e não escreva em nenhum outro lugar):
+
+```json
+{{"summary": "resumo da review",
+  "findings": [{{"severity": "critical|important|minor", "file": "caminho/no/repo", "line": 12,
+                "title": "título curto", "detail": "o problema e como corrigir",
+                "evidence": "o trecho ou o raciocínio que confirma no código"}}]}}
+```
+
+`line` pode ser `null`. Sem achados, `findings` é `[]`. `detail` e `evidence` com até
+{FINDING_DETAIL_CAP} caracteres."""
+
+
+_HISTORY_INSTRUCTION = """Se um achado já aparece nas rodadas anteriores abaixo, repita exatamente o
+mesmo `file` e o mesmo `title` dele (o título é a chave de comparação entre rodadas). Não reporte de
+novo um achado `reject` sem evidência nova."""
+
+
+def _lens_tail(request: ReviewRequest) -> str:
+    history = _history_section(request.history)
+    instruction = f"{_HISTORY_INSTRUCTION}\n\n" if history else ""
+    return f"{instruction}{history}{_review_context(request)}"
+
+
 def build_correctness_prompt(request: ReviewRequest, skills_dir: str) -> str:
     template = f"{skills_dir}/requesting-code-review/code-reviewer.md"
     plan = plan_path(request.issue.identifier)
@@ -104,17 +127,17 @@ def build_correctness_prompt(request: ReviewRequest, skills_dir: str) -> str:
 {_REPO_LOCATION}
 
 1. Leia `{template}` e faça **você mesmo** a review descrita no prompt do template, **sem
-   despachar subagente**. Preencha os placeholders assim:
+   despachar subagente**. Use do template só o que checar e a definição de severidade, e
+   ignore o formato de saída do template. Preencha os placeholders assim:
    - DESCRIPTION: a issue {request.issue.identifier} abaixo.
    - PLAN_OR_REQUIREMENTS: o plano em `{plan}` e a issue abaixo.
    - BASE_SHA: `{request.base_sha}`
    - HEAD_SHA: `HEAD`
 2. {_READ_ONLY}
-3. Salve o relatório completo, no formato de saída do template (Critical / Important / Minor,
-   cada item com `arquivo:linha`), em `{CORRECTNESS_PATH}`. Não escreva em nenhum outro lugar.
+3. {_lens_output_section(CORRECTNESS_PATH)}
 4. Não faça perguntas; termine com um resumo curto.
 
-{_review_context(request)}"""
+{_lens_tail(request)}"""
 
 
 def build_security_prompt(request: ReviewRequest) -> str:
@@ -127,12 +150,10 @@ def build_security_prompt(request: ReviewRequest) -> str:
    precisar). Checklist:
 {checklist}
 2. {_READ_ONLY}
-3. Salve o relatório em `{SECURITY_PATH}`, com as seções Critical / Important / Minor e, em cada
-   item, `arquivo:linha`, o que está errado, por que importa e como corrigir. Seção sem achados
-   fica com "nenhum". Não escreva em nenhum outro lugar.
+3. {_lens_output_section(SECURITY_PATH)}
 4. Não faça perguntas; termine com um resumo curto.
 
-{_review_context(request)}"""
+{_lens_tail(request)}"""
 
 
 def _finding_line(f: ReviewFinding) -> str:
@@ -158,36 +179,61 @@ def _history_section(history: tuple[ReviewRound, ...]) -> str:
     return "## Rodadas anteriores\n\n" + "\n\n".join(rounds) + "\n\n"
 
 
-def build_triage_prompt(request: ReviewRequest) -> str:
-    return f"""Faça a triagem dos relatórios de review da PR da issue abaixo.
+def _lens_finding_section(id_: int, f: LensFinding, decided: Decision | None) -> str:
+    where = f"{f.file}:{f.line}" if f.line is not None else f.file
+    status = (
+        f"decidido em código: `{decided.decision}`" if decided is not None else "**decida**"
+    )
+    return (
+        f"### Achado {id_}: [{f.lens}/{f.severity}] {status}\n\n"
+        f"Arquivo:\n\n{_fence(where)}\n\nTítulo:\n\n{_fence(f.title)}\n\n"
+        f"Detalhe:\n\n{_fence(f.detail)}\n\nEvidência:\n\n{_fence(f.evidence)}"
+    )
 
-{_REPO_LOCATION}
 
-1. Use a skill `receiving-code-review`. Leia `{CORRECTNESS_PATH}` (lente `correctness`) e
-   `{SECURITY_PATH}` (lente `security`).
-2. **Confira cada item no código** (diff `git diff {request.base_sha}..HEAD`) antes de decidir;
-   não aceite nem rejeite sem verificar. {_READ_ONLY}
-3. Decida cada achado com estas regras:
+def build_triage_prompt(
+    request: ReviewRequest,
+    reports: Sequence[LensReport],
+    decided: Mapping[int, Decision],
+) -> str:
+    summaries = "\n\n".join(f"Lente `{r.lens}`:\n\n{_fence(r.summary)}" for r in reports)
+    findings = [f for r in reports for f in r.findings]
+    sections = "\n\n".join(
+        _lens_finding_section(i, f, decided.get(i)) for i, f in enumerate(findings, start=1)
+    )
+    return f"""Faça a triagem dos achados de review da PR da issue abaixo.
+Você não tem ferramentas: decida só com o que está aqui (os achados já foram confirmados no código
+pelas lentes, com evidência).
+
+## Resumos das lentes
+
+{summaries}
+
+## Achados
+
+{sections or "(sem achados)"}
+
+## Regras de decisão
+
+Decida só os achados marcados "**decida**", com `fix`, `issue`, `ask` ou `reject` (`note` nunca é
+decisão sua; para `security` `critical`, só `fix`, `ask` ou `reject`):
 
 {_TRIAGE_RULES}
+- Achado igual a um de rodada anterior ou ao da outra lente: mantenha a decisão anterior ou use
+  `reject` como duplicado, citando qual.
+- Respeite as decisões da pessoa listadas abaixo, se houver.
 
-4. Não repita achados das rodadas anteriores que já têm decisão, salvo evidência nova. Achados
-   `fix` de rodadas anteriores que continuam abertos no código entram de novo, como `fix`.
-5. Respeite as decisões da pessoa listadas abaixo, se houver.
-6. Grave `{REVIEW_JSON_PATH}` com JSON válido, exatamente neste schema:
+## Saída
+
+Responda só com o JSON, sem outro texto, exatamente neste schema, com um item por achado a decidir:
 
 ```json
-{{"summary": "resumo da rodada",
-  "findings": [{{"lens": "correctness|security", "severity": "critical|important|minor",
-                "file": "caminho/no/repo", "line": 12, "title": "título curto",
-                "detail": "o problema e como corrigir", "decision": "fix|issue|note|reject|ask",
-                "reason": "por que essa decisão"}}]}}
+{{"summary": "resumo da rodada inteira",
+  "decisions": [{{"id": 2, "decision": "fix|issue|ask|reject", "reason": "por que essa decisão"}}]}}
 ```
 
-   `line` pode ser `null`. Sem achados, `findings` é `[]`. Num achado `ask`, `detail` traz a
-   pergunta, as opções e a sua recomendação. `detail` e `reason` com até {FINDING_DETAIL_CAP}
-   caracteres.
-7. Não faça perguntas interativas; termine com um resumo curto.
+`reason` com até {FINDING_DETAIL_CAP} caracteres. Num `ask`, `reason` traz a pergunta, as opções e a
+sua recomendação.
 
 {_history_section(request.history)}{_review_context(request)}"""
 
@@ -196,6 +242,7 @@ def build_review_fix_prompt(request: ReviewFixRequest, test_command: str) -> str
     items = "\n\n".join(
         f"### Achado {i}: {_finding_line(f)}\n\nDetalhe:\n\n{_fence(f.detail)}\n\n"
         f"Por que corrigir:\n\n{_fence(f.reason)}"
+        + (f"\n\nEvidência:\n\n{_fence(f.evidence)}" if f.evidence else "")
         for i, f in enumerate(request.findings, start=1)
     )
     return f"""Corrija os achados da review (rodada {request.round}) da PR da issue abaixo.
@@ -218,66 +265,3 @@ def build_review_fix_prompt(request: ReviewFixRequest, test_command: str) -> str
 {items}
 
 {_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
-
-
-def _invalid(message: str) -> ApplicationError:
-    return ApplicationError(f"review.json inválido: {message}", non_retryable=True)
-
-
-def _parse_finding(index: int, raw: Any) -> ReviewFinding:
-    if not isinstance(raw, dict):
-        raise _invalid(f"achado {index} não é objeto")
-    missing = [name for name in _FINDING_FIELDS if name not in raw]
-    if missing:
-        raise _invalid(f"achado {index} sem {', '.join(missing)}")
-    for name in ("file", "title", "detail", "reason"):
-        if not isinstance(raw[name], str):
-            raise _invalid(f"achado {index}: {name} não é texto")
-    for name, allowed in (
-        ("lens", REVIEW_LENSES),
-        ("severity", REVIEW_SEVERITIES),
-        ("decision", REVIEW_DECISIONS),
-    ):
-        if raw[name] not in allowed:
-            raise _invalid(f"achado {index}: {name} {raw[name]!r} fora de {allowed}")
-    line = raw["line"]
-    if line is not None and (isinstance(line, bool) or not isinstance(line, int)):
-        raise _invalid(f"achado {index}: line {line!r} não é inteiro nem null")
-    if raw["severity"] == "minor" and raw["decision"] == "fix":
-        raise _invalid(f"achado {index}: minor não pode ser fix")
-    if (
-        raw["lens"] == "security"
-        and raw["severity"] == "critical"
-        and raw["decision"] in ("note", "issue")
-    ):
-        raise _invalid(f"achado {index}: security critical não pode ser {raw['decision']}")
-    return ReviewFinding(
-        lens=raw["lens"],
-        severity=raw["severity"],
-        file=raw["file"],
-        line=line,
-        title=raw["title"],
-        detail=raw["detail"][:FINDING_DETAIL_CAP],
-        decision=raw["decision"],
-        reason=raw["reason"][:FINDING_DETAIL_CAP],
-    )
-
-
-def parse_review(text: str) -> ReviewReport:
-    """Valida o review.json da triagem; qualquer desvio do schema ou das regras falha sem retry."""
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise _invalid(f"JSON malformado ({error})") from None
-    if not isinstance(data, dict):
-        raise _invalid("raiz não é objeto")
-    summary = data.get("summary")
-    findings = data.get("findings")
-    if not isinstance(summary, str):
-        raise _invalid("summary ausente ou não é texto")
-    if not isinstance(findings, list):
-        raise _invalid("findings ausente ou não é lista")
-    return ReviewReport(
-        summary=summary,
-        findings=tuple(_parse_finding(i, raw) for i, raw in enumerate(findings, start=1)),
-    )

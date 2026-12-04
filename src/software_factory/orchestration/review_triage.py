@@ -101,6 +101,58 @@ def parse_lens_report(text: str, lens: str) -> LensReport:
     )
 
 
+_AMBIGUOUS_DECISIONS = ("fix", "issue", "ask", "reject")
+_CRITICAL_SECURITY_DECISIONS = ("fix", "ask", "reject")
+
+
+def parse_triage(
+    text: str, ambiguous: Mapping[int, LensFinding]
+) -> tuple[str, dict[int, Decision]]:
+    """Valida a resposta JSON da triagem (só os achados ambíguos); desvio falha sem retry."""
+    source = "resposta da triagem"
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end < start:
+        raise invalid(source, "sem JSON na resposta")
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError as error:
+        raise invalid(source, f"JSON malformado ({error})") from None
+    if not isinstance(data, dict):
+        raise invalid(source, "raiz não é objeto")
+    summary = data.get("summary")
+    items = data.get("decisions")
+    if not isinstance(summary, str):
+        raise invalid(source, "summary ausente ou não é texto")
+    if not isinstance(items, list):
+        raise invalid(source, "decisions ausente ou não é lista")
+    decisions: dict[int, Decision] = {}
+    for index, raw in enumerate(items, start=1):
+        if not isinstance(raw, dict):
+            raise invalid(source, f"decisão {index} não é objeto")
+        id_, decision, reason = raw.get("id"), raw.get("decision"), raw.get("reason")
+        if isinstance(id_, bool) or not isinstance(id_, int):
+            raise invalid(source, f"decisão {index}: id não é inteiro")
+        if not isinstance(decision, str) or not isinstance(reason, str):
+            raise invalid(source, f"decisão {index}: decision e reason devem ser texto")
+        if id_ not in ambiguous:
+            raise invalid(source, f"id {id_} não é um achado a decidir")
+        if id_ in decisions:
+            raise invalid(source, f"id {id_} repetido")
+        finding = ambiguous[id_]
+        allowed = (
+            _CRITICAL_SECURITY_DECISIONS
+            if finding.lens == "security" and finding.severity == "critical"
+            else _AMBIGUOUS_DECISIONS
+        )
+        if decision not in allowed:
+            raise invalid(source, f"id {id_}: decision {decision!r} fora de {allowed}")
+        decisions[id_] = Decision(decision, reason[:FINDING_DETAIL_CAP])
+    missing = sorted(set(ambiguous) - set(decisions))
+    if missing:
+        raise invalid(source, f"faltam decisões para os ids {missing}")
+    return summary, decisions
+
+
 def mechanical_decision(f: LensFinding, history: tuple[ReviewRound, ...]) -> Decision | None:
     """Decide em código os achados não ambíguos; `None` = vai para a triagem do LLM."""
     if f.severity == "minor":

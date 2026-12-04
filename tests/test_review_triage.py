@@ -13,6 +13,7 @@ from software_factory.orchestration.review_triage import (
     default_summary,
     mechanical_decision,
     parse_lens_report,
+    parse_triage,
 )
 
 
@@ -135,6 +136,64 @@ class ReportTest(unittest.TestCase):
     def test_build_report_requires_every_decision(self):
         with self.assertRaises(ValueError):
             build_report([lf(), lf()], {1: Decision("fix", "r")}, "s")
+
+
+AMB = {
+    2: LensFinding("security", "critical", "a.py", 1, "T", "D", "E"),
+    3: LensFinding("correctness", "important", "b.py", 2, "T", "D", "E"),
+}
+
+
+def triage_json(*decisions, summary="S"):
+    return json.dumps({"summary": summary, "decisions": list(decisions)})
+
+
+def dec(id, decision="fix", reason="r"):
+    return {"id": id, "decision": decision, "reason": reason}
+
+
+class ParseTriageTest(unittest.TestCase):
+    def assert_invalid(self, text):
+        with self.assertRaises(ApplicationError) as ctx:
+            parse_triage(text, AMB)
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertIn("resposta da triagem inválido", str(ctx.exception))
+
+    def test_parse_triage_valid(self):
+        self.assertEqual(
+            parse_triage(triage_json(dec(2), dec(3, "issue")), AMB),
+            ("S", {2: Decision("fix", "r"), 3: Decision("issue", "r")}),
+        )
+
+    def test_parse_triage_strips_fences_and_prose(self):
+        text = "Pronto.\n```json\n" + triage_json(dec(2), dec(3, "ask")) + "\n```"
+        self.assertEqual(parse_triage(text, AMB)[1][3], Decision("ask", "r"))
+
+    def test_parse_triage_without_json_fails(self):
+        self.assert_invalid("sem json")
+        self.assert_invalid("{ quebrado }")
+
+    def test_parse_triage_rejects_bad_shape(self):
+        self.assert_invalid("[1, 2]")
+        self.assert_invalid(json.dumps({"decisions": []}))
+        self.assert_invalid(triage_json(dec(2), {"id": "3", "decision": "fix", "reason": "r"}))
+        self.assert_invalid(triage_json(dec(2), {"id": 3, "decision": "fix"}))
+
+    def test_parse_triage_rejects_missing_duplicate_unknown_or_decided_ids(self):
+        self.assert_invalid(triage_json(dec(2)))
+        self.assert_invalid(triage_json(dec(2), dec(2), dec(3)))
+        self.assert_invalid(triage_json(dec(1), dec(2), dec(3)))
+        self.assert_invalid(triage_json(dec(2), dec(3), dec(9)))
+
+    def test_parse_triage_rejects_note_and_critical_security_issue(self):
+        self.assert_invalid(triage_json(dec(2), dec(3, "note")))
+        self.assert_invalid(triage_json(dec(2, "issue"), dec(3)))
+        self.assert_invalid(triage_json(dec(2), dec(3, "ignore")))
+        parse_triage(triage_json(dec(2, "reject"), dec(3, "issue")), AMB)
+
+    def test_parse_triage_truncates_reason(self):
+        _, decisions = parse_triage(triage_json(dec(2, reason="y" * 2000), dec(3)), AMB)
+        self.assertEqual(len(decisions[2].reason), FINDING_DETAIL_CAP)
 
 
 if __name__ == "__main__":
