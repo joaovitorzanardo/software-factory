@@ -20,6 +20,7 @@ from software_factory.providers.base import redact
 logger = logging.getLogger(__name__)
 
 LINE_TEXT_CAP = 500
+OUTPUTS_CAP = 50
 _MIN_SECRET_LEN = 8
 _JWT_RE = re.compile(r"eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}")
 _JSON_SECRET_RE = re.compile(

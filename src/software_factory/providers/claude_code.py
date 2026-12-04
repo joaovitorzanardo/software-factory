@@ -145,6 +145,9 @@ class ClaudeCodeProvider:
         # O Claude informa o modelo no evento `system/init`.
         return claude_stream.TokenMeter()
 
+    def log_formatter(self) -> claude_stream.LogFormatter:
+        return claude_stream.LogFormatter(self.repo_dir, SKILLS_DIR)
+
     def usage_monitor(self, source: str) -> claude_stream.UsageWatcher:
         return claude_stream.UsageWatcher(source)
 

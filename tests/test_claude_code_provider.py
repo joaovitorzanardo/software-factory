@@ -32,7 +32,8 @@ from tests.stream_samples import (
     WEEKLY_LIMIT_REJECTED_EVENT,
     WEEKLY_LIMIT_RESULT_EVENT,
 )
-from tests.test_activities import SETTINGS, FakeSandbox
+from software_factory.orchestration.session_log import LogEntry, LogLevel
+from tests.test_activities import SETTINGS, FakeSandbox, stream
 
 PROVIDER = ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, "/home/user/repo")
 
@@ -270,3 +271,88 @@ class TestMeters(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _assistant(*blocks: dict) -> dict:
+    return {"type": "assistant", "message": {"id": "m", "content": list(blocks)}}
+
+
+def _tool(name: str, tool_id: str = "t", **input_: object) -> dict:
+    return {"type": "tool_use", "id": tool_id, "name": name, "input": input_}
+
+
+class TestClaudeLogFormatter(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fmt = PROVIDER.log_formatter()
+
+    def test_tool_uses_become_lines(self) -> None:
+        event = _assistant(
+            _tool("Read", file_path="/home/user/repo/src/a.py"),
+            _tool("Bash", command="npx vitest run"),
+            _tool("Write", file_path="/home/user/fix/plan.md"),
+            _tool("Edit", file_path="/home/user/repo/src/a.py"),
+        )
+        self.assertEqual(
+            self.fmt.feed(stream(event)),
+            [
+                LogEntry(LogLevel.INFO, "Read src/a.py"),
+                LogEntry(LogLevel.RUN, "Bash npx vitest run"),
+                LogEntry(LogLevel.INFO, "Wrote /home/user/fix/plan.md"),
+                LogEntry(LogLevel.INFO, "Edited src/a.py"),
+            ],
+        )
+
+    def test_text_block_and_result(self) -> None:
+        self.assertEqual(
+            self.fmt.feed(stream(_assistant({"type": "text", "text": "Vou ler"}), RESULT_EVENT)),
+            [LogEntry(LogLevel.INFO, "Vou ler"), LogEntry(LogLevel.INFO, "Result: Há 3 arquivos.")],
+        )
+        failed = {"type": "result", "subtype": "error_max_turns"}
+        self.assertEqual(
+            self.fmt.feed(stream(failed)),
+            [LogEntry(LogLevel.ERROR, "Claude Code failed: error_max_turns")],
+        )
+
+    def test_tool_error_result(self) -> None:
+        result = {
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "exit 1\nmais"}
+                ]
+            },
+        }
+        self.fmt.feed(stream(_assistant(_tool("Bash", "t1", command="x"))))
+        self.assertEqual(
+            self.fmt.feed(stream(result)), [LogEntry(LogLevel.ERROR, "Bash failed: exit 1")]
+        )
+
+    def test_rejected_rate_limit(self) -> None:
+        self.assertEqual(
+            self.fmt.feed(stream(USAGE_LIMIT_REJECTED_EVENT)),
+            [LogEntry(LogLevel.ERROR, "Usage limit reached")],
+        )
+        self.assertEqual(self.fmt.feed(stream(RATE_LIMIT_EVENT, INIT_EVENT)), [])
+
+    def test_line_split_across_chunks(self) -> None:
+        text = stream(_assistant({"type": "text", "text": "oi"}))
+        self.assertEqual(self.fmt.feed(text[:20]), [])
+        self.assertEqual(self.fmt.feed(text[20:]), [LogEntry(LogLevel.INFO, "oi")])
+
+    def test_skills_and_outputs(self) -> None:
+        self.fmt.feed(
+            stream(
+                _assistant(
+                    _tool("Skill", skill="systematic-debugging"),
+                    _tool("Read", file_path=f"{SKILLS_DIR}/writing-plans/SKILL.md"),
+                    _tool("Write", file_path="/home/user/repo/a.md"),
+                    _tool("Write", file_path="/home/user/repo/a.md"),
+                    _tool("Read", file_path="/home/user/repo/b.md"),
+                )
+            )
+        )
+        self.assertEqual(self.fmt.skills(), ("systematic-debugging", "writing-plans"))
+        self.assertEqual(self.fmt.outputs(), ("a.md",))
+
+    def test_invalid_json_ignored(self) -> None:
+        self.assertEqual(self.fmt.feed("nao json\n" + stream({"type": "assistant"})), [])
