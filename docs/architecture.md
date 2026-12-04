@@ -186,7 +186,7 @@ src/software_factory/
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
     token_reporting.py    # publish_token_usage: helper dos workflows (report → upsert_comment; falha só loga)
     linear_activities.py  # LinearActivities: move_issue (muda o status por nome, no time da issue),
-                          # unfinished_blockers (bloqueadores abertos da issue), post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar) e create_issue (idempotentes,
+                          # unfinished_blockers (bloqueadores abertos da issue), post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar), create_issue, create_sub_issue (em Backlog, filha da mãe) e create_blocks_relation (idempotentes,
                           # com UUID gerado pelo cliente)
     review_activities.py  # ReviewActivities(sandbox): review_pull (duas lentes + triagem), implement_review_fix
     review_prompts.py     # prompts da review, parse_review, REVIEW_DIR, FINDING_DETAIL_CAP,
@@ -204,7 +204,8 @@ src/software_factory/
     cancel_activities.py  # CancelActivities(temporal).stop_issue_workflows: cancela plan/implement/review da issue e espera fecharem
     cancel_workflow.py    # CancelIssueWorkflow (id cancel-issue-<id>): parar → resolver repo → rollback → comentário
     pause_workflow.py     # PauseIssueWorkflow (id pause-issue-<id>): parar → comentário → tokens (sem tocar no GitHub)
-    workflow.py       # PlanIssueWorkflow: resolve o repo → retomada (PR aberta/mergeada, plano) → In Planning → sandbox → clone → plano → commit → kill (finally) → In Progress
+    workflow.py       # PlanIssueWorkflow: resolve o repo → retomada (PR aberta/mergeada, plano) → In Planning → sandbox → clone → plano → commit → kill (finally) → tamanho do plano → [proposta de divisão] → In Progress
+    plan_split.py     # regras puras da divisão (PER-50): plan_size, exceeds, proposed_parts, parse_split_answer, sub_issue_id e os textos
     implement_workflow.py # ImplementIssueWorkflow: resolve o repo → plano existe? → sync da default → sandbox → clone da branch → implementa →
                       # testes → (verde: push → PR → In Review; vermelho: loop analisar → planejar → corrigir)
     review_workflow.py # ReviewIssueWorkflow: In Review → resolve o repo → (sync da default → review → corrige) em loop → follow-ups → merge squash → Done
@@ -246,6 +247,28 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `CLOCK_SKEW_TOLERANCE`). A `LINEAR_API_KEY`
   precisa enxergar o(s) time(s) das issues bloqueadoras. Mudar a sequência do `PlanIssueWorkflow`
   exige deploy sem nenhum `plan-issue-*` rodando.
+- **Divisão (PER-50):** depois do commit do plano, se a issue foi para `In Planning` e o plano passa
+  de `FACTORY_SPLIT_MAX_TASKS` tarefas (default 8) ou `FACTORY_SPLIT_MAX_FILES` arquivos distintos
+  (default 20; `0` desliga cada um; estritamente maior), a issue **não** vai para `In Progress`. Os
+  limites são do ambiente do worker e chegam ao workflow no `RepoTarget.split_limits` (como
+  `confirm_sensitive_files`) e ao prompt do plano (`PlanRequest.split_limits`), que pede ao planejador
+  a seção `## Divisão proposta` (`### Parte N: título` + `Tarefas: 1, 2` + escopo). Tarefas são os
+  cabeçalhos `### Task N`/`### Tarefa N`; arquivos, os caminhos das linhas `Create:`/`Modify:`/`Test:`
+  (ou `Criar:`/`Modificar:`/`Teste:`) sem `:linha`. Seção ausente ou inválida (tarefa repetida,
+  faltando ou inexistente, menos de 2 partes) cai num agrupamento guloso das tarefas que respeita os
+  limites; se isso der uma parte só (uma tarefa enorme), segue para `In Progress` sem perguntar. A
+  pergunta usa o `_ask` (signal `human_answer`, que o webhook já manda para `plan-issue-*`); a
+  primeira palavra da resposta decide: `dividir` cria as sub-issues, `seguir` implementa tudo nesta
+  issue, outra coisa repete a pergunta. Sair de `In Planning` durante a espera para sem mover
+  (`PlanResult.stopped`). Com `dividir`: `create_sub_issue` para cada parte (id
+  `sha256("split:<mãe>:<n>")`, filha da mãe, com projeto e labels dela, em Backlog — em `To Do` a
+  factory começaria antes das relações existirem; time sem status `backlog` falha), `attach_link` do
+  repo em cada uma, `create_blocks_relation` em cadeia (parte N bloqueia N+1), `move_issue` de cada
+  uma para `To Do` (a primeira é planejada; as outras esperam o fluxo da PER-14) e um comentário na
+  mãe. A mãe fica em `In Planning` com o plano completo em `factory/<ID>`; voltá-la para `To Do`
+  implementaria o plano inteiro (retomada). **Deploy PER-50:** muda a sequência do `PlanIssueWorkflow`
+  (activities novas e a pergunta antes de `In Progress`) — drene antes, sem nenhum `plan-issue-*`
+  rodando.
 - Gatilho da implementação: `update` com `stateId` em `updatedFrom` e `data.state.name ==
   "In Progress"` (case-insensitive), em issue com label de gatilho. Evento que adiciona a label
   **e** muda o status dispara só o planejamento.

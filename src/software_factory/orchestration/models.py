@@ -78,8 +78,10 @@ class PlanResult:
     # URL da PR de factory/<ID> já mergeada: a issue já foi entregue, não move nem planeja.
     delivered: str = ""
     # A issue saiu de In Planning durante a espera do limite de uso ou a pergunta: parou sem
-    # plano e sem mover.
+    # mover (com o plano, se a pergunta era a da divisão).
     stopped: bool = False
+    # Divisão (PER-50): identifiers das sub-issues criadas; a issue-mãe fica em In Planning.
+    split: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

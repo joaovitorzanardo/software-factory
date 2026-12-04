@@ -514,6 +514,15 @@ Para cada issue aceita pelo webhook, o `PlanIssueWorkflow` (id `plan-issue-<issu
 7. destrói o sandbox (sempre, inclusive em falha);
 8. move a issue para `In Progress`.
 
+**Issue grande (PER-50):** se o plano passa de `FACTORY_SPLIT_MAX_TASKS` tarefas ou
+`FACTORY_SPLIT_MAX_FILES` arquivos distintos (defaults 8 e 20), o passo 8 espera: a factory comenta
+uma proposta de divisão em partes (a do planejador, ou um agrupamento das tarefas) e aguarda o
+reply. `dividir` cria uma sub-issue por parte (em Backlog, com projeto e labels da mãe), liga cada
+uma à seguinte com `blocks` e move todas para `To Do`, onde a primeira é planejada e as outras
+esperam a anterior; a issue original fica em `In Planning` com o plano completo na branch. `seguir`
+move a issue para `In Progress` e implementa o plano inteiro. O time precisa de um status do tipo
+Backlog.
+
 Os status `To Do`, `In Planning` e `In Progress` precisam existir no time da issue (o nome é
 comparado sem diferenciar maiúsculas). Em falha a issue fica no status em que estava, normalmente
 `In Planning`. A API do Linear é só GraphQL (`https://api.linear.app/graphql`), chamada com `httpx`.
