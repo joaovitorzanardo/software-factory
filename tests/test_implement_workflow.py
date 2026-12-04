@@ -50,6 +50,7 @@ from software_factory.orchestration.models import (
     UsageReportRequest,
 )
 from software_factory.orchestration.budget import budget_label
+from software_factory.orchestration.sessions import STAGNATION_QUESTION
 from tests.temporal_env import SharedTemporalTestCase
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
@@ -109,8 +110,11 @@ class FakeActivities(ProviderState):
         target: RepoTarget = TARGET,
         spends: list[StageSpend] | None = None,
         fail_spend: bool = False,
+        signatures: list[str] | None = None,
     ) -> None:
         self.init_providers(config, limited)
+        # Assinatura de cada execução vermelha de run_tests, em ordem; esgotadas, "".
+        self.signatures = list(signatures or [])
         self.target = target
         # Gasto devolvido por cada stage_spend, em ordem; esgotados, StageSpend().
         self.spends = list(spends or [])
@@ -340,7 +344,10 @@ class FakeActivities(ProviderState):
         if self.hang_tests_times > 0:
             self.hang_tests_times -= 1
             await hang()
-        return TestRunResult(passed=self.test_runs > self.red_runs, output="FAILED test_a")
+        if self.test_runs > self.red_runs:
+            return TestRunResult(passed=True, output="FAILED test_a")
+        signature = self.signatures.pop(0) if self.signatures else ""
+        return TestRunResult(False, "FAILED test_a", ("test_a",) if signature else (), signature)
 
     @activity.defn(name="commit_implementation")
     async def commit_implementation(self, request: CommitImplementationRequest) -> str:
@@ -733,6 +740,43 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
         result = await self.run_workflow(fake)
         self.assertEqual(result, ImplementResult("ENG-12", "pr_opened", PR_URL))
         self.assertIn("implement_plan", fake.calls)
+
+    async def test_same_signature_twice_asks(self) -> None:
+        fake = FakeActivities(
+            red_runs=3, signatures=["s0", "s1", "s1"], answers=["olhe o .claude"]
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        [question] = self._questions(fake)
+        self.assertIn("tentativas 1 e 2", fake.comments[0].body)
+        fixes = [i for i, call in enumerate(fake.calls) if call == "implement_fix"]
+        analyses = [i for i, call in enumerate(fake.calls) if call == "analyze_failure"]
+        self.assertLess(fixes[1], question)
+        self.assertLess(question, analyses[2])
+        self.assertEqual(
+            fake.analyze_requests[2].clarifications,
+            (Clarification(STAGNATION_QUESTION.format(a=1, b=2), "olhe o .claude"),),
+        )
+        self.assertEqual(fake.calls.count("implement_fix"), 3)
+
+    async def test_answer_resets_stagnation(self) -> None:
+        fake = FakeActivities(red_runs=4, signatures=["s0", "s1", "s1", "s1"], answers=["siga"])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(len(self._questions(fake)), 1)
+        self.assertEqual(fake.calls.count("implement_fix"), 4)
+
+    async def test_initial_implementation_does_not_count_for_stagnation(self) -> None:
+        fake = FakeActivities(red_runs=2, signatures=["s1", "s1"])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.comments, [])
+
+    async def test_different_signatures_do_not_ask(self) -> None:
+        fake = FakeActivities(red_runs=3, signatures=["a", "b", "c"])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        self.assertEqual(fake.comments, [])
 
     async def test_failed_fix_session_feeds_the_loop(self) -> None:
         fake = FakeActivities(red_runs=1, fail_fix_times=1)

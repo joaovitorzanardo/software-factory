@@ -118,8 +118,11 @@ class FakeReviewActivities(ProviderState):
         config: tuple[str, str | None, bool] = ("claude", None, False),
         limited: dict[str, timedelta | None] | None = None,
         spends: list[StageSpend] | None = None,
+        signatures: list[str] | None = None,
     ) -> None:
         self.init_providers(config, limited)
+        # Assinatura de cada execução vermelha de run_tests, em ordem; esgotadas, "".
+        self.signatures = list(signatures or [])
         # Gasto devolvido por cada stage_spend, em ordem; esgotados, StageSpend().
         self.spends = list(spends or [])
         self._current = "claude"
@@ -302,9 +305,10 @@ class FakeReviewActivities(ProviderState):
         self.test_runs += 1
         if self.test_runs in self.hang_test_runs:
             await asyncio.sleep(HANG_S)
-        return TestRunResult(
-            passed=self.test_runs not in self.red_test_runs, output="FAILED test_a"
-        )
+        if self.test_runs not in self.red_test_runs:
+            return TestRunResult(passed=True, output="FAILED test_a")
+        signature = self.signatures.pop(0) if self.signatures else ""
+        return TestRunResult(False, "FAILED test_a", ("test_a",) if signature else (), signature)
 
     @activity.defn(name="commit_implementation")
     async def commit_implementation(self, request: CommitImplementationRequest) -> str:
@@ -651,6 +655,20 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
         self.assertIn("correção (tentativa 1)", question.body)
         self.assertEqual(self.count(fake, "analyze_failure"), 1)
         self.assertEqual(self.count(fake, "implement_fix"), 2)
+
+    async def test_same_signature_in_review_fix_loop_asks(self) -> None:
+        fake = FakeReviewActivities(
+            # 1: head vermelho antes da review; 2 e 3: tentativas 1 e 2 com a mesma falha.
+            red_test_runs=(1, 2, 3),
+            signatures=["s0", "s1", "s1"],
+            answers=["olhe o fixture"],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        (question,) = fake.questions
+        self.assertIn("tentativas 1 e 2", question.body)
+        self.assertIn("fora de In Review", question.body)
+        self.assertEqual(self.count(fake, "implement_fix"), 3)
 
     async def test_red_tests_after_review_fix_enter_fix_loop(self) -> None:
         fake = FakeReviewActivities(

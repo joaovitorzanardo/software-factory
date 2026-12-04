@@ -84,6 +84,10 @@ ANALYSIS_CAP = 3000
 STUCK_QUESTION = (
     "Fiz {n} tentativas de correção e os testes continuam vermelhos. Como devo seguir?"
 )
+# Rótulo da pergunta de estagnação (PER-49): duas correções seguidas com a mesma falha.
+STAGNATION_QUESTION = (
+    "As tentativas {a} e {b} de correção terminaram com a mesma falha. Como devo seguir?"
+)
 
 
 @dataclass(frozen=True)
@@ -156,6 +160,16 @@ def fix_attempt(number: int, fix: FixAnalysis, outcome: SessionOutcome) -> FixAt
         summary=session.summary if session is not None else "",
         denied=session.denied if session is not None else (),
         changed=outcome.changed,
+        signature=outcome.tests.signature,
+    )
+
+
+def stagnant(attempts: list[FixAttempt]) -> bool:
+    """As duas últimas correções terminaram com a mesma assinatura (não vazia) de falha."""
+    return (
+        len(attempts) >= 2
+        and attempts[-1].signature != ""
+        and attempts[-1].signature == attempts[-2].signature
     )
 
 
@@ -184,6 +198,19 @@ def stuck_question(n: int, last: FixAttempt, output: str) -> str:
         f"**Última análise:**\n{last.analysis[:ANALYSIS_CAP]}\n\n"
         + (f"**Resumo da última correção:**\n{last.summary}\n\n" if last.summary else "")
         + f"**Saída dos testes:**\n```\n{output[-2000:]}\n```\n\n"
+        "Como devo seguir?"
+    )
+
+
+def stagnation_question(last: FixAttempt, tests: TestRunResult) -> str:
+    names = ", ".join(f"`{name}`" for name in tests.failed_tests)
+    which = f" (testes {names})" if names else ""
+    return (
+        f"As tentativas {last.number - 1} e {last.number} de correção terminaram com a mesma "
+        f"falha{which}; repetir a correção não está adiantando.\n\n"
+        f"**Última análise:**\n{last.analysis[:ANALYSIS_CAP]}\n\n"
+        + (f"**Resumo da última correção:**\n{last.summary}\n\n" if last.summary else "")
+        + f"**Saída dos testes:**\n```\n{tests.output[-2000:]}\n```\n\n"
         "Como devo seguir?"
     )
 
@@ -901,6 +928,8 @@ class SessionWorkflow:
         """Loop de testes vermelhos: analisar → planejar → corrigir → testar até ficar verde.
         Sessão bloqueada (negativa ou vermelho sem mudança) vira pergunta, e a resposta roda
         **uma** nova sessão igual; se ela bloquear de novo, pergunta de novo.
+        Estagnação (PER-49): duas correções seguidas com a mesma assinatura de falha viram
+        pergunta antes de MAX_FIX_ATTEMPTS. Qualquer resposta reinicia as duas contagens.
         Devolve o resultado verde, ou None se a issue saiu de `state` (parou)."""
         attempts: list[FixAttempt] = []
         round_start = 0
@@ -926,6 +955,12 @@ class SessionWorkflow:
             if not await self._still_in(issue, state):
                 workflow.logger.info("%s saiu de %s; para a correção", issue.identifier, state)
                 return None
+            if stagnant(attempts[round_start:]):
+                last = attempts[-1]
+                label = STAGNATION_QUESTION.format(a=last.number - 1, b=last.number)
+                if not await self._ask(issue, stagnation_question(last, tests), state, label=label):
+                    return None
+                round_start = len(attempts)
             if len(attempts) - round_start >= MAX_FIX_ATTEMPTS:
                 n = len(attempts) - round_start
                 question = stuck_question(n, attempts[-1], tests.output)

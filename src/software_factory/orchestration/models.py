@@ -302,6 +302,8 @@ class FixAttempt:
     summary: str = ""
     denied: tuple[Denial, ...] = ()
     changed: bool = True
+    # Assinatura da falha dos testes depois da correção (PER-49); "" nunca casa.
+    signature: str = ""
 
 
 @dataclass(frozen=True)
