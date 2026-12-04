@@ -33,6 +33,7 @@ with workflow.unsafe.imports_passed_through():
         ReviewRound,
         SessionResult,
         TestRunResult,
+        finding_key,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
     from software_factory.orchestration.token_reporting import publish_token_usage
@@ -64,12 +65,6 @@ MERGE_RETRY = RetryPolicy(initial_interval=timedelta(seconds=10), maximum_attemp
 
 def finding_where(f: ReviewFinding) -> str:
     return f"{f.file}:{f.line}" if f.line is not None else f.file
-
-
-def finding_key(f: ReviewFinding) -> str:
-    """Chave do achado em `follow_ups`; achados iguais (na rodada ou em rodadas seguintes)
-    viram uma issue só. Sem a linha: uma correção que desloca o código não duplica a issue."""
-    return f"{f.lens}:{f.file}:{f.title}"
 
 
 def format_review_summary(

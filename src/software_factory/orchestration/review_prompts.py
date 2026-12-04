@@ -17,6 +17,7 @@ from software_factory.orchestration.activities import (
     SECURITY_CHECKLIST,
     plan_path,
 )
+from software_factory.orchestration.review_triage import FINDING_DETAIL_CAP
 from software_factory.orchestration.models import (
     REVIEW_DECISIONS,
     REVIEW_LENSES,
@@ -33,7 +34,6 @@ REVIEW_DIR = "/home/user/review"
 CORRECTNESS_PATH = f"{REVIEW_DIR}/correctness.md"
 SECURITY_PATH = f"{REVIEW_DIR}/security.md"
 REVIEW_JSON_PATH = f"{REVIEW_DIR}/review.json"
-FINDING_DETAIL_CAP = 1000
 # Arquivos que mudam o comportamento do agente, da CI ou dos testes: o código revisado pode
 # controlar o revisor por eles, então a aprovação deles pede confirmação humana antes do merge.
 # Terminado em "/" = diretório (em qualquer nível); senão, nome de arquivo em qualquer diretório.
