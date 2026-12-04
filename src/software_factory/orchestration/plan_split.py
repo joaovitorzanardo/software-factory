@@ -29,6 +29,28 @@ _PART_HEADING = re.compile(r"^###\s+Parte\s+\d+\s*:?\s*(.*)$")
 _PART_TASKS = re.compile(r"^Tarefas\s*:\s*(.*)$", re.IGNORECASE)
 
 
+def _outside_fences(lines: list[str]) -> list[bool]:
+    """Para cada linha, True se está fora de bloco cercado (```` ``` ```` ou `~~~`).
+
+    As linhas da cerca contam como dentro: cabeçalhos de exemplo dentro de blocos não são
+    estrutura do plano.
+    """
+    flags = []
+    fence: str | None = None
+    for line in lines:
+        marker = line.lstrip()[:3]
+        if fence is None and marker in ("```", "~~~"):
+            fence = marker
+            flags.append(False)
+        elif fence is not None:
+            if marker == fence:
+                fence = None
+            flags.append(False)
+        else:
+            flags.append(True)
+    return flags
+
+
 @dataclass(frozen=True)
 class PlanTask:
     number: int
@@ -60,15 +82,20 @@ def parse_tasks(plan: str) -> list[PlanTask]:
             return
         number, title, lines = current
         files: list[str] = []
-        for line in lines:
-            match = _FILE_LINE.match(line)
+        for line, outside in zip(lines, _outside_fences(lines)):
+            match = _FILE_LINE.match(line) if outside else None
             if match:
                 path = _LINE_SUFFIX.sub("", match.group(1).strip())
                 if path not in files:
                     files.append(path)
         tasks.append(PlanTask(number, title, tuple(files), "\n".join(lines).rstrip()))
 
-    for line in plan.splitlines():
+    lines = plan.splitlines()
+    for line, outside in zip(lines, _outside_fences(lines)):
+        if not outside:
+            if current is not None:
+                current[2].append(line)
+            continue
         heading = _TASK_HEADING.match(line)
         if heading:
             close()
@@ -100,11 +127,14 @@ def _section(plan: str, name: str) -> str | None:
     None se a seção não existe.
     """
     lines = plan.splitlines()
+    outside = _outside_fences(lines)
     for i, line in enumerate(lines):
-        if line.strip() == f"## {name}":
+        if outside[i] and line.strip() == f"## {name}":
             body: list[str] = []
-            for rest in lines[i + 1 :]:
-                if _SECTION_HEADING.match(rest) or _TASK_HEADING.match(rest) or rest.strip() == "---":
+            for rest, rest_outside in zip(lines[i + 1 :], outside[i + 1 :]):
+                if rest_outside and (
+                    _SECTION_HEADING.match(rest) or _TASK_HEADING.match(rest) or rest.strip() == "---"
+                ):
                     break
                 body.append(rest)
             return "\n".join(body).strip()

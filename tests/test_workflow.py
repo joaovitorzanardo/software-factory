@@ -100,6 +100,7 @@ class FakeActivities(ProviderState):
         limited: dict[str, timedelta | None] | None = None,
         plan_text: str | None = None,
         target: RepoTarget = TARGET,
+        fail_sub_issue_times: int = 0,
     ) -> None:
         self.init_providers(config, limited)
         # Texto que generate_plan devolve; None = "plano para <ID> em <sandbox>".
@@ -108,6 +109,8 @@ class FakeActivities(ProviderState):
         self.plan_requests: list[PlanRequest] = []
         self.sub_issue_requests: list[SubIssueRequest] = []
         self.blocks: list[BlocksRelationRequest] = []
+        # Primeiras chamadas de create_sub_issue que falham sem retry (ex.: time sem Backlog).
+        self.fail_sub_issue_times = fail_sub_issue_times
         # Primeiras execuções de generate_plan que batem o limite de uso.
         self.plan_usage_limit_times = plan_usage_limit_times
         self.usage_limit_resets_in = usage_limit_resets_in
@@ -253,6 +256,9 @@ class FakeActivities(ProviderState):
     @activity.defn(name="create_sub_issue")
     async def create_sub_issue(self, request: SubIssueRequest) -> SubIssue:
         self.calls.append("create_sub_issue")
+        if self.fail_sub_issue_times > 0:
+            self.fail_sub_issue_times -= 1
+            raise ApplicationError("time sem status do tipo backlog", non_retryable=True)
         self.sub_issue_requests.append(request)
         n = len(self.sub_issue_requests)
         return SubIssue(
@@ -419,6 +425,18 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         done = fake.comments[-1].body
         self.assertIn("[ENG-13](", done)
         self.assertIn("[ENG-14](", done)
+
+    async def test_failed_division_asks_again_and_retries(self) -> None:
+        fake = FakeActivities(
+            plan_text=BIG_PLAN, target=BIG_TARGET, answers=["dividir", "dividir"], fail_sub_issue_times=1
+        )
+        result = await self.run_workflow(fake)
+        first, second = self.questions(fake)
+        self.assertIn("Não consegui criar as sub-issues", second.body)
+        self.assertIn("time sem status do tipo backlog", second.body)
+        self.assertIn("`dividir`", second.body)
+        self.assertEqual(result.split, ("ENG-13", "ENG-14"))
+        self.assertNotIn("move_issue:In Progress", fake.calls)
 
     async def test_proceed_moves_to_in_progress_without_sub_issues(self) -> None:
         fake = FakeActivities(plan_text=BIG_PLAN, target=BIG_TARGET, answers=["seguir"])

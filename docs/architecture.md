@@ -265,7 +265,10 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   factory começaria antes das relações existirem; time sem status `backlog` falha), `attach_link` do
   repo em cada uma, `create_blocks_relation` em cadeia (parte N bloqueia N+1), `move_issue` de cada
   uma para `To Do` (a primeira é planejada; as outras esperam o fluxo da PER-14) e um comentário na
-  mãe. A mãe fica em `In Planning` com o plano completo em `factory/<ID>`; voltá-la para `To Do`
+  mãe. Essas etapas são idempotentes e usam `SPLIT_STEP_RETRY` (20 tentativas, até 2 min entre
+  elas); se ainda assim falharem (ou o erro não for retentável), o motivo vira uma nova pergunta e
+  `dividir` de novo completa o que faltou sem duplicar. Cabeçalhos dentro de blocos cercados
+  (```` ``` ````/`~~~`) não contam como estrutura do plano. A mãe fica em `In Planning` com o plano completo em `factory/<ID>`; voltá-la para `To Do`
   implementaria o plano inteiro (retomada). **Deploy PER-50:** muda a sequência do `PlanIssueWorkflow`
   (activities novas e a pergunta antes de `In Progress`) — drene antes, sem nenhum `plan-issue-*`
   rodando.

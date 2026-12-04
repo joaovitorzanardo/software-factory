@@ -59,6 +59,9 @@ with workflow.unsafe.imports_passed_through():
 
 GITHUB_CHECK_TIMEOUT = timedelta(seconds=30)
 GITHUB_CHECK_RETRY = RetryPolicy(maximum_attempts=5)
+# Criação das sub-issues (PER-50): etapas idempotentes, então insiste por ~30 min antes de desistir;
+# a resposta `dividir` já foi gasta e uma falha volta como nova pergunta.
+SPLIT_STEP_RETRY = RetryPolicy(maximum_attempts=20, maximum_interval=timedelta(minutes=2))
 
 # Etapa para a qual a retomada leva a issue, nos comentários.
 RESUMED_STAGE = {STATE_IN_PROGRESS: "implementação", STATE_IN_REVIEW: "review"}
@@ -308,10 +311,25 @@ class PlanIssueWorkflow(SessionWorkflow):
             decision = parse_split_answer(self._clarifications[-1].answer)
             if decision == PROCEED:
                 return None
-            if decision == DIVIDE:
+            if decision != DIVIDE:
+                prefix = "Não entendi a resposta. "
+                continue
+            try:
+                subs = await self._create_sub_issues(issue, target, plan, parts)
                 break
-            prefix = "Não entendi a resposta. "
-        subs = await self._create_sub_issues(issue, target, plan, parts)
+            except ActivityError as error:
+                if is_cancellation(error):
+                    raise
+                # Idempotente: depois de corrigir (ex.: criar um status Backlog), `dividir` de novo
+                # completa o que faltou sem duplicar.
+                reason = getattr(error.cause, "message", None) or str(error)
+                workflow.logger.warning(
+                    "%s: falha ao criar as sub-issues: %s", issue.identifier, reason
+                )
+                prefix = (
+                    f"Não consegui criar as sub-issues: {reason}. Corrija e responda `dividir` "
+                    "de novo (o que já foi criado não se repete), ou `seguir`.\n\n"
+                )
         return PlanResult(
             identifier=issue.identifier,
             plan=plan,
@@ -337,7 +355,7 @@ class PlanIssueWorkflow(SessionWorkflow):
                     sub_issue_description(issue, plan, part, n, total),
                 ),
                 start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
-                retry_policy=MOVE_ISSUE_RETRY,
+                retry_policy=SPLIT_STEP_RETRY,
                 result_type=SubIssue,
             )
             subs.append(sub)
@@ -352,14 +370,14 @@ class PlanIssueWorkflow(SessionWorkflow):
                     subtitle=target.repo,
                 ),
                 start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
-                retry_policy=MOVE_ISSUE_RETRY,
+                retry_policy=SPLIT_STEP_RETRY,
             )
         for blocker, blocked in zip(subs, subs[1:]):
             await workflow.execute_activity(
                 "create_blocks_relation",
                 BlocksRelationRequest(blocker.issue_id, blocked.issue_id),
                 start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
-                retry_policy=MOVE_ISSUE_RETRY,
+                retry_policy=SPLIT_STEP_RETRY,
             )
         # Só agora em To Do: a factory pega a primeira e as outras esperam pelos bloqueadores.
         for sub in subs:
@@ -367,7 +385,7 @@ class PlanIssueWorkflow(SessionWorkflow):
                 "move_issue",
                 MoveIssueRequest(sub.issue_id, to_state=STATE_TODO, from_state=sub.state),
                 start_to_close_timeout=MOVE_ISSUE_TIMEOUT,
-                retry_policy=MOVE_ISSUE_RETRY,
+                retry_policy=SPLIT_STEP_RETRY,
                 result_type=bool,
             )
         await self._comment(

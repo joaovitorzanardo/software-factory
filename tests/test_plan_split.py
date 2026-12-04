@@ -112,6 +112,60 @@ class TestPlanSize(unittest.TestCase):
         self.assertTrue(exceeds(PlanSize(1, 99), SplitLimits(0, 20)))
 
 
+FENCED_PLAN = """### Task 1: Docs
+
+**Files:**
+- Modify: `README.md`
+
+```markdown
+## Nova seção
+
+### Task 9: exemplo
+---
+```
+
+- Create: `docs/x.md`
+
+Passo depois do bloco.
+
+### Task 2: Código
+
+- Create: `a.py`
+
+```markdown
+## Divisão proposta
+
+### Parte 1: Exemplo
+Tarefas: 1
+Exemplo.
+```
+
+## Divisão proposta
+
+### Parte 1: A
+Tarefas: 1
+Docs.
+
+### Parte 2: B
+Tarefas: 2
+Código.
+"""
+
+
+class TestFences(unittest.TestCase):
+    def test_headings_inside_fence_do_not_cut_task(self):
+        first = parse_tasks(FENCED_PLAN)[0]
+        self.assertIn("Passo depois do bloco.", first.text)
+        self.assertEqual(first.files, ("README.md", "docs/x.md"))
+
+    def test_fenced_task_heading_is_not_a_task(self):
+        self.assertEqual(plan_size(FENCED_PLAN), PlanSize(tasks=2, files=3))
+
+    def test_fenced_split_example_does_not_shadow_real_section(self):
+        parts = proposed_parts(FENCED_PLAN, "X", SplitLimits(1, 0))
+        self.assertEqual([p.title for p in parts], ["A", "B"])
+
+
 class TestProposedParts(unittest.TestCase):
     def test_uses_planner_section(self):
         parts = proposed_parts(PLAN + SECTION, "Login", SplitLimits(2, 0))
