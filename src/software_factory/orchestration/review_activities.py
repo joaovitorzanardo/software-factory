@@ -1,8 +1,10 @@
-"""Sessão de review no sandbox: lentes correctness/security em paralelo, triagem e correção."""
+"""Sessão de review no sandbox: lentes correctness/security em paralelo, triagem (em código,
+com sessão sem ferramentas só para achados ambíguos) e correção."""
 
 import asyncio
 import dataclasses
 import re
+from typing import Any
 from e2b import FileNotFoundException
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -23,16 +25,21 @@ from software_factory.orchestration.models import (
 from software_factory.orchestration.review_prompts import (
     CORRECTNESS_PATH,
     REVIEW_DIR,
-    REVIEW_JSON_PATH,
     SECURITY_PATH,
     build_correctness_prompt,
     build_review_fix_prompt,
     build_security_prompt,
     build_triage_prompt,
-    parse_review,
     sensitive_files,
 )
-from software_factory.providers.base import SessionKind, Tool, read_only, write
+from software_factory.orchestration.review_triage import (
+    build_report,
+    default_summary,
+    mechanical_decision,
+    parse_lens_report,
+    parse_triage,
+)
+from software_factory.providers.base import SessionKind, Tool, no_tools, read_only, write
 
 CORRECTNESS_PROMPT_PATH = "/home/user/review-correctness-prompt.md"
 SECURITY_PROMPT_PATH = "/home/user/review-security-prompt.md"
@@ -40,15 +47,16 @@ TRIAGE_PROMPT_PATH = "/home/user/review-triage-prompt.md"
 REVIEW_FIX_PROMPT_PATH = "/home/user/review-fix-prompt.md"
 # Cabe no sandbox de 55 min: clone + fetch + lentes em paralelo + triagem.
 REVIEW_LENS_TIMEOUT_S = 12 * 60
-REVIEW_TRIAGE_TIMEOUT_S = 10 * 60
-# Lentes e triagem: só leitura, com Bash (git diff) e Write (arquivos em REVIEW_DIR).
+REVIEW_TRIAGE_TIMEOUT_S = 5 * 60
+# Lentes: só leitura, com Bash (git diff, confirmação no código) e Write (JSON em REVIEW_DIR).
 LENS_CORRECTNESS_ACCESS = read_only(
     Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR, kind=SessionKind.LENS_CORRECTNESS
 )
 LENS_SECURITY_ACCESS = read_only(
     Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR, kind=SessionKind.LENS_SECURITY
 )
-TRIAGE_ACCESS = read_only(Tool.SHELL, Tool.WRITE, output_dir=REVIEW_DIR, kind=SessionKind.TRIAGE)
+# Triagem: sem ferramentas; decide só os achados ambíguos, a partir do prompt.
+TRIAGE_ACCESS = no_tools(kind=SessionKind.TRIAGE)
 # Correção da review: escreve código (bypass no Claude, como IMPLEMENT_ACCESS).
 REVIEW_FIX_ACCESS = write(kind=SessionKind.REVIEW_FIX)
 # O SHA vai para comando shell e prompts: só hex.
@@ -61,7 +69,8 @@ class ReviewActivities:
 
     @activity.defn
     async def review_pull(self, request: ReviewRequest) -> ReviewReport:
-        """Roda as duas lentes em paralelo e a triagem; devolve o review.json validado."""
+        """Roda as duas lentes em paralelo (relatórios JSON com evidência), decide em código os
+        achados não ambíguos e só chama a triagem sem ferramentas se sobrar algum."""
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
         # Um provedor só para as lentes e a triagem da rodada.
@@ -94,7 +103,6 @@ class ReviewActivities:
             build_correctness_prompt(request, provider.skills_dir),
         )
         await sandbox.files.write(SECURITY_PROMPT_PATH, build_security_prompt(request))
-        await sandbox.files.write(TRIAGE_PROMPT_PATH, build_triage_prompt(request))
 
         lenses = [
             asyncio.create_task(
@@ -115,21 +123,36 @@ class ReviewActivities:
                 task.cancel()
         for result in results:
             provider.parse_result(result.stdout)
-        for path in (CORRECTNESS_PATH, SECURITY_PATH):
-            if not await sandbox.files.exists(path):
-                raise ApplicationError(f"o agente não salvou o relatório em {path}")
+        reports = [
+            parse_lens_report(await self._read_report(sandbox, path), lens)
+            for lens, path in (("correctness", CORRECTNESS_PATH), ("security", SECURITY_PATH))
+        ]
+        # Ids 1..N na ordem achatada (correctness, security): iguais no prompt e no relatório.
+        findings = [f for r in reports for f in r.findings]
+        decided = {
+            i: d
+            for i, f in enumerate(findings, start=1)
+            if (d := mechanical_decision(f, request.history)) is not None
+        }
+        ambiguous = {i: f for i, f in enumerate(findings, start=1) if i not in decided}
+        summary = default_summary(reports)
+        if ambiguous:
+            await sandbox.files.write(
+                TRIAGE_PROMPT_PATH, build_triage_prompt(request, reports, decided)
+            )
+            result = await self.sandbox._run_session(
+                session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
+            )
+            summary, chosen = parse_triage(provider.parse_result(result.stdout), ambiguous)
+            decided |= chosen
+        return dataclasses.replace(build_report(findings, decided, summary), sensitive_files=sensitive)
 
-        result = await self.sandbox._run_session(
-            session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
-        )
-        provider.parse_result(result.stdout)
+    @staticmethod
+    async def _read_report(sandbox: Any, path: str) -> str:
         try:
-            text = await sandbox.files.read(REVIEW_JSON_PATH)
+            return await sandbox.files.read(path)
         except FileNotFoundException:
-            raise ApplicationError(
-                f"o agente não salvou a triagem em {REVIEW_JSON_PATH}"
-            ) from None
-        return dataclasses.replace(parse_review(text), sensitive_files=sensitive)
+            raise ApplicationError(f"o agente não salvou o relatório em {path}") from None
 
     @activity.defn
     async def implement_review_fix(self, request: ReviewFixRequest) -> SessionResult:

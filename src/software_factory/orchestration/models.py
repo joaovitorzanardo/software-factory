@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Any
 
 # Status do Linear procurados por nome (case-insensitive) no time da issue.
 STATE_TODO = "To Do"
@@ -462,6 +463,15 @@ class ReviewFinding:
     detail: str
     decision: str
     reason: str
+    # Trecho/raciocínio do revisor que sustenta o achado (vem do relatório da lente).
+    evidence: str = ""
+
+
+def finding_key(f: Any) -> str:
+    """Chave do achado em `follow_ups`; achados iguais (na rodada ou em rodadas seguintes)
+    viram uma issue só. Sem a linha: uma correção que desloca o código não duplica a issue.
+    Aceita qualquer objeto com `lens`, `file` e `title`."""
+    return f"{f.lens}:{f.file}:{f.title}"
 
 
 @dataclass(frozen=True)

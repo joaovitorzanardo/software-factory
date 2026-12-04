@@ -144,7 +144,7 @@ flowchart TD
         R0p -- "sim" --> R1{"test_command verde<br/>no head da PR?"}
         R1 -- "não" --> FIX2[["Loop de correção"]]
         FIX2 --> R1
-        R1 -- "sim" --> R2["Lentes correctness e security<br/>em paralelo + triagem"]
+        R1 -- "sim" --> R2["Lentes correctness e security<br/>em paralelo; triagem só se ambíguo"]
         R2 --> R3["Follow-ups no Linear<br/>e comentário de resumo"]
         R3 --> R4{"Decisão da triagem"}
         R4 -- "ask" --> R4q["Pergunta no Linear<br/>e espera o reply"]
@@ -589,9 +589,13 @@ Quando a issue entra em `In Review` (movida pelo `ImplementIssueWorkflow` ou por
    push de uma pessoa...) entra no loop de correção, conta rodada e a review recomeça, então nada
    vermelho é revisado nem mergeado;
 2. com os testes verdes, roda **em paralelo** duas lentes só de leitura sobre o diff inteiro da PR:
-   `correctness` (skill `requesting-code-review`) e `security`; depois uma triagem com a skill
-   `receiving-code-review`, que decide cada achado: `fix`, `issue`, `note`, `reject` ou `ask`;
-3. achado `minor` nunca vira `fix` (só `note`, `issue` ou `reject`), então o loop converge;
+   `correctness` (skill `requesting-code-review`) e `security`. As lentes confirmam cada achado
+   no código e gravam um relatório JSON com a evidência. A triagem aplica as regras em código
+   (`minor` vira `note`; achado que já foi `fix` ou `issue` em rodada anterior herda a decisão) e
+   só chama uma sessão **sem ferramentas** quando sobra achado ambíguo; ela decide `fix`, `issue`,
+   `reject` ou `ask` a partir do prompt, sem reler o repo. A skill `receiving-code-review` fica só
+   na correção da review;
+3. achado `minor` vira sempre `note`, então o loop converge;
 4. `issue` cria uma issue de follow-up no Linear **sem** label de gatilho (a pessoa adiciona
    `Feature`/`Bug` se quiser que a fábrica pegue), sem repetir a mesma issue entre rodadas;
 5. cada rodada posta um comentário de resumo na issue;
@@ -626,7 +630,8 @@ Requisitos e ressalvas da review:
 - Sugestão: ative "Automatically delete head branches" no repo alvo, já que a fábrica não apaga
   `factory/<IDENTIFIER>`.
 - Ainda não validado em sandbox E2B real: os dois processos `claude` das lentes rodam ao mesmo
-  tempo e compartilham `~/.claude`.
+  tempo e compartilham `~/.claude`; e os perfis sem ferramentas da triagem (`--tools ""` no
+  Claude, `--disable shell_tool` no Codex).
 
 ## Executar (servidor de webhooks)
 

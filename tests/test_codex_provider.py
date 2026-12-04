@@ -31,7 +31,7 @@ from software_factory.orchestration.review_activities import (
     TRIAGE_ACCESS,
     TRIAGE_PROMPT_PATH,
 )
-from software_factory.providers.base import SessionKind, Tool, read_only, write
+from software_factory.providers.base import SessionKind, Tool, no_tools, read_only, write
 from software_factory.providers.codex import CODEX_HOME, CodexProvider
 from software_factory.providers.codex_auth import CodexAuthFile
 from software_factory.providers.codex_stream import TokenMeter
@@ -90,7 +90,7 @@ class TestCommands(unittest.TestCase):
             "triage": (
                 TRIAGE_PROMPT_PATH,
                 TRIAGE_ACCESS,
-                f"cat /home/user/review-triage-prompt.md | {PREFIX} {wd} /home/user/review --sandbox workspace-write {NET} -",
+                f"cat /home/user/review-triage-prompt.md | {PREFIX} --disable shell_tool {wd} /tmp --sandbox read-only -",
             ),
             "review_fix": (
                 REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, f"cat /home/user/review-fix-prompt.md | {BYPASS}"
@@ -99,6 +99,13 @@ class TestCommands(unittest.TestCase):
         for name, (path, access, expected) in cases.items():
             with self.subTest(session=name):
                 self.assertEqual(p.command(path, access), expected)
+
+    def test_no_tools_disables_shell_outside_repo(self) -> None:
+        cmd = provider().command("/p.md", no_tools(kind=SessionKind.TRIAGE))
+        self.assertIn(" --disable shell_tool ", cmd)
+        self.assertIn(" --sandbox read-only ", cmd)
+        self.assertIn(" --skip-git-repo-check -C /tmp ", cmd)
+        self.assertTrue(cmd.endswith(" -"))
 
     def test_plain_read_only(self) -> None:
         self.assertEqual(

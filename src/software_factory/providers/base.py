@@ -66,8 +66,11 @@ class Access:
     editable_file: str | None = None  # só leitura: caminho absoluto do único arquivo editável
     disallowed_tools: tuple[Tool, ...] = ()  # escrita: ferramentas tiradas
     output_dir: str | None = None  # só leitura: diretório gravável fora do repo
+    no_tools: bool = False  # sessão sem nenhuma ferramenta (triagem da review, PER-47)
 
     def __post_init__(self) -> None:
+        if self.no_tools and (self.writes_code or self.extra_tools or self.editable_file or self.output_dir):
+            raise ValueError("sessão sem ferramentas não leva writes_code, extra_tools, editable_file nem output_dir")
         if self.writes_code and (self.extra_tools or self.editable_file or self.output_dir):
             raise ValueError("sessão de escrita não leva extra_tools, editable_file nem output_dir")
         if not self.writes_code and self.disallowed_tools:
@@ -87,6 +90,10 @@ def read_only(
         editable_file=editable_file,
         output_dir=output_dir,
     )
+
+
+def no_tools(*, kind: SessionKind) -> Access:
+    return Access(writes_code=False, kind=kind, no_tools=True)
 
 
 def write(*, kind: SessionKind, disallowed: tuple[Tool, ...] = ()) -> Access:
