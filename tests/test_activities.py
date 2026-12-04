@@ -37,7 +37,9 @@ from software_factory.orchestration.activities import (
     RESUME_NOTE,
     SandboxActivities,
     ANALYZE_ACCESS,
-    WRITE_ACCESS,
+    CONFLICTS_ACCESS,
+    FIX_ACCESS,
+    IMPLEMENT_ACCESS,
     build_analyze_prompt,
     build_fix_prompt,
     build_implement_prompt,
@@ -45,8 +47,13 @@ from software_factory.orchestration.activities import (
     plan_access,
     plan_path,
 )
-from software_factory.orchestration.review_activities import REVIEW_ACCESS
+from software_factory.orchestration.review_activities import (
+    LENS_CORRECTNESS_ACCESS,
+    REVIEW_FIX_ACCESS,
+    TRIAGE_ACCESS,
+)
 from software_factory.providers.base import (
+    SessionKind,
     PROVIDER_USAGE_LIMIT,
     SESSION_SUMMARY_CAP,
     LimitReason,
@@ -60,6 +67,7 @@ from software_factory.providers.claude_code import (
 )
 
 from software_factory.orchestration.token_store import TokenStore
+from software_factory.providers.codex import CodexProvider
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.orchestration.models import (
     AnalyzeRequest,
@@ -538,10 +546,10 @@ class TestPermissionModes(unittest.TestCase):
     def test_writing_sessions_use_bypass(self) -> None:
         provider = ClaudeCodeProvider({}, REPO_DIR)
         for cmd in (
-            provider.command(IMPLEMENT_PROMPT_PATH, WRITE_ACCESS),
-            provider.command(FIX_PROMPT_PATH, WRITE_ACCESS),
-            provider.command("/home/user/review-fix-prompt.md", WRITE_ACCESS),
-            provider.command(CONFLICT_PROMPT_PATH, WRITE_ACCESS),
+            provider.command(IMPLEMENT_PROMPT_PATH, IMPLEMENT_ACCESS),
+            provider.command(FIX_PROMPT_PATH, FIX_ACCESS),
+            provider.command("/home/user/review-fix-prompt.md", REVIEW_FIX_ACCESS),
+            provider.command(CONFLICT_PROMPT_PATH, CONFLICTS_ACCESS),
         ):
             with self.subTest(cmd=cmd):
                 self.assertIn("--permission-mode bypassPermissions", cmd)
@@ -552,8 +560,8 @@ class TestPermissionModes(unittest.TestCase):
         commands = (
             provider.command("/home/user/prompt.md", plan_access("ENG-12")),
             provider.command(ANALYZE_PROMPT_PATH, ANALYZE_ACCESS),
-            provider.command("/home/user/p.md", REVIEW_ACCESS),
-            provider.command("/home/user/review-triage-prompt.md", REVIEW_ACCESS),
+            provider.command("/home/user/p.md", LENS_CORRECTNESS_ACCESS),
+            provider.command("/home/user/review-triage-prompt.md", TRIAGE_ACCESS),
         )
         for cmd in commands:
             with self.subTest(cmd=cmd):
@@ -719,8 +727,8 @@ class FakeProvider(ClaudeCodeProvider):
     def output_path(self, editable_file: str) -> str:
         return self.out_path or editable_file
 
-    def token_meter(self) -> Any:
-        meter = super().token_meter()
+    def token_meter(self, kind: SessionKind) -> Any:
+        meter = super().token_meter(kind)
         original = meter.feed
 
         def feed(chunk: str) -> None:
@@ -1105,6 +1113,34 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(conn.close)
         self.assertEqual(
             [row[0] for row in conn.execute("SELECT provider FROM sessions")], ["codex"]
+        )
+
+    async def test_session_record_uses_kind_model_on_codex(self) -> None:
+        store = self.new_store()
+        provider = CodexProvider(
+            model="gpt-6.2-sol",
+            repo_dir=REPO_DIR,
+            api_key="ck",
+            models={SessionKind.ANALYZE: "gpt-mini"},
+        )
+        activities, env = self.with_store(store, provider=provider)
+        files = FakeSandbox.instance.files
+
+        def on_run(cmd: str) -> None:
+            if "codex exec" in cmd:
+                files.written.update({ANALYSIS_PATH: "causa", FIX_PLAN_PATH: "plano"})
+
+        FakeSandbox.instance.commands.on_run = on_run
+        FakeSandbox.instance.commands.responses = {"codex exec": CODEX_SESSION_OK}
+        await env.run(
+            activities.analyze_failure, AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET)
+        )
+        (run,) = self.session_runs("codex exec")
+        self.assertIn(" -m gpt-mini ", run["cmd"])
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            [row[0] for row in conn.execute("SELECT model FROM sessions")], ["gpt-mini"]
         )
 
     def failover_activities(

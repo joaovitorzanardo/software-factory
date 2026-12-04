@@ -9,6 +9,7 @@ from software_factory.providers.base import (
     SESSION_SUMMARY_CAP,
     Access,
     LimitReason,
+    SessionKind,
     Tool,
     UsageLimitInfo,
     parse_usage_limit,
@@ -38,44 +39,51 @@ PROVIDER = ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, "/home/user/repo")
 class TestAccess(unittest.TestCase):
     def test_write_rejects_extra_tools(self) -> None:
         with self.assertRaises(ValueError):
-            Access(writes_code=True, extra_tools=(Tool.SHELL,))
+            Access(writes_code=True, kind=SessionKind.PLAN, extra_tools=(Tool.SHELL,))
 
     def test_write_rejects_editable_file(self) -> None:
         with self.assertRaises(ValueError):
-            Access(writes_code=True, editable_file="/a")
+            Access(writes_code=True, kind=SessionKind.PLAN, editable_file="/a")
 
     def test_read_only_rejects_disallowed(self) -> None:
         with self.assertRaises(ValueError):
-            Access(writes_code=False, disallowed_tools=(Tool.SHELL,))
+            Access(writes_code=False, kind=SessionKind.PLAN, disallowed_tools=(Tool.SHELL,))
 
 
 class TestCommand(unittest.TestCase):
     def test_read_only_base(self) -> None:
         self.assertEqual(
-            PROVIDER.command("/p.md", read_only()),
+            PROVIDER.command("/p.md", read_only(kind=SessionKind.PLAN)),
             'cat /p.md | claude -p --output-format stream-json --verbose --allowedTools "Read,Grep,Glob,Skill"',
         )
 
     def test_read_only_extras_keep_order(self) -> None:
         self.assertTrue(
-            PROVIDER.command("/p.md", read_only(Tool.SHELL, Tool.WRITE)).endswith('Skill,Bash,Write"')
+            PROVIDER.command("/p.md", read_only(Tool.SHELL, Tool.WRITE, kind=SessionKind.PLAN)).endswith('Skill,Bash,Write"')
         )
 
     def test_editable_file_is_absolute_rule(self) -> None:
         self.assertIn(
             'Skill,Edit(//home/user/repo/x.md)"',
-            PROVIDER.command("/p.md", read_only(editable_file="/home/user/repo/x.md")),
+            PROVIDER.command("/p.md", read_only(editable_file="/home/user/repo/x.md", kind=SessionKind.PLAN)),
         )
+
+    def test_model_for_kind_is_quoted(self) -> None:
+        provider = ClaudeCodeProvider({}, "/r", {SessionKind.TRIAGE: "claude-opus-5-5[1m]"})
+        cmd = provider.command("/p.md", read_only(kind=SessionKind.TRIAGE))
+        self.assertIn("--verbose --model 'claude-opus-5-5[1m]' --allowedTools", cmd)
+        self.assertNotIn("--model", provider.command("/p.md", read_only(kind=SessionKind.PLAN)))
+        self.assertIsNone(provider.model_for(SessionKind.PLAN))
 
     def test_write_is_bypass(self) -> None:
         self.assertEqual(
-            PROVIDER.command("/p.md", write()),
+            PROVIDER.command("/p.md", write(kind=SessionKind.IMPLEMENT)),
             "cat /p.md | claude -p --output-format stream-json --verbose --permission-mode bypassPermissions",
         )
 
     def test_write_disallowed_tools(self) -> None:
         self.assertTrue(
-            PROVIDER.command("/p.md", write(disallowed=(Tool.SHELL,))).endswith(
+            PROVIDER.command("/p.md", write(disallowed=(Tool.SHELL,), kind=SessionKind.IMPLEMENT)).endswith(
                 ' --disallowedTools "Bash"'
             )
         )
@@ -110,21 +118,21 @@ class TestPrepareSandbox(unittest.IsolatedAsyncioTestCase):
 
 class TestSessionHooks(unittest.IsolatedAsyncioTestCase):
     def test_output_dir_does_not_change_command(self) -> None:
-        plain = PROVIDER.command("/p.md", read_only(Tool.SHELL, Tool.WRITE))
+        plain = PROVIDER.command("/p.md", read_only(Tool.SHELL, Tool.WRITE, kind=SessionKind.PLAN))
         with_dir = PROVIDER.command(
-            "/p.md", read_only(Tool.SHELL, Tool.WRITE, output_dir="/home/user/review")
+            "/p.md", read_only(Tool.SHELL, Tool.WRITE, output_dir="/home/user/review", kind=SessionKind.PLAN)
         )
         self.assertEqual(plain, with_dir)
 
     def test_write_rejects_output_dir(self) -> None:
         with self.assertRaises(ValueError):
-            Access(writes_code=True, output_dir="/home/user/out")
+            Access(writes_code=True, kind=SessionKind.PLAN, output_dir="/home/user/out")
 
     async def test_finish_session_is_noop(self) -> None:
         FakeSandbox.reset()
         self.assertEqual(PROVIDER.name, "claude")
         self.assertEqual(PROVIDER.output_path("/home/user/repo/a.md"), "/home/user/repo/a.md")
-        self.assertEqual(await PROVIDER.finish_session(FakeSandbox.instance, PROVIDER.token_meter()), "")
+        self.assertEqual(await PROVIDER.finish_session(FakeSandbox.instance, PROVIDER.token_meter(SessionKind.PLAN)), "")
 
 
 def lines(*events: dict) -> str:
@@ -238,7 +246,7 @@ class TestUsageLimitError(unittest.TestCase):
 
 class TestMeters(unittest.TestCase):
     def test_token_meter_and_usage_monitor_are_fresh_per_session(self) -> None:
-        self.assertIsNot(PROVIDER.token_meter(), PROVIDER.token_meter())
+        self.assertIsNot(PROVIDER.token_meter(SessionKind.PLAN), PROVIDER.token_meter(SessionKind.PLAN))
         self.assertEqual(PROVIDER.usage_monitor("w/a").source, "w/a")
 
 

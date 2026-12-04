@@ -61,6 +61,7 @@ class Access:
     """Perfil de permissão da sessão, independente do provedor."""
 
     writes_code: bool  # True: sessão que escreve código
+    kind: SessionKind  # tipo da sessão: escolhe o modelo em cada provedor
     extra_tools: tuple[Tool, ...] = ()  # só leitura: ferramentas além de ler/buscar/skills, na ordem
     editable_file: str | None = None  # só leitura: caminho absoluto do único arquivo editável
     disallowed_tools: tuple[Tool, ...] = ()  # escrita: ferramentas tiradas
@@ -74,15 +75,22 @@ class Access:
 
 
 def read_only(
-    *extra: Tool, editable_file: str | None = None, output_dir: str | None = None
+    *extra: Tool,
+    kind: SessionKind,
+    editable_file: str | None = None,
+    output_dir: str | None = None,
 ) -> Access:
     return Access(
-        writes_code=False, extra_tools=extra, editable_file=editable_file, output_dir=output_dir
+        writes_code=False,
+        kind=kind,
+        extra_tools=extra,
+        editable_file=editable_file,
+        output_dir=output_dir,
     )
 
 
-def write(*, disallowed: tuple[Tool, ...] = ()) -> Access:
-    return Access(writes_code=True, disallowed_tools=disallowed)
+def write(*, kind: SessionKind, disallowed: tuple[Tool, ...] = ()) -> Access:
+    return Access(writes_code=True, kind=kind, disallowed_tools=disallowed)
 
 
 class SessionMeter(Protocol):
@@ -104,12 +112,15 @@ class AIProvider(Protocol):
     `finish_session` devolve JSONL extra do fim da sessão para o meter e o monitor (nunca levanta)
     e `check_usage_limit` levanta `usage_limit_error` se a sessão bateu o limite da conta.
     `stop_session` encerra o processo da sessão no sandbox (checkpoint da PER-19).
+    `model_for` diz o modelo do tipo de sessão (None = padrão da CLI, sem flag de modelo).
     """
 
     name: str
     skills_dir: str
 
     def sandbox_env(self) -> dict[str, str]: ...
+
+    def model_for(self, kind: SessionKind) -> str | None: ...
 
     def command(self, prompt_path: str, access: Access) -> str: ...
 
@@ -121,7 +132,7 @@ class AIProvider(Protocol):
 
     def check_usage_limit(self, stdout: str, log: str) -> None: ...
 
-    def token_meter(self) -> SessionMeter: ...
+    def token_meter(self, kind: SessionKind) -> SessionMeter: ...
 
     def usage_monitor(self, source: str) -> UsageMonitor: ...
 

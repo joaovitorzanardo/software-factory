@@ -3,12 +3,15 @@
 import asyncio
 import logging
 import posixpath
+import shlex
+from collections.abc import Mapping
 from typing import Any
 
 from software_factory.orchestration.models import SessionResult
 from software_factory.providers import codex_stream
 from software_factory.providers.base import (
     Access,
+    SessionKind,
     SessionMeter,
     Tool,
     usage_limit_error,
@@ -49,10 +52,12 @@ class CodexProvider:
         repo_dir: str,
         api_key: str | None = None,
         auth: CodexAuth | None = None,
+        models: Mapping[SessionKind, str] | None = None,
     ) -> None:
         if (api_key is None) == (auth is None):
             raise ValueError("Codex precisa de exatamente um de api_key ou auth")
         self.model = model
+        self._models = dict(models or {})
         self.repo_dir = repo_dir
         self._api_key = api_key
         self._auth = auth
@@ -63,8 +68,12 @@ class CodexProvider:
             env["CODEX_API_KEY"] = self._api_key
         return env
 
+    def model_for(self, kind: SessionKind) -> str:
+        return self._models.get(kind, self.model)
+
     def command(self, prompt_path: str, access: Access) -> str:
-        cmd = f"cat {prompt_path} | codex exec --json --disable plugins -m {self.model}"
+        model = shlex.quote(self.model_for(access.kind))
+        cmd = f"cat {prompt_path} | codex exec --json --disable plugins -m {model}"
         if access.writes_code:
             if access.disallowed_tools:
                 raise ValueError("Codex não tira ferramentas")
@@ -137,8 +146,8 @@ class CodexProvider:
             message, resets_at, reason = found
             raise usage_limit_error("codex", resets_at, message, reason=reason)
 
-    def token_meter(self) -> codex_stream.TokenMeter:
-        return codex_stream.TokenMeter(self.model)
+    def token_meter(self, kind: SessionKind) -> codex_stream.TokenMeter:
+        return codex_stream.TokenMeter(self.model_for(kind))
 
     def usage_monitor(self, source: str) -> codex_stream.UsageWatcher:
         return codex_stream.UsageWatcher(source)

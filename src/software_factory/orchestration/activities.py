@@ -24,6 +24,7 @@ from software_factory.providers.base import (
     AIProvider,
     LimitReason,
     Access,
+    SessionKind,
     SessionMeter,
     Tool,
     parse_usage_limit,
@@ -124,14 +125,19 @@ def plan_branch(identifier: str) -> str:
 
 def plan_access(identifier: str) -> Access:
     # O Claude só escreve o plano.
-    return read_only(editable_file=f"{REPO_DIR}/{plan_path(identifier)}")
+    return read_only(editable_file=f"{REPO_DIR}/{plan_path(identifier)}", kind=SessionKind.PLAN)
 
 
 # Análise da falha: pode rodar testes e escrever em FIX_DIR; as mudanças no repo são descartadas.
-ANALYZE_ACCESS = read_only(Tool.EDIT, Tool.WRITE, Tool.SHELL, output_dir=FIX_DIR)
-# Sessões que escrevem código (implement_plan, implement_fix, resolve_conflicts,
-# implement_review_fix): bypass no Claude (ver BYPASS_PERMISSIONS em providers/claude_code.py).
-WRITE_ACCESS = write()
+ANALYZE_ACCESS = read_only(
+    Tool.EDIT, Tool.WRITE, Tool.SHELL, output_dir=FIX_DIR, kind=SessionKind.ANALYZE
+)
+# Sessões que escrevem código (implement_plan, implement_fix, resolve_conflicts e
+# REVIEW_FIX_ACCESS em review_activities): bypass no Claude (ver BYPASS_PERMISSIONS em
+# providers/claude_code.py). Um perfil por tipo, para cada uma ter o próprio modelo.
+IMPLEMENT_ACCESS = write(kind=SessionKind.IMPLEMENT)
+FIX_ACCESS = write(kind=SessionKind.FIX)
+CONFLICTS_ACCESS = write(kind=SessionKind.RESOLVE_CONFLICTS)
 
 
 def build_plan_prompt(issue: PlanIssueInput, output_path: str | None = None) -> str:
@@ -506,7 +512,7 @@ class SandboxActivities:
         info = activity.info()
         source = f"{info.workflow_id}/{info.activity_type}"
         watcher = provider.usage_monitor(source) if notifier else None
-        meter = provider.token_meter()
+        meter = provider.token_meter(access.kind)
         cmd = provider.command(prompt_path, access)
         tasks: set[asyncio.Task[bool]] = set()
 
@@ -829,7 +835,7 @@ class SandboxActivities:
             session,
             sandbox,
             IMPLEMENT_PROMPT_PATH,
-            WRITE_ACCESS,
+            IMPLEMENT_ACCESS,
             IMPLEMENT_COMMAND_TIMEOUT_S,
             request.issue.identifier,
             request.target,
@@ -897,7 +903,7 @@ class SandboxActivities:
             session,
             sandbox,
             FIX_PROMPT_PATH,
-            WRITE_ACCESS,
+            FIX_ACCESS,
             IMPLEMENT_COMMAND_TIMEOUT_S,
             request.issue.identifier,
             request.target,
@@ -942,7 +948,7 @@ class SandboxActivities:
             CONFLICT_PROMPT_PATH, build_resolve_conflicts_prompt(request, conflicted)
         )
         result = await self._run_session(
-            session, sandbox, CONFLICT_PROMPT_PATH, WRITE_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            session, sandbox, CONFLICT_PROMPT_PATH, CONFLICTS_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
         )
         session = provider.parse_session_result(result.stdout)
         quoted = " ".join(shlex.quote(path) for path in conflicted)
