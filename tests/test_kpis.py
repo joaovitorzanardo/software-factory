@@ -44,6 +44,17 @@ def review_round(
     )
 
 
+V3_SCHEMA = """
+CREATE TABLE sessions(
+    key TEXT PRIMARY KEY, issue_id TEXT NOT NULL, stage TEXT NOT NULL,
+    workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, recorded_at TEXT,
+    model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+    cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL,
+    provider TEXT NOT NULL DEFAULT 'claude', failover_from TEXT);
+PRAGMA user_version = 3;
+"""
+
+
 class TestKpis(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -145,6 +156,21 @@ class TestKpis(unittest.TestCase):
         conn.close()
         kpi = self.only()
         self.assertEqual((kpi.merged, kpi.review_rounds), (False, 0))
+
+    def test_unmigrated_v3_database(self) -> None:
+        # Banco de produção antes do primeiro worker v4: sem as colunas e sem as tabelas novas.
+        path = os.path.join(os.path.dirname(self.path), "v3.db")
+        conn = sqlite3.connect(path)
+        conn.executescript(V3_SCHEMA)
+        conn.execute(
+            "INSERT INTO sessions(key, issue_id, stage, recorded_at, cost_usd)"
+            " VALUES ('a', 'i1', 'plan', '2026-12-01T10:00:00+00:00', 0.5)"
+        )
+        conn.commit()
+        conn.close()
+        (kpi,) = issue_kpis(path)
+        self.assertEqual((kpi.cost_usd, kpi.merged, kpi.review_rounds), (0.5, False, 0))
+        self.assertEqual(cost_by_kind(path), [("desconhecido", 1, 0.5)])
 
     def test_main_missing_db(self) -> None:
         missing = os.path.join(os.path.dirname(self.path), "nao-existe.db")

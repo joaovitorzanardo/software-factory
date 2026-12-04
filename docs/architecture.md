@@ -741,7 +741,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   grava `issue_merges` (chave `issue_id`, `INSERT OR IGNORE`) quando devolve `merged=True`, inclusive
   com a PR já mergeada (retry); o `issue_id` sai de `stage_for_workflow`. As duas gravações nunca
   derrubam a activity (falha vira warning). `kpis.py` lê as três tabelas sem abrir o `TokenStore` (não
-  cria nem migra schema; banco v3 conta como sem reviews e sem merges). Aprovada na 1ª rodada = a
+  cria nem migra schema; banco v3 ainda não migrado conta como sem reviews, sem merges e com tipo
+  desconhecido). Aprovada na 1ª rodada = a
   linha de rodada 1 mais antiga (`recorded_at`) tem `fix = 0` e `ask = 0`; issue com review mas sem
   rodada 1 → não; sem review → fora da taxa.
 - **Reconciliação no startup:** o `lifespan` do servidor de webhooks (`start_reconcile` em `api.py`)

@@ -1,8 +1,9 @@
 """KPIs de consumo por issue (PER-45), lidos do `TOKEN_USAGE_DB`: custo, merge, rodadas de review,
 aprovação na 1ª rodada e % de achados `reject`, além do custo por tipo de sessão.
 
-Só leitura: não abre `TokenStore` (que criaria ou migraria o schema). Banco v3, sem as tabelas
-`review_rounds` e `issue_merges`, conta como sem reviews e sem merges."""
+Só leitura: não abre `TokenStore` (que criaria ou migraria o schema). Banco v3 ainda não migrado,
+sem as tabelas `review_rounds` e `issue_merges` e sem `session_kind`, conta como sem reviews, sem
+merges e com tipo desconhecido."""
 
 import argparse
 import os
@@ -134,9 +135,12 @@ def cost_by_kind(path: str, since: str | None = None) -> list[tuple[str, int, fl
         else ""
     )
     with closing(connect(path)) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+        # Banco v3 ainda não migrado (sem `session_kind`): tudo desconhecido.
+        kind = "session_kind" if "session_kind" in columns else "NULL"
         rows = conn.execute(
-            "SELECT session_kind, COUNT(*), SUM(cost_usd) FROM sessions"
-            f" {where} GROUP BY session_kind",
+            f"SELECT {kind}, COUNT(*), SUM(cost_usd) FROM sessions"
+            f" {where} GROUP BY 1",
             params,
         ).fetchall()
     result = [(kind or UNKNOWN_KIND, count, cost) for kind, count, cost in rows]
