@@ -140,7 +140,15 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   stream em linhas via `AIProvider.log_formatter()` (`claude_stream.LogFormatter`, `codex_stream.LogFormatter`);
   `_run_session` alimenta writer e formatter no mesmo `on_line` do `TokenMeter`. O log nunca passa pelo payload do
   Temporal e a gravação nunca levanta (o writer se desliga no primeiro `OSError`; chamadas ao `LogStore` ficam em
-  `try/except` + `asyncio.to_thread`). A leitura/API fica para a PER-29; retenção não existe (sem limpeza).
+  `try/except` + `asyncio.to_thread`; o fim roda até o fim mesmo com um segundo cancelamento, e a exceção da
+  sessão continua a que sobe). Sem `log_dir`, nem `session_logs` nem `test_runs` ganham linha. Os formatters
+  devolvem o texto inteiro; o writer redige e só depois corta em 500 caracteres (um segredo no limite não
+  sobra pela metade). A redação usa só `AIProvider.secret_values()` (credenciais, sem o `CODEX_HOME`) mais os
+  padrões. **Para a PER-29 (reaproveita `redact_log`):** o bruto guarda JSON dentro de string JSON, com aspas
+  escapadas (`\"refresh_token\": \"...\"`), então todo padrão de redação novo precisa tratar a forma
+  escapada; e uma linha `running` cujo arquivo não recebe escrita há tempo (mtime velho) deve ser tratada como
+  sessão morta (worker caiu sem fechar o log), não como sessão ao vivo. A leitura/API fica para a PER-29;
+  retenção não existe (sem limpeza).
 
 
 ## Estrutura
@@ -209,13 +217,14 @@ src/software_factory/
                       # `review_rounds` (record_review_round) e `issue_merges` (record_merge)
     kpis.py           # KPIs de consumo (PER-45), só leitura: issue_kpis, summarize, cost_by_kind, render e a CLI
                       # `software-factory-kpis` (main)
-    session_log.py    # PER-25: LogLevel/LogEntry, redact_log, SessionTrace (skills e arquivos), finish_line,
+    session_log.py    # PER-25: LogLevel/LogEntry, redact_log, JsonLines, SessionTrace (skills e arquivos), finish_line,
                       # SessionLogWriter (JSONL ao vivo + bruto, gzip no fim, nunca levanta) e TestOutputLog (cabeça + cauda)
     log_store.py      # LogStore (SQLite): tabelas `session_logs` e `test_runs`, SessionStatus/TestRunStatus
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
-    failure_signature.py  # assinatura da falha dos testes (PER-49): failed_test_names, failure_signature
+    failure_signature.py  # assinatura da falha dos testes (PER-49): failed_test_names, failure_signature;
+                          # failure_summary (PER-25: "<teste>: <linha de erro>" para `test_runs`)
     token_reporting.py    # publish_token_usage: helper dos workflows (report → upsert_comment; falha só loga)
     linear_activities.py  # LinearActivities: move_issue (muda o status por nome, no time da issue),
                           # unfinished_blockers (bloqueadores abertos da issue), post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar), create_issue, create_sub_issue (em Backlog, filha da mãe) e create_blocks_relation (idempotentes,
@@ -653,8 +662,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   **Deploy PER-46:** `ReviewRequest.previous_sha`, `ReviewReport`/`ReviewRound.reviewed_sha`, `delta_base` e
   `security_skipped` entram com default: deploy sem `review-issue-*` rodando (workflow em voo desserializa
   `reviewed_sha = ""` e faz review completa na rodada seguinte).
-  **Deploy PER-25:** não muda assinatura de activity nem sequência de workflow (`AIProvider.log_formatter` é
-  interno ao worker); pode ir a deploy com workflows rodando.
+  **Deploy PER-25:** não muda assinatura de activity nem sequência de workflow (`AIProvider.log_formatter` e
+  `AIProvider.secret_values` são internos ao worker); pode ir a deploy com workflows rodando.
   **Deploy PER-45:** `FixRequest.attempt` entra com default (`0` grava rodada nula) e nenhuma sequência
   de workflow muda; `GitHubActivities` recebe o `token_store` só no construtor. Deploy livre, mesmo
   com `plan-`, `implement-` ou `review-issue-*` rodando.
