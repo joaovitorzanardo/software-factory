@@ -165,6 +165,10 @@ class TestCredentials(unittest.TestCase):
         with TemporaryDirectory() as d:
             p = provider(api_key=None, auth=CodexAuthFile(Path(d) / "auth.json"))
             self.assertEqual(p.sandbox_env(), {"CODEX_HOME": CODEX_HOME})
+            self.assertEqual(p.secret_values(), ())
+
+    def test_secret_values_skip_codex_home(self) -> None:
+        self.assertEqual(provider().secret_values(), ("k",))
 
 
 class TestSandbox(unittest.IsolatedAsyncioTestCase):

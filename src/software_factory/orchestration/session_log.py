@@ -29,8 +29,14 @@ TEST_LOG_HEAD_LINES = 3000
 TEST_LOG_TAIL_LINES = 1000
 _MIN_SECRET_LEN = 8
 _JWT_RE = re.compile(r"eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}")
-_JSON_SECRET_RE = re.compile(
-    r'("(?:access_token|refresh_token|id_token|api_key|password|secret)"\s*:\s*")[^"]*(")'
+_SECRET_KEYS = r"(?:access_token|refresh_token|id_token|api_key|password|secret)"
+# Valor de chave JSON sensível. Forma simples: `"refresh_token": "..."`, com `\"` dentro do valor.
+_JSON_SECRET_RE = re.compile(rf'("{_SECRET_KEYS}"\s*:\s*")(?:[^"\\]|\\.)*')
+# Forma escapada, do JSON dentro de uma string JSON (o bruto: ex. `cat auth.json` num evento do
+# Codex): `\"refresh_token\": \"...\"`. Dentro do valor, `\\\"` é aspa, `\\\\` é barra e `\\x`
+# é outro escape; o valor acaba no `\"` seguinte.
+_ESCAPED_JSON_SECRET_RE = re.compile(
+    rf'(\\"{_SECRET_KEYS}\\"\s*:\s*\\")(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|[^"\\])*'
 )
 
 
@@ -54,7 +60,8 @@ def redact_log(text: str, secrets: Iterable[str] = ()) -> str:
             text = text.replace(secret, "[redigido]")
     text = redact(text)
     text = _JWT_RE.sub("[redigido]", text)
-    return _JSON_SECRET_RE.sub(r"\1[redigido]\2", text)
+    text = _ESCAPED_JSON_SECRET_RE.sub(r"\1[redigido]", text)
+    return _JSON_SECRET_RE.sub(r"\1[redigido]", text)
 
 
 def clip(text: str, cap: int = LINE_TEXT_CAP) -> str:
@@ -62,6 +69,26 @@ def clip(text: str, cap: int = LINE_TEXT_CAP) -> str:
     if len(text) <= cap:
         return text
     return text[: cap - 1] + "…"
+
+
+class JsonLines:
+    """Remonta em linhas o stdout que chega em chunks e devolve os objetos JSON das linhas
+    completas; linha que não é JSON (ou não é objeto) fica de fora."""
+
+    def __init__(self) -> None:
+        self._pending = ""
+
+    def feed(self, chunk: str) -> list[dict[str, Any]]:
+        *lines, self._pending = (self._pending + chunk).split("\n")
+        events: list[dict[str, Any]] = []
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        return events
 
 
 def strings(value: Any) -> list[str]:
@@ -187,11 +214,16 @@ class SessionLogWriter:
         self._closed = True
         self._final = (None, None)
 
+    def line_text(self, text: str) -> str:
+        """O texto como vai para o disco: redigido e só depois cortado, para um segredo que
+        atravessa o limite de `LINE_TEXT_CAP` não sobrar como pedaço que os padrões não casam."""
+        return clip(redact_log(text, self._secrets))
+
     def write(self, entry: LogEntry) -> None:
         if self._log_file is None:
             return
         try:
-            text = clip(redact_log(entry.text, self._secrets))
+            text = self.line_text(entry.text)
             line = json.dumps(
                 {
                     "ts": self._clock().astimezone(UTC).isoformat(timespec="milliseconds"),
@@ -284,7 +316,8 @@ class TestOutputLog:
         if self._lines <= self._head:
             self._writer.write(LogEntry(LogLevel.INFO, line))
         else:
-            self._tail.append(clip(line))
+            # Redige antes de cortar (como o `write`); a cauda guarda no máximo `tail` linhas curtas.
+            self._tail.append(self._writer.line_text(line))
 
     def finish(self) -> None:
         for stream, rest in self._buffers.items():

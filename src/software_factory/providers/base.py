@@ -136,12 +136,16 @@ class AIProvider(Protocol):
     `stop_session` encerra o processo da sessão no sandbox (checkpoint da PER-19).
     `model_for` diz o modelo do tipo de sessão (None = padrão da CLI, sem flag de modelo).
     `log_formatter` devolve um formatter novo do log legível da sessão.
+    `secret_values` são só os valores de credencial do `sandbox_env` (sem caminhos como o
+    `CODEX_HOME`), que a redação do log troca por `[redigido]`.
     """
 
     name: str
     skills_dir: str
 
     def sandbox_env(self) -> dict[str, str]: ...
+
+    def secret_values(self) -> tuple[str, ...]: ...
 
     def model_for(self, kind: SessionKind) -> str | None: ...
 

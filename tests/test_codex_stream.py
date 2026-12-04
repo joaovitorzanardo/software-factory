@@ -1,4 +1,7 @@
+import gzip
 import json
+import shlex
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,7 +11,12 @@ from software_factory.orchestration.models import SessionResult
 from software_factory.orchestration.token_usage import TokenCounts, WindowSample
 from software_factory.providers import base
 from software_factory.providers.base import LimitReason
-from software_factory.orchestration.session_log import LogEntry, LogLevel
+from software_factory.orchestration.session_log import (
+    LINE_TEXT_CAP,
+    LogEntry,
+    LogLevel,
+    SessionLogWriter,
+)
 from software_factory.providers.codex_stream import (
     LogFormatter,
     TokenMeter,
@@ -243,6 +251,28 @@ class TestCodexLogFormatter(unittest.TestCase):
         }
         self.feed({"type": "item.started", "item": item})
         self.assertEqual(self.fmt.skills(), ("systematic-debugging",))
+
+    def test_long_message_is_not_clipped_by_formatter(self) -> None:
+        # O writer redige e depois corta; cortar antes deixaria um segredo partido no char 499.
+        text = "x" * 490 + " https://user:supersecretpassword123@github.com/a.git"
+        item = {"type": "agent_message", "text": text}
+        self.assertEqual(
+            self.feed({"type": "item.completed", "item": item}), [LogEntry(LogLevel.INFO, text)]
+        )
+
+    def test_secret_across_cap_is_redacted_in_written_log(self) -> None:
+        # "Bash " + 461 + " git clone https://user:" = 490: a senha atravessa o char 499.
+        command = "x" * 461 + " git clone https://user:supersecretpassword123@github.com/a.git"
+        item = {"type": "command_execution", "command": f"/bin/bash -lc {shlex.quote(command)}"}
+        with tempfile.TemporaryDirectory() as tmp:
+            writer = SessionLogWriter(tmp, "k1", raw=False)
+            for entry in self.feed({"type": "item.started", "item": item}):
+                writer.write(entry)
+            with gzip.open(writer.close()[0], "rt", encoding="utf-8") as f:
+                text = json.loads(f.read())["text"]
+        self.assertTrue(text.startswith("Bash xxx"))
+        self.assertNotIn("supers", text)
+        self.assertLessEqual(len(text), LINE_TEXT_CAP)
 
     def test_rollout_lines_ignored(self) -> None:
         self.assertEqual(self.fmt.feed(sample("rollout_ok.jsonl")), [])

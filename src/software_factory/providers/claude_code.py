@@ -102,6 +102,10 @@ class ClaudeCodeProvider:
     def sandbox_env(self) -> dict[str, str]:
         return dict(self._auth_env)
 
+    def secret_values(self) -> tuple[str, ...]:
+        # O env do Claude só tem a credencial (token OAuth ou API key).
+        return tuple(self._auth_env.values())
+
     def command(self, prompt_path: str, access: Access) -> str:
         cmd = f"cat {prompt_path} | {_BASE_COMMAND}"
         model = self.model_for(access.kind)

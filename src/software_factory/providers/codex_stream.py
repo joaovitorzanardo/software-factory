@@ -8,7 +8,7 @@ from typing import Any
 from temporalio.exceptions import ApplicationError
 
 from software_factory.orchestration.models import SessionResult, UsageAlert
-from software_factory.orchestration.session_log import LogEntry, LogLevel, SessionTrace, clip
+from software_factory.orchestration.session_log import JsonLines, LogEntry, LogLevel, SessionTrace
 from software_factory.orchestration.token_usage import SessionUsage, TokenCounts, WindowSample
 from software_factory.providers.base import SESSION_SUMMARY_CAP, LimitReason, redact
 
@@ -281,11 +281,12 @@ def _command_text(command: str) -> str:
 
 class LogFormatter:
     """Remonta as linhas do JSONL em chunks e as converte em linhas de log legíveis, além de
-    anotar as skills usadas e os arquivos escritos. Linhas do rollout não geram log."""
+    anotar as skills usadas e os arquivos escritos. Linhas do rollout não geram log. O texto
+    sai inteiro: o writer redige e só depois corta."""
 
     def __init__(self, repo_dir: str, skills_dir: str) -> None:
         self._trace = SessionTrace(repo_dir, skills_dir)
-        self._pending = ""
+        self._lines = JsonLines()
 
     def skills(self) -> tuple[str, ...]:
         return self._trace.skills()
@@ -294,41 +295,32 @@ class LogFormatter:
         return self._trace.outputs()
 
     def feed(self, chunk: str) -> list[LogEntry]:
-        *lines, self._pending = (self._pending + chunk).split("\n")
-        entries: list[LogEntry] = []
-        for line in lines:
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(event, dict):
-                entries.extend(self._handle(event))
-        return entries
+        return [entry for event in self._lines.feed(chunk) for entry in self._handle(event)]
 
     def _handle(self, event: dict[str, Any]) -> list[LogEntry]:
         kind = event.get("type")
         if kind == "turn.failed":
             error = event.get("error")
             message = error.get("message") if isinstance(error, dict) else None
-            return [LogEntry(LogLevel.ERROR, clip(message))] if isinstance(message, str) else []
+            return [LogEntry(LogLevel.ERROR, message)] if isinstance(message, str) else []
         if kind == "error":
             message = event.get("message")
-            return [LogEntry(LogLevel.ERROR, clip(message))] if isinstance(message, str) else []
+            return [LogEntry(LogLevel.ERROR, message)] if isinstance(message, str) else []
         item = event.get("item")
         if kind not in ("item.started", "item.completed") or not isinstance(item, dict):
             return []
         completed = kind == "item.completed"
         item_type = item.get("type")
         if item_type == "agent_message" and completed and isinstance(item.get("text"), str):
-            return [LogEntry(LogLevel.INFO, clip(item["text"]))]
+            return [LogEntry(LogLevel.INFO, item["text"])]
         if item_type == "command_execution" and isinstance(item.get("command"), str):
             command = _command_text(item["command"])
             if not completed:
                 self._trace.skills_in([item["command"]])
-                return [LogEntry(LogLevel.RUN, clip(f"Bash {command}"))]
+                return [LogEntry(LogLevel.RUN, f"Bash {command}")]
             code = item.get("exit_code")
             if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-                return [LogEntry(LogLevel.ERROR, clip(f"Exit {code}: {command}"))]
+                return [LogEntry(LogLevel.ERROR, f"Exit {code}: {command}")]
         if item_type == "file_change" and completed:
             return self._file_change(item.get("changes"))
         return []
@@ -344,5 +336,5 @@ class LogFormatter:
             if kind != "delete":
                 self._trace.output(shown)
             verb = _FILE_VERBS.get(kind, "Edited") if isinstance(kind, str) else "Edited"
-            entries.append(LogEntry(LogLevel.INFO, clip(f"{verb} {shown}")))
+            entries.append(LogEntry(LogLevel.INFO, f"{verb} {shown}"))
         return entries

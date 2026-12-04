@@ -70,6 +70,10 @@ class CodexProvider:
             env["CODEX_API_KEY"] = self._api_key
         return env
 
+    def secret_values(self) -> tuple[str, ...]:
+        # O `CODEX_HOME` é caminho, não segredo; os tokens do auth.json caem no padrão de chave JSON.
+        return (self._api_key,) if self._api_key is not None else ()
+
     def model_for(self, kind: SessionKind) -> str:
         return self._models.get(kind, self.model)
 

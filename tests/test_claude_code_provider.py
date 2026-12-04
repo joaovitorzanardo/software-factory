@@ -1,5 +1,7 @@
 import copy
+import gzip
 import json
+import tempfile
 import unittest
 
 from temporalio.exceptions import ApplicationError
@@ -32,7 +34,12 @@ from tests.stream_samples import (
     WEEKLY_LIMIT_REJECTED_EVENT,
     WEEKLY_LIMIT_RESULT_EVENT,
 )
-from software_factory.orchestration.session_log import LogEntry, LogLevel
+from software_factory.orchestration.session_log import (
+    LINE_TEXT_CAP,
+    LogEntry,
+    LogLevel,
+    SessionLogWriter,
+)
 from tests.test_activities import SETTINGS, FakeSandbox, stream
 
 PROVIDER = ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, "/home/user/repo")
@@ -263,14 +270,16 @@ class TestUsageLimitError(unittest.TestCase):
         self.assertLessEqual(len(error.message), SESSION_SUMMARY_CAP)
 
 
+class TestSecretValues(unittest.TestCase):
+    def test_secret_values_are_the_auth_env_values(self) -> None:
+        provider = ClaudeCodeProvider({"CLAUDE_CODE_OAUTH_TOKEN": "tok-123456"}, "/home/user/repo")
+        self.assertEqual(provider.secret_values(), ("tok-123456",))
+
+
 class TestMeters(unittest.TestCase):
     def test_token_meter_and_usage_monitor_are_fresh_per_session(self) -> None:
         self.assertIsNot(PROVIDER.token_meter(SessionKind.PLAN), PROVIDER.token_meter(SessionKind.PLAN))
         self.assertEqual(PROVIDER.usage_monitor("w/a").source, "w/a")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 def _assistant(*blocks: dict) -> dict:
@@ -354,5 +363,43 @@ class TestClaudeLogFormatter(unittest.TestCase):
         self.assertEqual(self.fmt.skills(), ("systematic-debugging", "writing-plans"))
         self.assertEqual(self.fmt.outputs(), ("a.md",))
 
+    def test_long_text_is_not_clipped_by_formatter(self) -> None:
+        # O writer redige e depois corta; cortar antes deixaria um segredo partido no char 499.
+        command = "x" * 480 + " git clone https://user:supersecretpassword123@github.com/a.git"
+        (entry,) = self.fmt.feed(stream(_assistant(_tool("Bash", command=command))))
+        self.assertEqual(entry, LogEntry(LogLevel.RUN, f"Bash {command}"))
+
+    def test_secret_across_cap_is_redacted_in_written_log(self) -> None:
+        # "Bash " + 461 + " git clone https://user:" = 490: a senha atravessa o char 499.
+        command = "x" * 461 + " git clone https://user:supersecretpassword123@github.com/a.git"
+        with tempfile.TemporaryDirectory() as tmp:
+            writer = SessionLogWriter(tmp, "k1", raw=False)
+            for entry in self.fmt.feed(stream(_assistant(_tool("Bash", command=command)))):
+                writer.write(entry)
+            with gzip.open(writer.close()[0], "rt", encoding="utf-8") as f:
+                text = json.loads(f.read())["text"]
+        self.assertNotIn("supers", text)
+        self.assertLessEqual(len(text), LINE_TEXT_CAP)
+
+    def test_non_string_tool_use_id_does_not_raise(self) -> None:
+        for tool_use_id in (["x"], {"a": 1}, None, 7):
+            result = {
+                "type": "user",
+                "message": {
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": tool_use_id, "is_error": True,
+                         "content": "boom"}
+                    ]
+                },
+            }  # fmt: skip
+            with self.subTest(tool_use_id=tool_use_id):
+                self.assertEqual(
+                    self.fmt.feed(stream(result)), [LogEntry(LogLevel.ERROR, "Tool failed: boom")]
+                )
+
     def test_invalid_json_ignored(self) -> None:
         self.assertEqual(self.fmt.feed("nao json\n" + stream({"type": "assistant"})), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
