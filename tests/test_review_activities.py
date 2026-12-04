@@ -212,6 +212,56 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         await env.run(activities.implement_review_fix, request)
         self.assertEqual(self.kind_and_round(store), [("review_fix", 2)])
 
+    async def review_with_three_decisions(
+        self, activities: ReviewActivities, env: ActivityEnvironment
+    ) -> ReviewReport:
+        """Rodada 2 com achados `note` (minor), `fix` e `reject` (decididos pela triagem)."""
+        minor = {**LENS_FINDING, "severity": "minor", "title": "Nome ruim"}
+        other = {**LENS_FINDING, "title": "Erro não tratado"}
+        triage = json.dumps(
+            {
+                "summary": "Resumo.",
+                "decisions": [
+                    {"id": 2, "decision": "fix", "reason": "Introduzido pela PR."},
+                    {"id": 3, "decision": "reject", "reason": "Falso positivo."},
+                ],
+            }
+        )
+        self.claude_reviews(
+            correctness_json=lens_json("C.", minor, other),
+            security_json=lens_json("S.", LENS_FINDING),
+        )
+        FakeSandbox.instance.commands.responses[TRIAGE_PROMPT_PATH] = stream(
+            USAGE_EVENT, {"type": "result", "subtype": "success", "result": triage}
+        )
+        request = dataclasses.replace(self.request, history=(ReviewRound(1, "A.", ()),))
+        return await env.run(activities.review_pull, request)
+
+    async def test_review_pull_records_round_decisions(self) -> None:
+        activities, env, store = self.with_store()
+        report = await self.review_with_three_decisions(activities, env)
+        self.assertEqual(sorted(f.decision for f in report.findings), ["fix", "note", "reject"])
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        rows = conn.execute(
+            "SELECT issue_id, workflow_id, run_id, round, fix, ask, issue, note, reject"
+            " FROM review_rounds"
+        ).fetchall()
+        self.assertEqual(
+            rows,
+            [("abc", "review-issue-abc", env.info.workflow_run_id, 2, 1, 0, 0, 1, 1)],
+        )
+
+    async def test_review_pull_ignores_round_store_failure(self) -> None:
+        activities, env, store = self.with_store()
+
+        def broken(record: Any) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        store.record_review_round = broken  # type: ignore[method-assign]
+        report = await self.review_with_three_decisions(activities, env)
+        self.assertEqual(sorted(f.decision for f in report.findings), ["fix", "note", "reject"])
+
     async def test_review_pull_notifies_usage(self) -> None:
         notifier = FakeNotifier()
         sandbox = SandboxActivities(

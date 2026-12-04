@@ -5,6 +5,8 @@ review pode ficar restrita ao delta da branch e pular a lente de security sem su
 import asyncio
 import dataclasses
 import re
+from collections import Counter
+from datetime import UTC, datetime
 from typing import Any
 from e2b import FileNotFoundException
 from temporalio import activity
@@ -42,6 +44,8 @@ from software_factory.orchestration.review_triage import (
     parse_triage,
 )
 from software_factory.orchestration.review_scope import open_findings, security_needed
+from software_factory.orchestration.token_store import ReviewRoundRecord
+from software_factory.orchestration.token_usage import stage_for_workflow
 from software_factory.providers.base import SessionKind, Tool, no_tools, read_only, write
 
 CORRECTNESS_PROMPT_PATH = "/home/user/review-correctness-prompt.md"
@@ -186,12 +190,41 @@ class ReviewActivities:
             )
             summary, chosen = parse_triage(provider.parse_result(result.stdout), ambiguous, no_fix)
             decided |= chosen
-        return dataclasses.replace(
+        report = dataclasses.replace(
             build_report(findings, decided, summary),
             sensitive_files=sensitive,
             delta_base=prev if delta else "",
             security_skipped=not run_security,
         )
+        await self._record_review_round(number, report)
+        return report
+
+    async def _record_review_round(self, round: int, report: ReviewReport) -> None:
+        """Grava as decisões da rodada concluída (KPIs da PER-45); nunca levanta."""
+        store = self.sandbox.token_store
+        if store is None:
+            return
+        try:
+            info = activity.info()
+            stage = stage_for_workflow(info.workflow_id)
+            if stage is None:
+                return
+            counts = Counter(f.decision for f in report.findings)
+            record = ReviewRoundRecord(
+                issue_id=stage[1],
+                workflow_id=info.workflow_id,
+                run_id=info.workflow_run_id,
+                round=round,
+                recorded_at=datetime.now(UTC).isoformat(),
+                fix=counts["fix"],
+                ask=counts["ask"],
+                issue=counts["issue"],
+                note=counts["note"],
+                reject=counts["reject"],
+            )
+            await asyncio.to_thread(store.record_review_round, record)
+        except Exception:
+            activity.logger.warning("falha ao gravar a rodada da review", exc_info=True)
 
     @staticmethod
     async def _read_report(sandbox: Any, path: str) -> str:
