@@ -90,7 +90,7 @@ class TestCommands(unittest.TestCase):
             "triage": (
                 TRIAGE_PROMPT_PATH,
                 TRIAGE_ACCESS,
-                f"cat /home/user/review-triage-prompt.md | {PREFIX} {wd} /home/user/review --sandbox workspace-write {NET} -",
+                f"cat /home/user/review-triage-prompt.md | {PREFIX} --disable shell_tool {wd} /tmp --sandbox read-only -",
             ),
             "review_fix": (
                 REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, f"cat /home/user/review-fix-prompt.md | {BYPASS}"

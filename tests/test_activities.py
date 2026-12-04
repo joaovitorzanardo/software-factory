@@ -53,7 +53,6 @@ from software_factory.orchestration.activities import (
 from software_factory.orchestration.review_activities import (
     LENS_CORRECTNESS_ACCESS,
     REVIEW_FIX_ACCESS,
-    TRIAGE_ACCESS,
 )
 from software_factory.providers.base import (
     SessionKind,
@@ -645,7 +644,6 @@ class TestPermissionModes(unittest.TestCase):
             provider.command("/home/user/prompt.md", plan_access("ENG-12")),
             provider.command(ANALYZE_PROMPT_PATH, ANALYZE_ACCESS),
             provider.command("/home/user/p.md", LENS_CORRECTNESS_ACCESS),
-            provider.command("/home/user/review-triage-prompt.md", TRIAGE_ACCESS),
         )
         for cmd in commands:
             with self.subTest(cmd=cmd):

@@ -35,10 +35,10 @@ from software_factory.orchestration.review_activities import (
 from software_factory.orchestration.review_prompts import (
     CORRECTNESS_PATH,
     REVIEW_DIR,
-    REVIEW_JSON_PATH,
     SECURITY_PATH,
 )
 from tests.provider_fixtures import registry_for
+from software_factory.orchestration.models import ReviewRound
 from software_factory.providers.base import PROVIDER_USAGE_LIMIT
 from tests.stream_samples import (
     DENIED_RESULT_EVENT,
@@ -57,6 +57,14 @@ from tests.test_activities import (
 )
 
 BASE_SHA = "b" * 40
+LENS_FINDING = {
+    "severity": "important",
+    "file": "app/login.py",
+    "line": 7,
+    "title": "Entrada sem validação",
+    "detail": "O e-mail vai direto para a query.",
+    "evidence": "app/login.py:7 monta a query com f-string.",
+}
 FINDING = {
     "lens": "security",
     "severity": "important",
@@ -67,8 +75,20 @@ FINDING = {
     "decision": "fix",
     "reason": "Introduzido pela PR.",
 }
-REVIEW_JSON = json.dumps({"summary": "Uma correção.", "findings": [FINDING]})
 
+
+def lens_json(summary: str, *findings: dict) -> str:
+    return json.dumps({"summary": summary, "findings": list(findings)})
+
+
+def triage_json(decision: str = "fix", summary: str = "Resumo da triagem.") -> str:
+    return json.dumps(
+        {"summary": summary, "decisions": [{"id": 1, "decision": decision, "reason": "Motivo."}]}
+    )
+
+
+def triage_response(text: str) -> str:
+    return stream({"type": "result", "subtype": "success", "result": text})
 
 
 async def tokens(repo: str) -> str:
@@ -92,17 +112,28 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
             {"type": "result", "subtype": "success", "result": "Relatório salvo."}
         )
 
-    def claude_reviews(self, review_json: str | None = REVIEW_JSON) -> list[str]:
-        """Lentes gravam os relatórios e a triagem grava o JSON; devolve a ordem dos eventos."""
+    def claude_reviews(
+        self,
+        correctness_json: str | None = None,
+        security_json: str | None = None,
+        triage: str | None = None,
+    ) -> list[str]:
+        """Lentes gravam os relatórios JSON (default sem achados); devolve a ordem dos eventos."""
+        if correctness_json is None:
+            correctness_json = lens_json("Sem problemas de correção.")
+        if security_json is None:
+            security_json = lens_json("Sem problemas de segurança.")
+        if triage is not None:
+            FakeSandbox.instance.commands.responses[TRIAGE_PROMPT_PATH] = triage_response(triage)
         files = FakeSandbox.instance.files
         events: list[str] = []
         both_started = asyncio.Event()
         started: set[str] = set()
 
         async def hook(cmd: str) -> None:
-            for name, prompt, out in (
-                ("correctness", CORRECTNESS_PROMPT_PATH, CORRECTNESS_PATH),
-                ("security", SECURITY_PROMPT_PATH, SECURITY_PATH),
+            for name, prompt, out, content in (
+                ("correctness", CORRECTNESS_PROMPT_PATH, CORRECTNESS_PATH, correctness_json),
+                ("security", SECURITY_PROMPT_PATH, SECURITY_PATH, security_json),
             ):
                 if prompt in cmd:
                     events.append(f"start:{name}")
@@ -111,12 +142,11 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
                         both_started.set()
                     # Sequencial trava aqui: a outra lente nunca começa.
                     await asyncio.wait_for(both_started.wait(), timeout=1)
-                    files.written[out] = f"# {name}"
+                    if content is not None:
+                        files.written[out] = content
                     events.append(f"end:{name}")
             if TRIAGE_PROMPT_PATH in cmd:
                 events.append("triage")
-                if review_json is not None:
-                    files.written[REVIEW_JSON_PATH] = review_json
 
         FakeSandbox.instance.commands.hook = hook
         return events
@@ -149,7 +179,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
 
         registry.build = counting_build  # type: ignore[method-assign]
         sandbox = SandboxActivities(SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry)
-        self.claude_reviews()
+        self.claude_reviews(security_json=lens_json("S.", LENS_FINDING), triage=triage_json())
         await self.env.run(ReviewActivities(sandbox).review_pull, self.request)
         self.assertEqual(len(calls), 1)
         sessions = [r for r in FakeSandbox.instance.commands.runs if "claude -p" in r["cmd"]]
@@ -158,11 +188,20 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(run["envs"], {"ANTHROPIC_API_KEY": "anthropic-key"})
 
     async def test_review_pull_runs_lenses_in_parallel_then_triage(self) -> None:
-        events = self.claude_reviews()
+        events = self.claude_reviews(
+            security_json=lens_json("Achou um.", LENS_FINDING), triage=triage_json()
+        )
         report = await self.env.run(self.activities.review_pull, self.request)
         self.assertEqual(
             report,
-            ReviewReport(summary="Uma correção.", findings=(ReviewFinding(**FINDING),)),
+            ReviewReport(
+                summary="Resumo da triagem.",
+                findings=(
+                    ReviewFinding(
+                        **{**FINDING, "reason": "Motivo.", "evidence": LENS_FINDING["evidence"]}
+                    ),
+                ),
+            ),
         )
         self.assertEqual(set(events[:2]), {"start:correctness", "start:security"})
         self.assertEqual(events[-1], "triage")
@@ -183,14 +222,68 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
             self.assertIn('--allowedTools "Read,Grep,Glob,Skill,Bash,Write"', run["cmd"])
         (triage,) = [r for r in runs if TRIAGE_PROMPT_PATH in r["cmd"]]
         self.assertEqual(triage["timeout"], REVIEW_TRIAGE_TIMEOUT_S)
-        self.assertIn('--allowedTools "Read,Grep,Glob,Skill,Bash,Write"', triage["cmd"])
         written = FakeSandbox.instance.files.written
         self.assertIn(f"{SKILLS_DEST_DIR}/requesting-code-review/code-reviewer.md", written)
         self.assertIn(f"{SKILLS_DEST_DIR}/receiving-code-review/SKILL.md", written)
         self.assertTrue(self.heartbeats)
 
-    async def test_review_pull_fetches_base_with_token_env_only(self) -> None:
+    def triage_commands(self) -> list[str]:
+        return [r["cmd"] for r in FakeSandbox.instance.commands.runs if TRIAGE_PROMPT_PATH in r["cmd"]]
+
+    async def test_review_pull_without_findings_skips_triage(self) -> None:
         self.claude_reviews()
+        report = await self.env.run(self.activities.review_pull, self.request)
+        self.assertEqual(self.triage_commands(), [])
+        self.assertNotIn(TRIAGE_PROMPT_PATH, FakeSandbox.instance.files.written)
+        self.assertEqual(report.findings, ())
+        self.assertIn("Sem problemas de correção.", report.summary)
+        self.assertIn("Sem problemas de segurança.", report.summary)
+
+    async def test_review_pull_only_minor_skips_triage(self) -> None:
+        minor = {**LENS_FINDING, "severity": "minor"}
+        self.claude_reviews(correctness_json=lens_json("C.", minor))
+        report = await self.env.run(self.activities.review_pull, self.request)
+        self.assertEqual(self.triage_commands(), [])
+        self.assertEqual([f.decision for f in report.findings], ["note"])
+
+    async def test_review_pull_previous_fix_skips_triage(self) -> None:
+        previous = ReviewRound(1, "Antes.", (ReviewFinding(**FINDING),))
+        request = dataclasses.replace(self.request, history=(previous,))
+        self.claude_reviews(security_json=lens_json("S.", LENS_FINDING))
+        report = await self.env.run(self.activities.review_pull, request)
+        self.assertEqual(self.triage_commands(), [])
+        self.assertEqual([f.decision for f in report.findings], ["fix"])
+
+    async def test_review_pull_ambiguous_runs_triage_without_tools(self) -> None:
+        events = self.claude_reviews(
+            security_json=lens_json("S.", LENS_FINDING), triage=triage_json("reject")
+        )
+        report = await self.env.run(self.activities.review_pull, self.request)
+        (cmd,) = self.triage_commands()
+        self.assertIn(' --tools ""', cmd)
+        self.assertNotIn("--allowedTools", cmd)
+        self.assertLess(events.index("end:correctness"), events.index("triage"))
+        self.assertLess(events.index("end:security"), events.index("triage"))
+        self.assertEqual(report.findings[0].decision, "reject")
+        self.assertEqual(report.findings[0].evidence, LENS_FINDING["evidence"])
+        self.assertEqual(report.summary, "Resumo da triagem.")
+        self.assertIn("### Achado 1", FakeSandbox.instance.files.written[TRIAGE_PROMPT_PATH])
+
+    async def test_review_pull_invalid_lens_json_fails_non_retryable(self) -> None:
+        self.claude_reviews(correctness_json="não é json")
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.env.run(self.activities.review_pull, self.request)
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertEqual(self.triage_commands(), [])
+
+    async def test_review_pull_invalid_triage_fails_non_retryable(self) -> None:
+        self.claude_reviews(security_json=lens_json("S.", LENS_FINDING), triage="sem json")
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.env.run(self.activities.review_pull, self.request)
+        self.assertTrue(ctx.exception.non_retryable)
+
+    async def test_review_pull_fetches_base_with_token_env_only(self) -> None:
+        self.claude_reviews(security_json=lens_json("S.", LENS_FINDING), triage=triage_json())
         await self.env.run(self.activities.review_pull, self.request)
         runs = FakeSandbox.instance.commands.runs
         (fetch,) = [r for r in runs if "git fetch" in r["cmd"]]
@@ -256,10 +349,13 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ctx.exception.non_retryable)
         self.assertEqual(FakeSandbox.instance.commands.runs, [])
 
-    async def test_review_pull_missing_json_raises(self) -> None:
-        self.claude_reviews(review_json=None)
-        with self.assertRaises(ApplicationError):
+    async def test_review_pull_missing_lens_report_raises(self) -> None:
+        # Nenhuma lente grava o relatório (sem hook).
+        with self.assertRaises(ApplicationError) as ctx:
             await self.env.run(self.activities.review_pull, self.request)
+        self.assertIn("não salvou o relatório", str(ctx.exception))
+        self.assertFalse(ctx.exception.non_retryable)
+        self.assertEqual(self.triage_commands(), [])
 
     async def test_review_pull_lens_failure_raises(self) -> None:
         self.claude_reviews()

@@ -19,7 +19,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   (`.claude/`) e em `-p` a escrita neles é negada (confirmado no template `claude`, Claude Code
   2.1.332, em 2026-12-01; o Claude roda como `user`, não root). Em bypass o `--allowedTools` não
   restringe nada: para tirar uma ferramenta, use `--disallowedTools`. Planejamento, análise de falha
-  e lentes/triagem da review mantêm `--allowedTools` restrito. Os prompts das sessões em bypass
+  as lentes da review mantêm `--allowedTools` restrito; a triagem roda sem ferramentas (`--tools ""`). Os prompts das sessões em bypass
   proíbem editar `.claude/settings*.json` e hooks, salvo se a issue pedir. Auth: no máximo uma de
   `ANTHROPIC_API_KEY` (API) ou `CLAUDE_CODE_OAUTH_TOKEN` (assinatura, `claude setup-token`;
   zona cinzenta nos termos para automação em sandbox de terceiro).
@@ -94,8 +94,8 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   abre com verde.
 - **Linear API:** só GraphQL (`https://api.linear.app/graphql`, não há REST), chamada com `httpx`
   puro (`linear/client.py`, sem SDK); personal API key em `LINEAR_API_KEY` (worker), com escrita em issues.
-- **Review:** skills `requesting-code-review` (lente `correctness`) e `receiving-code-review` (triagem) do
-  superpowers 7.0.2, vendorizadas ao lado (MIT); a lente `security` usa prompt próprio.
+- **Review:** skills `requesting-code-review` (lente `correctness`) e `receiving-code-review` (só a
+  correção da review) do superpowers 7.0.2, vendorizadas ao lado (MIT); a lente `security` usa prompt próprio.
 - **Planejamento:** skill `writing-plans` do superpowers 7.0.0, vendorizada em
   `orchestration/skills/` (MIT) e copiada para `~/.claude/skills/` no sandbox — sem instalar plugin via rede.
 - **Correção de testes vermelhos:** skill `systematic-debugging` do superpowers 7.0.2, vendorizada
@@ -153,7 +153,7 @@ src/software_factory/
     client.py         # GitHubClient: REST com httpx (default_branch, get_file, find_open_pull, create_pull, merge_branches...);
                       # TokenProvider e GitHubClients/github_clients (um client por repo)
   providers/
-    base.py           # AIProvider (Protocol), Access/Tool/SessionKind (read_only, write), SessionMeter, UsageMonitor, redact
+    base.py           # AIProvider (Protocol), Access/Tool/SessionKind (read_only, write, no_tools: sessão sem ferramentas, usada na triagem), SessionMeter, UsageMonitor, redact
     session_models.py # parse_model_map (CLAUDE_MODELS/CODEX_MODELS → SessionKind → modelo), unpriced_codex_models, format_models
     claude_code.py    # ClaudeCodeProvider: comando `claude -p`, prepare_sandbox, parse_result/parse_session_result,
                       # stop_session (pkill); SKILLS_DIR, BYPASS_PERMISSIONS
@@ -201,9 +201,11 @@ src/software_factory/
     linear_activities.py  # LinearActivities: move_issue (muda o status por nome, no time da issue),
                           # unfinished_blockers (bloqueadores abertos da issue), post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar), create_issue, create_sub_issue (em Backlog, filha da mãe) e create_blocks_relation (idempotentes,
                           # com UUID gerado pelo cliente)
-    review_activities.py  # ReviewActivities(sandbox): review_pull (duas lentes + triagem), implement_review_fix
-    review_prompts.py     # prompts da review, parse_review, REVIEW_DIR, FINDING_DETAIL_CAP,
+    review_activities.py  # ReviewActivities(sandbox): review_pull (duas lentes que gravam JSON; triagem sem ferramentas só com achado ambíguo), implement_review_fix
+    review_prompts.py     # prompts da review (lentes, triagem, correção), CORRECTNESS_PATH/SECURITY_PATH, REVIEW_DIR, FINDING_DETAIL_CAP,
                           # SENSITIVE_PATTERNS e sensitive_files
+    review_triage.py      # LensReport/LensFinding, parse_lens_report, mechanical_decision (minor e herança fix/issue),
+                          # parse_triage, default_summary e build_report
     sessions.py       # SessionWorkflow: base compartilhada (sessões, perguntas, espera de resposta, `_sync_branch`/`_conflict_session`) do implement e do review;
                       # `_target` (RepoTarget) preenchido pelo `run` antes de qualquer sessão
     repos.py          # regras puras: repo_from_url, linked_repos, pinned_repos, pin_url, parse_factory_config
@@ -622,6 +624,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   implementação inicial não conta; a resposta reinicia a rodada (`round_start`).
   **Deploy PER-49:** adiciona `stage_spend` antes de cada sessão e a pergunta de estagnação: deploy
   sem `plan-`, `implement-` ou `review-issue-*` rodando.
+  **Deploy PER-47:** assinaturas e sequência das activities e dos workflows inalteradas
+  (`review_pull` continua devolvendo `ReviewReport`); `ReviewFinding.evidence` tem default. Deploy
+  livre, mesmo com `plan-`, `implement-` ou `review-issue-*` rodando.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
@@ -636,10 +641,15 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   12 min, sem retry) no head clonado: vermelho mata o sandbox, entra no `_fix_until_green`, conta
   rodada e volta à review (nada vermelho é revisado nem mergeado). Verde: roda em paralelo as lentes `correctness`
   (`requesting-code-review`) e `security` (dois `claude -p` só leitura) sobre o diff inteiro da PR
-  (merge-base → head, com o histórico das rodadas anteriores no prompt) e depois a triagem com
-  `receiving-code-review`, que decide por achado: `fix` (bloqueia o merge), `issue` (follow-up no
-  Linear), `note` (só no resumo), `reject` (falso positivo, com razão) ou `ask` (decisão grande,
-  vira pergunta). Achado `minor` nunca vira `fix` (o loop converge). Follow-ups são criados **sem**
+  (merge-base → head, com o histórico das rodadas anteriores no prompt). Cada lente confirma os
+  achados no código e grava um relatório JSON (`CORRECTNESS_PATH`/`SECURITY_PATH`) com evidência;
+  JSON inválido falha sem retry. A triagem decide em código (`mechanical_decision`): `minor` vira
+  `note` e achado com a mesma chave que foi `fix` (ou `issue`, salvo security critical) em rodada
+  anterior herda a decisão. Só se sobrar achado ambíguo roda a sessão de triagem **sem ferramentas**
+  (`TRIAGE_ACCESS = no_tools`, 5 min), que recebe no prompt os relatórios e decide por achado: `fix`
+  (bloqueia o merge), `issue` (follow-up no Linear), `reject` (falso positivo, com razão) ou `ask`
+  (decisão grande, vira pergunta); sem achado ambíguo não há sessão de triagem. Ids dos achados:
+  1..N na ordem correctness, security. Achado `minor` nunca vira `fix` (o loop converge). Follow-ups são criados **sem**
   label de gatilho (não encadeiam planejamento → implementação → review) e deduplicados entre
   rodadas. Cada rodada posta um comentário de resumo no Linear. Com `fix`, uma sessão de correção
   (+ `run_tests`, commit e push) e nova rodada. Sem `fix`: merge squash da PR **sem humano** com

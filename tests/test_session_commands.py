@@ -42,7 +42,7 @@ EXPECTED = {
     "conflicts": f"cat /home/user/conflict-prompt.md | {PREFIX} {BYPASS}",
     "lens_correctness": f'cat /home/user/review-correctness-prompt.md | {PREFIX} --allowedTools "Read,Grep,Glob,Skill,Bash,Write"',
     "lens_security": f'cat /home/user/review-security-prompt.md | {PREFIX} --allowedTools "Read,Grep,Glob,Skill,Bash,Write"',
-    "triage": f'cat /home/user/review-triage-prompt.md | {PREFIX} --allowedTools "Read,Grep,Glob,Skill,Bash,Write"',
+    "triage": f"cat /home/user/review-triage-prompt.md | {PREFIX} --tools \"\"",
     "review_fix": f"cat /home/user/review-fix-prompt.md | {PREFIX} {BYPASS}",
 }
 
