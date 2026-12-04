@@ -194,7 +194,11 @@ URL: {issue.url or "-"}
 
 
 def build_implement_prompt(
-    issue: PlanIssueInput, test_command: str, clarifications: tuple[Clarification, ...] = ()
+    issue: PlanIssueInput,
+    test_command: str,
+    clarifications: tuple[Clarification, ...] = (),
+    *,
+    skills_dir: str,
 ) -> str:
     path = plan_path(issue.identifier)
     return f"""Implemente a issue abaixo seguindo o plano de implementação em `{path}`.
@@ -206,10 +210,15 @@ def build_implement_prompt(
 - **Não** faça `git push` nem mexa em remotes; o push é feito depois, fora daqui.
 - {PROTECTED_AGENT_CONFIG}
 - {RESUME_NOTE}
-- Não faça perguntas; termine com um resumo do que foi implementado.
+- Não faça perguntas; termine com um resumo do que foi implementado e da autoreview.
 - Respeite as decisões da pessoa listadas abaixo, se houver.
 
-{_clarifications_section(clarifications)}{_issue_section(issue)}"""
+{_self_review_section(
+        skills_dir,
+        f"o último commit que tocou o plano: `git log -1 --format=%H -- {path}`",
+        f"o plano em `{path}` e a issue abaixo",
+        test_command,
+    )}{_clarifications_section(clarifications)}{_issue_section(issue)}"""
 
 
 PROTECTED_AGENT_CONFIG = (
@@ -327,7 +336,7 @@ a causa raiz da falha.
 {attempts}{_clarifications_section(request.clarifications)}{_issue_section(issue)}"""
 
 
-def build_fix_prompt(request: FixRequest, test_command: str) -> str:
+def build_fix_prompt(request: FixRequest, test_command: str, *, skills_dir: str) -> str:
     return f"""Implemente a correção dos testes que falharam na issue abaixo, seguindo o plano em
 `{FIX_PLAN_PATH}` (a análise da causa raiz está em `{ANALYSIS_PATH}`).
 
@@ -340,9 +349,14 @@ def build_fix_prompt(request: FixRequest, test_command: str) -> str:
 - {PROTECTED_AGENT_CONFIG}
 - {RESUME_NOTE}
 - Respeite as decisões da pessoa listadas abaixo, se houver.
-- Não faça perguntas; termine com um resumo do que foi corrigido.
+- Não faça perguntas; termine com um resumo do que foi corrigido e da autoreview.
 
-{_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
+{_self_review_section(
+        skills_dir,
+        "o `HEAD` de antes da sua primeira mudança (rode `git rev-parse HEAD` antes de começar e guarde)",
+        f"o plano de correção em `{FIX_PLAN_PATH}`, a análise em `{ANALYSIS_PATH}` e a issue abaixo",
+        test_command,
+    )}{_clarifications_section(request.clarifications)}{_issue_section(request.issue)}"""
 
 
 def build_resolve_conflicts_prompt(
@@ -893,7 +907,10 @@ class SandboxActivities:
         await sandbox.files.write(
             IMPLEMENT_PROMPT_PATH,
             build_implement_prompt(
-                request.issue, request.target.test_command, request.clarifications
+                request.issue,
+                request.target.test_command,
+                request.clarifications,
+                skills_dir=provider.skills_dir,
             ),
         )
         result = await self._run_session_or_checkpoint(
@@ -962,7 +979,10 @@ class SandboxActivities:
         await sandbox.files.write(ANALYSIS_PATH, request.analysis)
         await sandbox.files.write(FIX_PLAN_PATH, request.plan)
         await sandbox.files.write(
-            FIX_PROMPT_PATH, build_fix_prompt(request, request.target.test_command)
+            FIX_PROMPT_PATH,
+            build_fix_prompt(
+                request, request.target.test_command, skills_dir=provider.skills_dir
+            ),
         )
         result = await self._run_session_or_checkpoint(
             session,

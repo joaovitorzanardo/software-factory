@@ -397,7 +397,11 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
 - O `ImplementIssueWorkflow` confere que a issue segue em `In Progress` (senão encerra), checa o
   plano via API do GitHub antes de criar sandbox (sem plano → move para `In Planning`), clona
   `factory/<IDENTIFIER>` (`--depth 50`, para a análise ver o histórico recente), roda o Claude em bypass
-  (`implement_plan`, 30 min, sem retry), roda o `test_command` (`run_tests`; timeout de 10 min =
+  (`implement_plan`, 30 min, sem retry; o prompt termina com a **autoreview**, PER-48: com os testes
+  verdes, a sessão revisa o próprio diff, `git diff <último commit do plano>..HEAD`, sem subagente,
+  pelos critérios do `requesting-code-review/code-reviewer.md` do `skills_dir` do provedor e pelo
+  `SECURITY_CHECKLIST`, o mesmo da lente de segurança; corrige Critical e Important com TDD e deixa
+  os Minor como estão), roda o `test_command` (`run_tests`; timeout de 10 min =
   vermelho) e destrói o sandbox. **Token:** `clone_repo` e `clone_branch` clonam com o token **fora**
   do `origin` (URL autenticada com `$GITHUB_TOKEN` só em `envs=` do comando de clone; depois
   `git remote set-url origin` sem token, também em retry); `commit_plan` e `commit_implementation`
@@ -423,11 +427,15 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
 - **Loop de correção (vermelho):** em vez de falhar, repete analisar → planejar → corrigir → testar
   até ficar verde. Cada sessão tem seu sandbox: análise (`analyze_failure`, skill
   `systematic-debugging`, escreve `analysis.md`, `plan.md` e, se precisar, `question.md` em
-  `/home/user/fix`, fora do repo) e correção (`implement_fix` + `run_tests` + commit). Sessão
+  `/home/user/fix`, fora do repo) e correção (`implement_fix` + `run_tests` + commit; `implement_fix` faz a mesma autoreview, sobre o
+  diff da correção, com BASE = `HEAD` antes da primeira mudança). Sessão
   vermelha faz push de checkpoint `wip: tentativa <n> de <ID> (testes vermelhos)` em
   `factory/<ID>` (sem force push); a PR só abre com verde. Só as `ATTEMPTS_IN_PROMPT = 3` últimas
   tentativas vão para o prompt (análise truncada em 3000 caracteres). Prompts proíbem
-  apagar/pular/enfraquecer testes e mudar o `.factory.toml`.
+  apagar/pular/enfraquecer testes e mudar o `.factory.toml`. **Deploy da autoreview:** mudança só de
+  prompt, que não altera activity nem a sequência dos workflows; não precisa esperar `plan-`,
+  `implement-` ou `review-issue-*` em voo. `implement_review_fix` e `resolve_conflicts` ficam sem
+  autoreview.
 - **Falha de sessão alimenta o loop:** `implement_fix` que falha (erro, timeout) vira tentativa
   vermelha com saída `implement_fix falhou: <msg>`, com checkpoint `wip: ... (correção falhou)` de
   melhor esforço no mesmo sandbox; `analyze_failure` que falha registra a tentativa

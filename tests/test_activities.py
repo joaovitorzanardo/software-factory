@@ -74,7 +74,7 @@ from software_factory.orchestration.failure_signature import (
     failure_signature,
 )
 from software_factory.orchestration.token_store import TokenStore
-from software_factory.providers.codex import CodexProvider
+from software_factory.providers.codex import SKILLS_DIR as CODEX_SKILLS_DIR, CodexProvider
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.orchestration.models import (
     AnalyzeRequest,
@@ -471,7 +471,7 @@ class TestBuildPlanPrompt(unittest.TestCase):
 
 class TestBuildImplementPrompt(unittest.TestCase):
     def test_implement_prompt(self) -> None:
-        prompt = build_implement_prompt(ISSUE, "python -m pytest")
+        prompt = build_implement_prompt(ISSUE, "python -m pytest", skills_dir="/skills")
         self.assertIn("ENG-12", prompt)
         self.assertIn("Adicionar login", prompt)
         self.assertIn("Login com e-mail e senha.", prompt)
@@ -481,24 +481,27 @@ class TestBuildImplementPrompt(unittest.TestCase):
 
     def test_missing_description(self) -> None:
         issue = PlanIssueInput("issue-1", "ENG-12", "Título", None, None)
-        self.assertIn("sem descrição", build_implement_prompt(issue, "make test"))
+        self.assertIn("sem descrição", build_implement_prompt(issue, "make test", skills_dir="/skills"))
 
     def test_implement_prompt_with_clarifications(self) -> None:
         prompt = build_implement_prompt(
-            ISSUE, "make test", (Clarification("Sessão bloqueada", "liberei o arquivo"),)
+            ISSUE,
+            "make test",
+            (Clarification("Sessão bloqueada", "liberei o arquivo"),),
+            skills_dir="/skills",
         )
         self.assertIn("Decisões da pessoa", prompt)
         self.assertIn("liberei o arquivo", prompt)
-        self.assertNotIn("Decisões da pessoa", build_implement_prompt(ISSUE, "make test"))
+        self.assertNotIn("Decisões da pessoa", build_implement_prompt(ISSUE, "make test", skills_dir="/skills"))
 
 
 class TestResumeNote(unittest.TestCase):
     def test_implement_prompt_has_resume_note(self) -> None:
-        self.assertIn(RESUME_NOTE, build_implement_prompt(ISSUE, "pytest"))
+        self.assertIn(RESUME_NOTE, build_implement_prompt(ISSUE, "pytest", skills_dir="/skills"))
 
     def test_fix_prompt_has_resume_note(self) -> None:
         request = FixRequest("sbx-1", ISSUE, "análise", "plano", TARGET)
-        self.assertIn(RESUME_NOTE, build_fix_prompt(request, "pytest"))
+        self.assertIn(RESUME_NOTE, build_fix_prompt(request, "pytest", skills_dir="/skills"))
 
     def test_analyze_prompt_mentions_wip_commits(self) -> None:
         request = AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET)
@@ -550,7 +553,8 @@ class TestFixPrompts(unittest.TestCase):
     def test_fix_prompt(self) -> None:
         prompt = build_fix_prompt(
             FixRequest("sbx-1", ISSUE, "análise", "plano", TARGET,
-                       (Clarification("Usar bcrypt?", "Sim"),)), "python -m pytest")
+                       (Clarification("Usar bcrypt?", "Sim"),)), "python -m pytest",
+            skills_dir="/skills")
         for text in (FIX_PLAN_PATH, ANALYSIS_PATH, "python -m pytest", "git push",
                      "Usar bcrypt?", "apagar, pular ou afrouxar testes"):
             self.assertIn(text, prompt)
@@ -558,7 +562,8 @@ class TestFixPrompts(unittest.TestCase):
 
     def test_fix_prompt_forbids_changing_factory_toml(self) -> None:
         prompt = build_fix_prompt(
-            FixRequest("sbx-1", ISSUE, "análise", "plano", TARGET), "python -m pytest"
+            FixRequest("sbx-1", ISSUE, "análise", "plano", TARGET), "python -m pytest",
+            skills_dir="/skills",
         )
         self.assertIn("`.factory.toml`", prompt)
         self.assertNotIn("TEST_COMMAND", prompt)
@@ -586,6 +591,31 @@ class TestSelfReviewSection(unittest.TestCase):
         self.assertIn("Minor ficam como estão", text)
         self.assertIn(_NO_TEST_TAMPERING, text)
         self.assertIn('seção "Autoreview"', text)
+
+
+class TestSelfReviewPrompts(unittest.TestCase):
+    def implement(self) -> str:
+        return build_implement_prompt(ISSUE, "make test", skills_dir="/skills")
+
+    def fix(self) -> str:
+        return build_fix_prompt(
+            FixRequest("sbx-1", ISSUE, "análise", "plano", TARGET), "make test", skills_dir="/skills"
+        )
+
+    def test_both_prompts_have_self_review_before_issue(self) -> None:
+        for prompt in (self.implement(), self.fix()):
+            self.assertIn("/skills/requesting-code-review/code-reviewer.md", prompt)
+            self.assertLess(prompt.index("## Autoreview"), prompt.index("## Issue ENG-12"))
+
+    def test_implement_prompt_self_review_base_is_plan_commit(self) -> None:
+        prompt = self.implement()
+        self.assertIn("git log -1 --format=%H -- docs/superpowers/plans/ENG-12.md", prompt)
+        self.assertIn("PLAN_OR_REQUIREMENTS: o plano em `docs/superpowers/plans/ENG-12.md`", prompt)
+
+    def test_fix_prompt_self_review_base_is_head_before_fix(self) -> None:
+        prompt = self.fix()
+        self.assertIn("git rev-parse HEAD", prompt)
+        self.assertIn(f"PLAN_OR_REQUIREMENTS: o plano de correção em `{FIX_PLAN_PATH}`", prompt)
 
 
 class TestPermissionModes(unittest.TestCase):
@@ -620,8 +650,10 @@ class TestPermissionModes(unittest.TestCase):
 
     def test_writing_prompts_protect_claude_settings(self) -> None:
         prompts = (
-            build_implement_prompt(ISSUE, "make test"),
-            build_fix_prompt(FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test"),
+            build_implement_prompt(ISSUE, "make test", skills_dir="/skills"),
+            build_fix_prompt(
+                FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test", skills_dir="/skills"
+            ),
             build_resolve_conflicts_prompt(
                 ResolveConflictsRequest("sbx-1", ISSUE, TARGET, "main"), ("a.py",)
             ),
@@ -639,8 +671,10 @@ class TestProviderSelection(unittest.TestCase):
 
     def test_write_prompts_protect_codex_config(self) -> None:
         prompts = (
-            build_implement_prompt(ISSUE, "make test"),
-            build_fix_prompt(FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test"),
+            build_implement_prompt(ISSUE, "make test", skills_dir="/skills"),
+            build_fix_prompt(
+                FixRequest("sbx-1", ISSUE, "a", "p", TARGET), "make test", skills_dir="/skills"
+            ),
             build_resolve_conflicts_prompt(
                 ResolveConflictsRequest("sbx-1", ISSUE, TARGET, "main"), ("a.py",)
             ),
@@ -1632,6 +1666,28 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--permission-mode bypassPermissions", run["cmd"])
         self.assertEqual(run["cwd"], REPO_DIR)
         self.assertTrue(self.heartbeats)
+
+    async def test_implement_plan_prompt_uses_provider_skills_dir(self) -> None:
+        FakeSandbox.instance.commands.stdout = stream(RESULT_EVENT_OK)
+        await self.env.run(self.activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        prompt = FakeSandbox.instance.files.written[IMPLEMENT_PROMPT_PATH]
+        self.assertIn(f"{SKILLS_DEST_DIR}/requesting-code-review/code-reviewer.md", prompt)
+
+    async def test_implement_fix_prompt_uses_provider_skills_dir(self) -> None:
+        self.claude_writes({})
+        await self.env.run(
+            self.activities.implement_fix, FixRequest("sbx-1", ISSUE, "causa", "plano", TARGET)
+        )
+        prompt = FakeSandbox.instance.files.written[FIX_PROMPT_PATH]
+        self.assertIn(f"{SKILLS_DEST_DIR}/requesting-code-review/code-reviewer.md", prompt)
+
+    async def test_implement_plan_prompt_uses_codex_skills_dir(self) -> None:
+        provider = CodexProvider(model="gpt-6.2-sol", repo_dir=REPO_DIR, api_key="ck")
+        activities, env = self.with_store(self.new_store(), provider=provider)
+        FakeSandbox.instance.commands.responses = {"codex exec": CODEX_SESSION_OK}
+        await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        prompt = FakeSandbox.instance.files.written[IMPLEMENT_PROMPT_PATH]
+        self.assertIn(f"{CODEX_SKILLS_DIR}/requesting-code-review/code-reviewer.md", prompt)
 
     async def test_implement_plan_error_result(self) -> None:
         FakeSandbox.instance.commands.stdout = stream(
