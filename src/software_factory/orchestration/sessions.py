@@ -38,6 +38,8 @@ with workflow.unsafe.imports_passed_through():
         ResolveConflictsRequest,
         RunTestsRequest,
         SessionResult,
+        StageSpend,
+        StageSpendRequest,
         StopSessionRequest,
         SyncResult,
         TestRunResult,
@@ -56,6 +58,8 @@ with workflow.unsafe.imports_passed_through():
         usage_limit_step,
     )
     from software_factory.providers.base import parse_usage_limit
+    from software_factory.orchestration.budget import budget_label, budget_question, over_budget
+    from software_factory.orchestration.token_usage import stage_for_workflow
 
 T = TypeVar("T")
 
@@ -72,6 +76,9 @@ ANSWER_POLL_INTERVAL = timedelta(hours=1)
 # Checagem de status no loop e na espera: tentativas ilimitadas, para uma instabilidade do
 # Linear não derrubar dias de espera. ApplicationError não retentável ainda falha o workflow.
 STATUS_CHECK_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=5))
+# Leitura do gasto da execução (orçamento, PER-49): melhor esforço, falha não derruba a sessão.
+STAGE_SPEND_TIMEOUT = timedelta(seconds=30)
+STAGE_SPEND_RETRY = RetryPolicy(maximum_attempts=3)
 ANALYSIS_CAP = 3000
 # Rótulo curto da pergunta de travamento nas clarificações (o comentário leva o texto inteiro).
 STUCK_QUESTION = (
@@ -212,6 +219,8 @@ class SessionWorkflow:
         self._answer: str | None = None
         # Preenchido pelo `run` da subclasse (resolve_target) antes de qualquer sessão.
         self._target: RepoTarget | None = None
+        # Blocos de orçamento liberados (PER-49): cada resposta à pergunta de orçamento soma um.
+        self._budget_blocks = 1
 
     @property
     def target(self) -> RepoTarget:
@@ -460,6 +469,9 @@ class SessionWorkflow:
         provedor elegível, repete já (failover), sem aviso e sem contar. Sem nenhum, espera o
         menor reset (conta no teto) ou, se algum bloqueado não informou reset, espera em
         intervalos de `CREDIT_RETRY_INTERVAL` sem teto e com um aviso só por pausa.
+
+        Orçamento (PER-49): antes de cada execução de `body`, inclusive as repetições, confere o
+        gasto da execução do workflow e pergunta no Linear se passou do limite (`_check_budget`).
         None = a issue saiu de `state` durante a pergunta ou a espera (parou)."""
         counts: dict[str, int] = {}
         credit_paused = False
@@ -467,6 +479,11 @@ class SessionWorkflow:
         # nele, o limite não chegou ao banco (gravação falhou) e repetir seria um loop sem espera.
         failed_over_from: str | None = None
         while True:
+            if not await self._check_budget(issue, state):
+                workflow.logger.info(
+                    "%s saiu de %s durante a pergunta de orçamento; para", issue.identifier, state
+                )
+                return None
             try:
                 return await body()
             except SessionInterruption as interruption:
@@ -535,6 +552,45 @@ class SessionWorkflow:
                         "%s saiu de %s durante a espera; para", issue.identifier, state
                     )
                     return None
+
+    async def _check_budget(self, issue: PlanIssueInput, state: str | None) -> bool:
+        """Orçamento da etapa (PER-49): lê o gasto desta execução e, se passou de
+        `limite × blocos`, pergunta no Linear; cada resposta libera mais um bloco e confere de
+        novo (uma sessão pode ter estourado mais de um). Falha ao ler o gasto só gera warning.
+        False = a issue saiu de `state` durante a pergunta (parar)."""
+        if state is None or self._target is None:
+            return True
+        info = workflow.info()
+        found = stage_for_workflow(info.workflow_id)
+        budget = self._target.budget
+        if found is None or not budget.enabled_for(found[0]):
+            return True
+        stage = found[0]
+        while True:
+            try:
+                spend: StageSpend = await workflow.execute_activity(
+                    "stage_spend",
+                    StageSpendRequest(info.workflow_id, info.run_id),
+                    start_to_close_timeout=STAGE_SPEND_TIMEOUT,
+                    retry_policy=STAGE_SPEND_RETRY,
+                    result_type=StageSpend,
+                )
+            except ActivityError as error:
+                if is_cancellation(error):
+                    raise
+                workflow.logger.warning(
+                    "%s: não li o orçamento da etapa (%s); segue sem a trava",
+                    issue.identifier,
+                    error.cause or error,
+                )
+                return True
+            if not over_budget(spend, budget, stage, self._budget_blocks):
+                return True
+            question = budget_question(spend, budget, stage, self._budget_blocks, state)
+            label = budget_label(spend, budget, stage)
+            if not await self._ask(issue, question, state, label=label):
+                return False
+            self._budget_blocks += 1
 
     async def _count_interruption(
         self,

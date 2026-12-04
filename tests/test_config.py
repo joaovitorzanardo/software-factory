@@ -7,7 +7,7 @@ from unittest import mock
 from cryptography.fernet import Fernet
 
 from software_factory.config import FactorySettings, Settings
-from software_factory.orchestration.models import SplitLimits
+from software_factory.orchestration.models import SplitLimits, StageBudget
 from software_factory.providers.base import SessionKind
 
 BASE = {
@@ -49,6 +49,28 @@ class TestProviderSettings(unittest.TestCase):
                     self.load(FACTORY_SPLIT_MAX_TASKS=raw)
         with self.assertRaisesRegex(RuntimeError, "FACTORY_SPLIT_MAX_FILES"):
             self.load(FACTORY_SPLIT_MAX_FILES="2.5")
+
+    def test_budget_default(self) -> None:
+        self.assertEqual(self.load().budget, StageBudget(1.0, 2.0, 5.0, 0.5))
+
+    def test_budget_from_env(self) -> None:
+        settings = self.load(
+            FACTORY_BUDGET_PLAN_USD="0",
+            FACTORY_BUDGET_IMPLEMENT_USD="3.5",
+            FACTORY_BUDGET_REVIEW_USD=" 10 ",
+            FACTORY_BUDGET_WINDOW_PERCENT="40",
+        )
+        self.assertEqual(settings.budget, StageBudget(0.0, 3.5, 10.0, 0.4))
+
+    def test_budget_invalid_fails(self) -> None:
+        for raw in ("abc", "-1", "101", ""):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(RuntimeError, "FACTORY_BUDGET_WINDOW_PERCENT"):
+                    self.load(FACTORY_BUDGET_WINDOW_PERCENT=raw)
+        for raw in ("abc", "-1", "nan", "inf"):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(RuntimeError, "FACTORY_BUDGET_REVIEW_USD"):
+                    self.load(FACTORY_BUDGET_REVIEW_USD=raw)
 
     def test_model_maps(self) -> None:
         settings = self.load()

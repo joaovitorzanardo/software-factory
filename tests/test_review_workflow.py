@@ -39,6 +39,9 @@ from software_factory.orchestration.models import (
     ReviewResult,
     RunTestsRequest,
     SessionResult,
+    StageBudget,
+    StageSpend,
+    StageSpendRequest,
     StopSessionRequest,
     TestRunResult,
     UsageReportRequest,
@@ -114,8 +117,11 @@ class FakeReviewActivities(ProviderState):
         hang_review_times: int = 0,
         config: tuple[str, str | None, bool] = ("claude", None, False),
         limited: dict[str, timedelta | None] | None = None,
+        spends: list[StageSpend] | None = None,
     ) -> None:
         self.init_providers(config, limited)
+        # Gasto devolvido por cada stage_spend, em ordem; esgotados, StageSpend().
+        self.spends = list(spends or [])
         self._current = "claude"
         # Primeiras execuções de review_pull / implement_review_fix que batem o limite de uso.
         self.review_usage_limit_times = review_usage_limit_times
@@ -191,6 +197,11 @@ class FakeReviewActivities(ProviderState):
         if self.repo_problem:
             return RepoResolution(problem=self.repo_problem)
         return RepoResolution(target=self.target)
+
+    @activity.defn(name="stage_spend")
+    async def stage_spend(self, request: StageSpendRequest) -> StageSpend:
+        self.calls.append("stage_spend")
+        return self.spends.pop(0) if self.spends else StageSpend()
 
     @activity.defn(name="pull_request_info")
     async def pull_request_info(self, request: BranchRequest) -> PullInfo | None:
@@ -365,6 +376,7 @@ def activities(fake: FakeReviewActivities) -> list:
         fake.token_usage_report,
         fake.upsert_comment,
         fake.provider_availability,
+        fake.stage_spend,
     ]
 
 
@@ -469,6 +481,24 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(fake.moves[-1].from_state, "In Review")
         self.assertEqual(fake.merge_requests, [MergeRequest("ENG-12", ISSUE.title, 7, "sha-1", TARGET)])
         self.assertEqual(fake.review_requests[0].base_sha, PULL.base_sha)
+
+    async def test_budget_asks_in_review(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Um bug.", (finding("fix", "bug"),))],
+            target=RepoTarget("acme/app", "pytest", budget=StageBudget(review_usd=5.0)),
+            # Antes da 1ª review, da correção e da 2ª review.
+            spends=[StageSpend(1.0), StageSpend(2.0), StageSpend(5.5)],
+            answers=["pode revisar"],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ReviewResult("ENG-12", "merged", PR_URL))
+        [question] = fake.questions
+        self.assertIn("Review", question.body)
+        self.assertIn("US$ 5,50", question.body)
+        asked = fake.calls.index("post_comment")
+        reviews = [i for i, call in enumerate(fake.calls) if call == "review_pull"]
+        self.assertLess(reviews[0], asked)
+        self.assertLess(asked, reviews[1])
 
     async def test_target_reaches_review_activities(self) -> None:
         fix = finding("fix", "bug")

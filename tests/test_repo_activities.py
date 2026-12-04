@@ -9,6 +9,7 @@ from software_factory.orchestration.models import (
     RepoResolution,
     RepoTarget,
     SplitLimits,
+    StageBudget,
 )
 from software_factory.orchestration.repo_activities import RepoActivities
 
@@ -55,6 +56,7 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
         clients_error: ApplicationError | None = None,
         confirm_sensitive_files: bool = True,
         split_limits: SplitLimits = SplitLimits(),
+        budget: StageBudget = StageBudget(),
     ) -> RepoResolution:
         self.client = FakeClient(config, client_error)
         self.requested: list[str] = []
@@ -74,6 +76,7 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
             clients,  # type: ignore[arg-type]
             confirm_sensitive_files,
             split_limits,
+            budget,
         )
         return await ActivityEnvironment().run(activities.resolve_repo, ISSUE)
 
@@ -88,6 +91,11 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
     async def test_split_limits_come_from_worker(self):
         result = await self.resolve(project("https://github.com/acme/app"), split_limits=SplitLimits(3, 9))
         self.assertEqual(result.target.split_limits, SplitLimits(3, 9))
+
+    async def test_budget_comes_from_worker(self):
+        budget = StageBudget(1.0, 2.0, 5.0, 0.5)
+        result = await self.resolve(project("https://github.com/acme/app"), budget=budget)
+        self.assertEqual(result.target.budget, budget)
 
     async def test_factory_toml_cannot_turn_off_confirmation(self):
         config = 'test_command = "pytest"\nconfirm_sensitive_files = false\n'

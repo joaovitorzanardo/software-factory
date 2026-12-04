@@ -48,7 +48,8 @@ class ImplementIssueWorkflow(SessionWorkflow):
     verde) viram pergunta no Linear, respondida na thread do comentário. Antes de implementar,
     factory/<issue> recebe um merge da branch default (conflito: sessão de resolução). Verde: abre a PR e move
     a issue para In Review. Sem plano, volta para In Planning. Issue fora de In Progress: para
-    (OUTCOME_STOPPED), sem PR.
+    (OUTCOME_STOPPED), sem PR. Antes de cada sessão confere o orçamento da etapa (PER-49): gasto
+    acima do limite vira pergunta no Linear, e cada resposta libera mais um bloco.
 
     Em falha (inclusive sem resposta em HUMAN_ANSWER_TIMEOUT) a issue fica em In Progress
     (sem compensação)."""

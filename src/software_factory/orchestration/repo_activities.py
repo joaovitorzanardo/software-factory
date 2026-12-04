@@ -8,6 +8,7 @@ from software_factory.orchestration.models import (
     RepoResolution,
     RepoTarget,
     SplitLimits,
+    StageBudget,
 )
 from software_factory.orchestration.repos import (
     FACTORY_CONFIG_PATH,
@@ -35,12 +36,14 @@ class RepoActivities:
         clients: GitHubClients,
         confirm_sensitive_files: bool = True,
         split_limits: SplitLimits = SplitLimits(),
+        budget: StageBudget = StageBudget(),
     ) -> None:
         self.linear = linear
         self.clients = clients
         # Do ambiente do worker; o `.factory.toml` do repo alvo não muda isso.
         self.confirm_sensitive_files = confirm_sensitive_files
         self.split_limits = split_limits
+        self.budget = budget
 
     @activity.defn
     async def resolve_repo(self, issue: PlanIssueInput) -> RepoResolution:
@@ -79,6 +82,7 @@ class RepoActivities:
                 test_command=test_command,
                 confirm_sensitive_files=self.confirm_sensitive_files,
                 split_limits=self.split_limits,
+                budget=self.budget,
             )
         )
 

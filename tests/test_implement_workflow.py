@@ -42,10 +42,14 @@ from software_factory.orchestration.models import (
     RepoTarget,
     RunTestsRequest,
     SessionResult,
+    StageBudget,
+    StageSpend,
+    StageSpendRequest,
     StopSessionRequest,
     TestRunResult,
     UsageReportRequest,
 )
+from software_factory.orchestration.budget import budget_label
 from tests.temporal_env import SharedTemporalTestCase
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
@@ -58,6 +62,7 @@ ISSUE = PlanIssueInput(
 )
 PR_URL = "https://github.com/acme/app/pull/7"
 TARGET = RepoTarget("acme/app", "pytest")
+BUDGET_TARGET = RepoTarget("acme/app", "pytest", budget=StageBudget(implement_usd=2.0))
 # Execução "travada" (sem heartbeat) por mais que o heartbeat timeout de 300 ms dos testes.
 HANG_S = 3
 
@@ -101,8 +106,16 @@ class FakeActivities(ProviderState):
         resolve_usage_limit_times: int = 0,
         config: tuple[str, str | None, bool] = ("claude", None, False),
         limited: dict[str, timedelta | None] | None = None,
+        target: RepoTarget = TARGET,
+        spends: list[StageSpend] | None = None,
+        fail_spend: bool = False,
     ) -> None:
         self.init_providers(config, limited)
+        self.target = target
+        # Gasto devolvido por cada stage_spend, em ordem; esgotados, StageSpend().
+        self.spends = list(spends or [])
+        self.fail_spend = fail_spend
+        self.spend_requests: list[StageSpendRequest] = []
         self._current = "claude"
         self.resolve_usage_limit_times = resolve_usage_limit_times
         # Primeiras execuções de implement_plan / implement_fix que batem o limite de uso
@@ -214,7 +227,15 @@ class FakeActivities(ProviderState):
         self.calls.append("resolve_repo")
         if self.repo_problem:
             return RepoResolution(problem=self.repo_problem)
-        return RepoResolution(target=TARGET)
+        return RepoResolution(target=self.target)
+
+    @activity.defn(name="stage_spend")
+    async def stage_spend(self, request: StageSpendRequest) -> StageSpend:
+        self.calls.append("stage_spend")
+        self.spend_requests.append(request)
+        if self.fail_spend:
+            raise ApplicationError("banco fora", non_retryable=True)
+        return self.spends.pop(0) if self.spends else StageSpend()
 
     @activity.defn(name="plan_exists")
     async def plan_exists(self, request: BranchRequest) -> bool:
@@ -401,6 +422,7 @@ def activities(fake: FakeActivities) -> list:
         fake.token_usage_report,
         fake.upsert_comment,
         fake.provider_availability,
+        fake.stage_spend,
     ]
 
 
@@ -645,6 +667,72 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
                 ),
             ),
         )
+
+    def _questions(self, fake: FakeActivities) -> list[int]:
+        """Índices, em `fake.calls`, dos post_comment que são perguntas."""
+        posts = [i for i, call in enumerate(fake.calls) if call == "post_comment"]
+        asked = [c for c in fake.comments]
+        return [i for i, c in zip(posts, asked) if "precisa de uma decisão" in c.body]
+
+    async def test_budget_asks_before_session_and_answer_releases_block(self) -> None:
+        spends = [StageSpend(0.5), StageSpend(2.1), StageSpend(2.2), StageSpend(2.3)]
+        fake = FakeActivities(
+            target=BUDGET_TARGET, red_runs=1, spends=spends, answers=["pode seguir"]
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        [question] = self._questions(fake)
+        self.assertIn("US$ 2,10", fake.comments[0].body)
+        self.assertIn("US$ 2,00", fake.comments[0].body)
+        sandboxes = [i for i, call in enumerate(fake.calls) if call == "create_sandbox"]
+        self.assertLess(sandboxes[0], question)
+        self.assertLess(question, sandboxes[1])
+        self.assertEqual(
+            fake.analyze_requests[0].clarifications[0],
+            Clarification(
+                budget_label(StageSpend(2.1), BUDGET_TARGET.budget, "implement"), "pode seguir"
+            ),
+        )
+        self.assertEqual(fake.calls.count("stage_spend"), 4)
+
+    async def test_budget_asks_again_when_one_block_is_not_enough(self) -> None:
+        fake = FakeActivities(
+            target=BUDGET_TARGET,
+            spends=[StageSpend(5.0), StageSpend(5.0)],
+            answers=["a", "b"],
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        first, second = self._questions(fake)
+        self.assertNotIn("create_sandbox", fake.calls[first:second])
+        self.assertIn("US$ 6,00", fake.comments[1].body)
+        self.assertEqual(fake.sandboxes_created, 1)
+
+    async def test_budget_question_stops_when_issue_leaves(self) -> None:
+        fake = FakeActivities(
+            target=BUDGET_TARGET, spends=[StageSpend(3.0)], stop_after_checks=0
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "stopped"))
+        self.assertEqual(fake.sandboxes_created, 0)
+
+    async def test_budget_reads_current_run(self) -> None:
+        fake = FakeActivities(target=BUDGET_TARGET)
+        await self.run_workflow(fake)
+        request = fake.spend_requests[0]
+        self.assertTrue(request.workflow_id.startswith("implement-issue-"))
+        self.assertNotEqual(request.run_id, "")
+
+    async def test_disabled_budget_skips_activity(self) -> None:
+        fake = FakeActivities()
+        await self.run_workflow(fake)
+        self.assertNotIn("stage_spend", fake.calls)
+
+    async def test_budget_read_failure_does_not_block(self) -> None:
+        fake = FakeActivities(target=BUDGET_TARGET, fail_spend=True)
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ImplementResult("ENG-12", "pr_opened", PR_URL))
+        self.assertIn("implement_plan", fake.calls)
 
     async def test_failed_fix_session_feeds_the_loop(self) -> None:
         fake = FakeActivities(red_runs=1, fail_fix_times=1)
