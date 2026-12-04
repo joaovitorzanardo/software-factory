@@ -40,6 +40,9 @@ from software_factory.orchestration.activities import (
     CONFLICTS_ACCESS,
     FIX_ACCESS,
     IMPLEMENT_ACCESS,
+    SECURITY_CHECKLIST,
+    _NO_TEST_TAMPERING,
+    _self_review_section,
     build_analyze_prompt,
     build_fix_prompt,
     build_implement_prompt,
@@ -559,6 +562,30 @@ class TestFixPrompts(unittest.TestCase):
         )
         self.assertIn("`.factory.toml`", prompt)
         self.assertNotIn("TEST_COMMAND", prompt)
+
+
+class TestSelfReviewSection(unittest.TestCase):
+    def section(self) -> str:
+        return _self_review_section("/skills", "<base>", "<requisitos>", "make test")
+
+    def test_self_review_section_uses_lens_template_without_subagent(self) -> None:
+        text = self.section()
+        self.assertIn("## Autoreview", text)
+        self.assertIn("/skills/requesting-code-review/code-reviewer.md", text)
+        self.assertIn("sem despachar subagente", text)
+        self.assertIn("BASE_SHA: <base>", text)
+        self.assertIn("PLAN_OR_REQUIREMENTS: <requisitos>", text)
+        self.assertIn("make test", text)
+        for line in SECURITY_CHECKLIST.splitlines():
+            self.assertIn(line, text)
+
+    def test_self_review_section_rules(self) -> None:
+        text = self.section()
+        self.assertIn("uma passada só", text)
+        self.assertIn("Critical ou Important", text)
+        self.assertIn("Minor ficam como estão", text)
+        self.assertIn(_NO_TEST_TAMPERING, text)
+        self.assertIn('seção "Autoreview"', text)
 
 
 class TestPermissionModes(unittest.TestCase):

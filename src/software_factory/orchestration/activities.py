@@ -2,6 +2,7 @@ import asyncio
 import functools
 import re
 import shlex
+import textwrap
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -220,6 +221,38 @@ _NO_TEST_TAMPERING = (
     "Proibido apagar, pular ou afrouxar testes (nada de `skip`, `xfail`, remover asserts) "
     "e proibido mudar o `.factory.toml`: a correção tem de estar no código, não nos testes."
 )
+
+SECURITY_CHECKLIST = """- injeção (shell, SQL, template);
+- segredos em código ou em log;
+- validação de entrada vinda de fora (webhook, HTTP, arquivo, variável de ambiente);
+- path traversal;
+- SSRF;
+- desserialização insegura;
+- autenticação e autorização;
+- dependência nova (necessária? confiável? versão fixada?);
+- testes apagados, pulados ou afrouxados (`skip`, `xfail`, asserts removidos, comando de testes alterado)."""
+
+
+def _self_review_section(skills_dir: str, base: str, requirements: str, test_command: str) -> str:
+    checklist = textwrap.indent(SECURITY_CHECKLIST, "   ")
+    return f"""## Autoreview (depois dos testes verdes)
+
+Com os testes verdes, antes de terminar, revise o seu próprio trabalho **uma passada só**, com os
+mesmos critérios da review automática que a PR vai ter:
+
+1. Leia `{skills_dir}/requesting-code-review/code-reviewer.md` e faça **você mesmo** a review
+   descrita no prompt do template, **sem despachar subagente**, sobre `git diff <BASE>..HEAD`.
+   Preencha os placeholders assim:
+   - DESCRIPTION: a issue abaixo.
+   - PLAN_OR_REQUIREMENTS: {requirements}.
+   - BASE_SHA: {base}.
+   - HEAD_SHA: `HEAD`.
+2. No mesmo diff, confira o checklist de segurança:
+{checklist}
+3. Corrija cada achado Critical ou Important com TDD, rode `{test_command}` até ficar verde de novo
+   e faça commit local. Achados Minor ficam como estão. {_NO_TEST_TAMPERING}
+4. Não revise de novo depois de corrigir: é uma passada só.
+5. No resumo final, inclua a seção "Autoreview": os achados (ou "nenhum") e o que foi corrigido."""
 
 
 def _fence(text: str) -> str:

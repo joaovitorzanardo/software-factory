@@ -1,6 +1,7 @@
 """Prompts da review automática (lentes, triagem e correção) e o parser do review.json."""
 
 import json
+import textwrap
 from typing import Any
 
 from temporalio.exceptions import ApplicationError
@@ -13,6 +14,7 @@ from software_factory.orchestration.activities import (
     PROTECTED_AGENT_CONFIG,
     READ_ONLY_REPO_NOTE,
     REPO_DIR,
+    SECURITY_CHECKLIST,
     plan_path,
 )
 from software_factory.orchestration.models import (
@@ -116,22 +118,14 @@ def build_correctness_prompt(request: ReviewRequest, skills_dir: str) -> str:
 
 
 def build_security_prompt(request: ReviewRequest) -> str:
+    checklist = textwrap.indent(SECURITY_CHECKLIST, "   ")
     return f"""Faça a review de segurança da PR da issue abaixo.
 
 {_REPO_LOCATION}
 
 1. Revise o diff `git diff {request.base_sha}..HEAD` (e o código ao redor, quando
    precisar). Checklist:
-   - injeção (shell, SQL, template);
-   - segredos em código ou em log;
-   - validação de entrada vinda de fora (webhook, HTTP, arquivo, variável de ambiente);
-   - path traversal;
-   - SSRF;
-   - desserialização insegura;
-   - autenticação e autorização;
-   - dependência nova (necessária? confiável? versão fixada?);
-   - testes apagados, pulados ou afrouxados (`skip`, `xfail`, asserts removidos, comando de
-     testes alterado).
+{checklist}
 2. {_READ_ONLY}
 3. Salve o relatório em `{SECURITY_PATH}`, com as seções Critical / Important / Minor e, em cada
    item, `arquivo:linha`, o que está errado, por que importa e como corrigir. Seção sem achados

@@ -4,7 +4,7 @@ from typing import Any
 
 from temporalio.exceptions import ApplicationError
 
-from software_factory.orchestration.activities import _fence
+from software_factory.orchestration.activities import SECURITY_CHECKLIST, _fence
 from software_factory.orchestration.models import (
     Clarification,
     PlanIssueInput,
@@ -195,6 +195,13 @@ class TestReviewPrompts(unittest.TestCase):
         self.assertIn(f"{BASE_SHA}..HEAD", prompt)
         self.assertIn(SECURITY_PATH, prompt)
         self.assertIn("SSRF", prompt)
+
+    def test_security_prompt_uses_shared_checklist(self) -> None:
+        prompt = build_security_prompt(ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET))
+        for line in SECURITY_CHECKLIST.splitlines():
+            self.assertIn(line, prompt)
+        self.assertIn("SSRF", SECURITY_CHECKLIST)
+        self.assertIn("afrouxados", SECURITY_CHECKLIST)
 
     def test_review_fix_prompt_forbids_test_tampering_and_push(self) -> None:
         request = ReviewFixRequest(
