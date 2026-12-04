@@ -1,3 +1,7 @@
+import dataclasses
+import os
+import sqlite3
+import tempfile
 import unittest
 from typing import Any
 
@@ -16,6 +20,7 @@ from software_factory.orchestration.models import (
     RollbackResult,
     SyncResult,
 )
+from software_factory.orchestration.token_store import TokenStore
 
 PLAN = "docs/superpowers/plans/ENG-12.md"
 LINEAR_URL = "https://linear.app/acme/issue/ENG-12"
@@ -97,7 +102,11 @@ class FakeGitHubClient:
         return "https://github.com/acme/app/pull/8"
 
 
-def github(client: FakeGitHubClient, repos: list[str] | None = None) -> GitHubActivities:
+def github(
+    client: FakeGitHubClient,
+    repos: list[str] | None = None,
+    token_store: TokenStore | None = None,
+) -> GitHubActivities:
     """GitHubActivities cujo `clients` devolve sempre `client` e registra o repo pedido."""
 
     async def clients(repo: str) -> Any:
@@ -105,7 +114,7 @@ def github(client: FakeGitHubClient, repos: list[str] | None = None) -> GitHubAc
             repos.append(repo)
         return client
 
-    return GitHubActivities(clients)
+    return GitHubActivities(clients, token_store=token_store)
 
 
 class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
@@ -278,6 +287,61 @@ class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
         )
         client.pull_after_merge_attempt = self.merge_pull_data(head={"sha": "newer"})
         self.assertEqual(await self.merge(client), MergeResult(False, head_changed=True))
+
+    async def merge_with_store(self, client: FakeGitHubClient) -> tuple[MergeResult, TokenStore]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = TokenStore(os.path.join(tmp.name, "tokens.db"))
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, workflow_id="review-issue-abc")
+        activities = github(client, token_store=store)
+        return await env.run(activities.merge_pull_request, self.merge_request()), store
+
+    def merges(self, store: TokenStore) -> list[tuple[str, str]]:
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        return conn.execute("SELECT issue_id, identifier FROM issue_merges").fetchall()
+
+    async def test_merge_records_issue_merge(self) -> None:
+        client = FakeGitHubClient(pull=self.merge_pull_data())
+        result, store = await self.merge_with_store(client)
+        self.assertEqual(result, MergeResult(True))
+        self.assertEqual(self.merges(store), [("abc", "ENG-12")])
+
+    async def test_already_merged_records_issue_merge(self) -> None:
+        client = FakeGitHubClient(pull=self.merge_pull_data(merged=True, state="closed"))
+        result, store = await self.merge_with_store(client)
+        self.assertEqual(result, MergeResult(True))
+        self.assertEqual(self.merges(store), [("abc", "ENG-12")])
+
+    async def test_merge_refused_does_not_record(self) -> None:
+        for pull in (
+            self.merge_pull_data(head={"sha": "other"}),
+            self.merge_pull_data(state="closed"),
+        ):
+            with self.subTest(pull=pull):
+                result, store = await self.merge_with_store(FakeGitHubClient(pull=pull))
+                self.assertFalse(result.merged)
+                self.assertEqual(self.merges(store), [])
+
+    async def test_merge_ignores_store_failure(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = TokenStore(os.path.join(tmp.name, "tokens.db"))
+        calls: list[str] = []
+
+        def broken(issue_id: str, identifier: str, recorded_at: str) -> None:
+            calls.append(issue_id)
+            raise sqlite3.OperationalError("database is locked")
+
+        store.record_merge = broken  # type: ignore[method-assign]
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, workflow_id="review-issue-abc")
+        client = FakeGitHubClient(pull=self.merge_pull_data())
+        activities = github(client, token_store=store)
+        result = await env.run(activities.merge_pull_request, self.merge_request())
+        self.assertEqual(result, MergeResult(True))
+        self.assertEqual(calls, ["abc"])
 
     async def test_client_per_target_repo(self) -> None:
         repos: list[str] = []

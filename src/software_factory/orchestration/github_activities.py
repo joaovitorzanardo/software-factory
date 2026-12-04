@@ -1,3 +1,6 @@
+import asyncio
+from datetime import UTC, datetime
+
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -15,6 +18,8 @@ from software_factory.orchestration.models import (
     RollbackResult,
     SyncResult,
 )
+from software_factory.orchestration.token_store import TokenStore
+from software_factory.orchestration.token_usage import stage_for_workflow
 
 
 def pull_request_body(request: PullRequestRequest) -> str:
@@ -28,8 +33,22 @@ def pull_request_body(request: PullRequestRequest) -> str:
 class GitHubActivities:
     """Um `GitHubClient` por chamada, para o repo do `target` da requisição."""
 
-    def __init__(self, clients: GitHubClients) -> None:
+    def __init__(self, clients: GitHubClients, token_store: TokenStore | None = None) -> None:
         self.clients = clients
+        self.token_store = token_store
+
+    async def _record_merge(self, identifier: str) -> None:
+        """Marca a issue do workflow como mergeada (KPIs da PER-45); nunca levanta."""
+        if self.token_store is None:
+            return
+        try:
+            stage = stage_for_workflow(activity.info().workflow_id)
+            if stage is None:
+                return
+            recorded_at = datetime.now(UTC).isoformat()
+            await asyncio.to_thread(self.token_store.record_merge, stage[1], identifier, recorded_at)
+        except Exception:
+            activity.logger.warning("falha ao gravar o merge da issue", exc_info=True)
 
     @activity.defn
     async def plan_exists(self, request: BranchRequest) -> bool:
@@ -107,6 +126,7 @@ class GitHubActivities:
         client = await self.clients(request.target.repo)
         pull = await client.get_pull(request.number)
         if pull.get("merged"):
+            await self._record_merge(request.identifier)
             return MergeResult(True)
         if pull.get("state") == "closed":
             return MergeResult(False, reason="PR fechada sem merge")
@@ -121,6 +141,7 @@ class GitHubActivities:
         title = f"{request.identifier}: {request.title} (#{request.number})"
         merged, message = await client.merge_pull(request.number, request.head_sha, title)
         if merged:
+            await self._record_merge(request.identifier)
             return MergeResult(True)
         # 409 = head mudou entre o get_pull e o merge; 405 = recusa por outro motivo.
         current = await client.get_pull(request.number)

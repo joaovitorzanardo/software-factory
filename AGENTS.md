@@ -16,6 +16,7 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 | Worker | `software-factory-worker` |
 | Servidor de webhooks | `software-factory` |
 | Provedores/credenciais | `software-factory-providers show` |
+| KPIs de consumo | `software-factory-kpis` |
 | Tudo em containers | `docker compose up --build` |
 
 ## External References

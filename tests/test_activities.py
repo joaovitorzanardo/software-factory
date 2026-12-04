@@ -1789,6 +1789,56 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute("SELECT provider FROM sessions").fetchone()[0], "claude")
 
+    def kind_and_round(self, store: TokenStore) -> list[tuple[str | None, int | None]]:
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        return conn.execute("SELECT session_kind, round FROM sessions ORDER BY rowid").fetchall()
+
+    async def test_records_session_kind_without_round(self) -> None:
+        store = self.new_store()
+        FakeSandbox.instance.commands.stdout = stream(
+            INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK
+        )
+        activities, env = self.with_store(store)
+        await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+        self.assertEqual(self.kind_and_round(store), [("implement", None)])
+
+    async def test_fix_records_attempt_as_round(self) -> None:
+        store = self.new_store()
+        FakeSandbox.instance.commands.stdout = stream(
+            INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK
+        )
+        activities, env = self.with_store(store)
+        await env.run(
+            activities.implement_fix, FixRequest("sbx-1", ISSUE, "a", "p", TARGET, attempt=3)
+        )
+        await env.run(activities.implement_fix, FixRequest("sbx-1", ISSUE, "a", "p", TARGET))
+        self.assertEqual(self.kind_and_round(store), [("fix", 3), ("fix", None)])
+
+    async def test_analyze_round_uses_last_attempt_number(self) -> None:
+        store = self.new_store()
+        FakeSandbox.instance.commands.stdout = stream(
+            INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK
+        )
+        files = FakeSandbox.instance.files
+
+        def on_run(cmd: str) -> None:
+            if "claude -p" in cmd:
+                files.written.update({ANALYSIS_PATH: "causa", FIX_PLAN_PATH: "plano"})
+
+        FakeSandbox.instance.commands.on_run = on_run
+        activities, env = self.with_store(store)
+        # O workflow manda só as últimas tentativas: a rodada é o número absoluto, não o tamanho.
+        attempts = (FixAttempt(4, "a", "FAILED"), FixAttempt(5, "b", "FAILED"))
+        await env.run(
+            activities.analyze_failure,
+            AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET, attempts=attempts),
+        )
+        await env.run(
+            activities.analyze_failure, AnalyzeRequest("sbx-1", ISSUE, "FAILED", TARGET)
+        )
+        self.assertEqual(self.kind_and_round(store), [("analyze", 6), ("analyze", 1)])
+
     async def test_records_usage_when_session_times_out(self) -> None:
         store = self.new_store()
         FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, ASSISTANT_EVENT)

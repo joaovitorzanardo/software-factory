@@ -333,6 +333,9 @@ class FixRequest:
     plan: str
     target: RepoTarget
     clarifications: tuple[Clarification, ...] = ()
+    # Tentativa de correção (1, 2, ...): rodada da sessão no banco de tokens (PER-45). 0 = payload
+    # de antes do deploy, grava rodada nula.
+    attempt: int = 0
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,5 @@
-"""Persistência em SQLite do uso de tokens por sessão do Claude, agregado por issue e etapa."""
+"""Persistência em SQLite do uso de tokens por sessão de IA (qualquer provedor), agregado por issue e
+etapa, com o tipo e a rodada de cada sessão, as decisões de cada rodada de review e os merges."""
 
 import dataclasses
 from contextlib import closing
@@ -17,7 +18,7 @@ from software_factory.orchestration.token_usage import (
 )
 from software_factory.storage import connect
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
@@ -25,12 +26,20 @@ CREATE TABLE IF NOT EXISTS sessions(
     workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, recorded_at TEXT,
     model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
     cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL,
-    provider TEXT NOT NULL DEFAULT 'claude', failover_from TEXT);
+    provider TEXT NOT NULL DEFAULT 'claude', failover_from TEXT,
+    session_kind TEXT, round INTEGER);
 CREATE TABLE IF NOT EXISTS session_windows(
     session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
     provider TEXT NOT NULL DEFAULT 'claude',
     PRIMARY KEY (session_key, resets_at));
 CREATE INDEX IF NOT EXISTS sessions_issue ON sessions(issue_id);
+CREATE TABLE IF NOT EXISTS review_rounds(
+    issue_id TEXT NOT NULL, workflow_id TEXT, run_id TEXT, round INTEGER, recorded_at TEXT,
+    fix INTEGER, ask INTEGER, issue INTEGER, note INTEGER, reject INTEGER,
+    PRIMARY KEY (workflow_id, run_id, round));
+CREATE INDEX IF NOT EXISTS review_rounds_issue ON review_rounds(issue_id);
+CREATE TABLE IF NOT EXISTS issue_merges(
+    issue_id TEXT PRIMARY KEY, identifier TEXT, recorded_at TEXT);
 """
 
 
@@ -47,6 +56,24 @@ class SessionRecord:
     usage: SessionUsage
     provider: str
     failover_from: str | None = None  # primário pulado por limite (PER-41)
+    kind: str | None = None  # SessionKind da sessão (PER-45); None = desconhecido
+    round: int | None = None  # rodada/tentativa da sessão (PER-45); None = sem rodada
+
+
+@dataclass(frozen=True)
+class ReviewRoundRecord:
+    """Decisões dos achados de uma review concluída (PER-45)."""
+
+    issue_id: str
+    workflow_id: str
+    run_id: str
+    round: int
+    recorded_at: str
+    fix: int
+    ask: int
+    issue: int
+    note: int
+    reject: int
 
 
 @dataclass
@@ -95,6 +122,9 @@ class TokenStore:
             columns = [row[1] for row in conn.execute("PRAGMA table_info(sessions)")]
             if "failover_from" not in columns:
                 conn.execute("ALTER TABLE sessions ADD COLUMN failover_from TEXT")
+            for column, kind in (("session_kind", "TEXT"), ("round", "INTEGER")):
+                if column not in columns:
+                    conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} {kind}")
             # Gancho para migrações futuras; PRAGMA não aceita parâmetros.
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -105,15 +135,15 @@ class TokenStore:
             inserted = conn.execute(
                 "INSERT OR IGNORE INTO sessions(key, issue_id, stage, workflow_id, run_id, activity,"
                 " attempt, recorded_at, model, complete, input_tokens, output_tokens,"
-                " cache_creation_tokens, cache_read_tokens, cost_usd, provider, failover_from)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " cache_creation_tokens, cache_read_tokens, cost_usd, provider, failover_from,"
+                " session_kind, round) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     record.key, record.issue_id, record.stage, record.workflow_id,
                     record.run_id, record.activity, record.attempt, record.recorded_at,
                     usage.model, int(usage.complete), usage.tokens.input_tokens,
                     usage.tokens.output_tokens, usage.tokens.cache_creation_tokens,
                     usage.tokens.cache_read_tokens, usage.cost_usd, record.provider,
-                    record.failover_from,
+                    record.failover_from, record.kind, record.round,
                 ),
             ).rowcount  # fmt: skip
             if inserted:
@@ -125,6 +155,28 @@ class TokenStore:
                         for w in usage.windows
                     ],
                 )
+
+    def record_review_round(self, record: ReviewRoundRecord) -> None:
+        """Grava a rodada; a mesma (workflow, run, rodada) de novo substitui (review repetida)."""
+        with closing(connect(self._path)) as conn, conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO review_rounds(issue_id, workflow_id, run_id, round,"
+                " recorded_at, fix, ask, issue, note, reject) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    record.issue_id, record.workflow_id, record.run_id, record.round,
+                    record.recorded_at, record.fix, record.ask, record.issue, record.note,
+                    record.reject,
+                ),
+            )  # fmt: skip
+
+    def record_merge(self, issue_id: str, identifier: str, recorded_at: str) -> None:
+        """Marca a issue como mergeada pela factory; o primeiro registro fica."""
+        with closing(connect(self._path)) as conn, conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO issue_merges(issue_id, identifier, recorded_at)"
+                " VALUES (?,?,?)",
+                (issue_id, identifier, recorded_at),
+            )
 
     def _rows(self, where: str, params: tuple) -> dict[str, list[_Row]]:
         """Sessões (com as janelas) que casam `where` (sobre `sessions s`), agrupadas por etapa."""

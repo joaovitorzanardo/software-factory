@@ -133,7 +133,7 @@ async def run_worker(settings: FactorySettings) -> None:
     linear_client = LinearClient(settings.linear_api_key)
     linear = LinearActivities(linear_client)
     reconcile = ReconcileActivities(linear_client, client, settings.task_queue)
-    github = GitHubActivities(clients)
+    github = GitHubActivities(clients, token_store=token_store)
     cancel = CancelActivities(client)
     repo = RepoActivities(
         linear_client,

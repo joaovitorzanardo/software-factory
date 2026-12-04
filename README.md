@@ -506,6 +506,29 @@ sqlite3 token_usage.db "SELECT AVG(t / (s*100)) FROM (SELECT SUM(input_tokens+ou
 sqlite3 token_usage.db "SELECT * FROM provider_limits"
 ```
 
+### KPIs de consumo
+
+Desde a PER-45 cada sessão grava também o **tipo** (`session_kind`: `plan`, `implement`, `analyze`,
+`fix`, `lens_correctness`, `lens_security`, `triage`, `review_fix`, `resolve_conflicts`) e a
+**rodada** (`round`): a rodada da review para lentes, triagem e `review_fix`, o número da tentativa
+para `analyze` e `fix`, e vazio para as demais. Registros de antes disso ficam com os dois campos
+vazios e aparecem como `desconhecido`. A review concluída grava as decisões dos achados da rodada
+(`review_rounds`) e o merge feito pela fábrica fica em `issue_merges`.
+
+```bash
+software-factory-kpis                          # lê TOKEN_USAGE_DB (ou ./token_usage.db)
+software-factory-kpis --db caminho.db --since 2026-12-01
+docker compose run --rm -T worker software-factory-kpis   # banco do compose
+```
+
+Por issue: custo (soma dos `cost_usd` conhecidos; Codex sem custo mostra `-`), se foi mergeada pela
+fábrica, número de rodadas de review concluídas, se foi aprovada na 1ª rodada (a 1ª rodada mais
+antiga sem achado `fix` nem `ask`; `-` sem review) e a % de achados `reject` sobre todos os achados.
+O resumo traz custo por issue mergeada, rodadas por issue e taxa de aprovação na 1ª rodada (só entre
+issues com review) e % de reject; depois vem o custo por tipo de sessão. `--since AAAA-MM-DD` mantém
+só as issues cuja **primeira** sessão é dessa data em diante, para comparar lotes antes e depois de
+uma mudança. Banco inexistente sai com erro (código 1) sem criar arquivo.
+
 ## Worker (Temporal + E2B)
 
 ```bash

@@ -5,6 +5,8 @@ review pode ficar restrita ao delta da branch e pular a lente de security sem su
 import asyncio
 import dataclasses
 import re
+from collections import Counter
+from datetime import UTC, datetime
 from typing import Any
 from e2b import FileNotFoundException
 from temporalio import activity
@@ -42,6 +44,8 @@ from software_factory.orchestration.review_triage import (
     parse_triage,
 )
 from software_factory.orchestration.review_scope import open_findings, security_needed
+from software_factory.orchestration.token_store import ReviewRoundRecord
+from software_factory.orchestration.token_usage import stage_for_workflow
 from software_factory.providers.base import SessionKind, Tool, no_tools, read_only, write
 
 CORRECTNESS_PROMPT_PATH = "/home/user/review-correctness-prompt.md"
@@ -85,6 +89,8 @@ class ReviewActivities:
             raise ApplicationError(
                 f"previous_sha inválido: {request.previous_sha!r}", non_retryable=True
             )
+        # Mesmo número que o workflow dá à rodada (`len(rounds) + 1`), mesmo com rodadas falhas.
+        number = len(request.history) + 1
         # Um provedor só para as lentes e a triagem da rodada.
         session = await self.sandbox._session_provider()
         provider = session.provider
@@ -145,7 +151,7 @@ class ReviewActivities:
         lenses = [
             asyncio.create_task(
                 self.sandbox._run_session(
-                    session, sandbox, path, access, REVIEW_LENS_TIMEOUT_S
+                    session, sandbox, path, access, REVIEW_LENS_TIMEOUT_S, number
                 )
             )
             for _, path, access, _ in lens_specs
@@ -179,16 +185,46 @@ class ReviewActivities:
                 TRIAGE_PROMPT_PATH, build_triage_prompt(request, reports, decided, no_fix)
             )
             result = await self.sandbox._run_session(
-                session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
+                session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S,
+                number,
             )
             summary, chosen = parse_triage(provider.parse_result(result.stdout), ambiguous, no_fix)
             decided |= chosen
-        return dataclasses.replace(
+        report = dataclasses.replace(
             build_report(findings, decided, summary),
             sensitive_files=sensitive,
             delta_base=prev if delta else "",
             security_skipped=not run_security,
         )
+        await self._record_review_round(number, report)
+        return report
+
+    async def _record_review_round(self, round: int, report: ReviewReport) -> None:
+        """Grava as decisões da rodada concluída (KPIs da PER-45); nunca levanta."""
+        store = self.sandbox.token_store
+        if store is None:
+            return
+        try:
+            info = activity.info()
+            stage = stage_for_workflow(info.workflow_id)
+            if stage is None:
+                return
+            counts = Counter(f.decision for f in report.findings)
+            record = ReviewRoundRecord(
+                issue_id=stage[1],
+                workflow_id=info.workflow_id,
+                run_id=info.workflow_run_id,
+                round=round,
+                recorded_at=datetime.now(UTC).isoformat(),
+                fix=counts["fix"],
+                ask=counts["ask"],
+                issue=counts["issue"],
+                note=counts["note"],
+                reject=counts["reject"],
+            )
+            await asyncio.to_thread(store.record_review_round, record)
+        except Exception:
+            activity.logger.warning("falha ao gravar a rodada da review", exc_info=True)
 
     @staticmethod
     async def _read_report(sandbox: Any, path: str) -> str:
@@ -210,6 +246,7 @@ class ReviewActivities:
             build_review_fix_prompt(request, request.target.test_command),
         )
         result = await self.sandbox._run_session(
-            session, sandbox, REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            session, sandbox, REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S,
+            request.round,
         )
         return provider.parse_session_result(result.stdout)
