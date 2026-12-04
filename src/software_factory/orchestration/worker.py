@@ -135,7 +135,9 @@ async def run_worker(settings: FactorySettings) -> None:
     reconcile = ReconcileActivities(linear_client, client, settings.task_queue)
     github = GitHubActivities(clients)
     cancel = CancelActivities(client)
-    repo = RepoActivities(linear_client, clients, settings.confirm_sensitive_files)
+    repo = RepoActivities(
+        linear_client, clients, settings.confirm_sensitive_files, settings.split_limits
+    )
     worker = Worker(
         client,
         task_queue=settings.task_queue,
@@ -161,6 +163,8 @@ async def run_worker(settings: FactorySettings) -> None:
             linear.post_comment,
             linear.upsert_comment,
             linear.create_issue,
+            linear.create_sub_issue,
+            linear.create_blocks_relation,
             linear.attach_link,
             linear.unfinished_blockers,
             tokens.token_usage_report,

@@ -11,12 +11,27 @@ STATE_PAUSED = "Paused"
 
 
 @dataclass(frozen=True)
+class SplitLimits:
+    """Limites do plano acima dos quais a factory propõe dividir a issue (PER-50); 0 desliga."""
+
+    max_tasks: int = 0
+    max_files: int = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_tasks > 0 or self.max_files > 0
+
+
+@dataclass(frozen=True)
 class RepoTarget:
     repo: str  # owner/repo
     test_command: str
     # FACTORY_CONFIRM_SENSITIVE_FILES do worker, gravado no histórico de cada execução (nunca lido
     # do repo alvo). False: review aprovada com arquivo sensível faz o merge sem perguntar.
     confirm_sensitive_files: bool = True
+    # FACTORY_SPLIT_MAX_TASKS/FACTORY_SPLIT_MAX_FILES do worker (PER-50); default desligado para
+    # históricos anteriores.
+    split_limits: SplitLimits = SplitLimits()
 
 
 @dataclass(frozen=True)
@@ -38,6 +53,8 @@ class PlanIssueInput:
 class PlanRequest:
     sandbox_id: str
     issue: PlanIssueInput
+    # Limites do worker (PER-50): ligados, o prompt pede a seção `## Divisão proposta`.
+    split_limits: SplitLimits = SplitLimits()
 
 
 @dataclass(frozen=True)
@@ -61,8 +78,34 @@ class PlanResult:
     # URL da PR de factory/<ID> já mergeada: a issue já foi entregue, não move nem planeja.
     delivered: str = ""
     # A issue saiu de In Planning durante a espera do limite de uso ou a pergunta: parou sem
-    # plano e sem mover.
+    # mover (com o plano, se a pergunta era a da divisão).
     stopped: bool = False
+    # Divisão (PER-50): identifiers das sub-issues criadas; a issue-mãe fica em In Planning.
+    split: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SubIssue:
+    """Sub-issue criada pela divisão do plano (PER-50); `state` é o nome do status atual."""
+
+    issue_id: str
+    identifier: str
+    url: str
+    state: str
+
+
+@dataclass(frozen=True)
+class SubIssueRequest:
+    parent_issue_id: str
+    new_issue_id: str  # UUID v4 determinístico (`plan_split.sub_issue_id`)
+    title: str
+    description: str
+
+
+@dataclass(frozen=True)
+class BlocksRelationRequest:
+    blocker_id: str
+    blocked_id: str
 
 
 @dataclass(frozen=True)

@@ -10,10 +10,13 @@ from software_factory.linear.client import LinearClient
 from software_factory.orchestration.linear_activities import LinearActivities
 from software_factory.orchestration.models import (
     AttachLinkRequest,
+    BlocksRelationRequest,
     CommentRequest,
     CreateIssueRequest,
     FollowUpIssue,
     MoveIssueRequest,
+    SubIssue,
+    SubIssueRequest,
 )
 
 TEAM_STATES = [
@@ -318,6 +321,176 @@ class TestCreateIssue(unittest.IsolatedAsyncioTestCase):
                 {"data": {"issues": {"nodes": []}}},
                 {"data": {"issue": {"team": {"id": "team-1"}}}},
                 {"data": {"issueCreate": {"success": False, "issue": None}}},
+            )
+        self.assertFalse(ctx.exception.non_retryable)
+
+
+NOT_FOUND = {"data": {"issues": {"nodes": []}}}
+STATE_TODO = {"id": "state-todo", "name": "To Do", "type": "unstarted", "position": 1}
+BACKLOG_2 = {"id": "state-backlog-2", "name": "Icebox", "type": "backlog", "position": 2}
+BACKLOG_1 = {"id": "state-backlog-1", "name": "Backlog", "type": "backlog", "position": 1}
+
+
+def parent_response(
+    states: list[dict[str, Any]], project: dict[str, str] | None = {"id": "proj-1"}
+) -> dict[str, Any]:
+    return {
+        "data": {
+            "issue": {
+                "team": {"id": "team-1", "states": {"nodes": states}},
+                "project": project,
+                "labels": {"nodes": [{"id": "label-feature"}]},
+            }
+        }
+    }
+
+
+CREATED = {
+    "data": {
+        "issueCreate": {
+            "success": True,
+            "issue": {
+                "id": "sub-uuid",
+                "identifier": "ENG-13",
+                "url": "https://linear.app/x/ENG-13",
+                "state": {"name": "Backlog"},
+            },
+        }
+    }
+}
+
+
+class TestCreateSubIssue(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.responses: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json=self.responses.pop(0))
+
+        client = LinearClient("lin-key", transport=httpx.MockTransport(handler))
+        self.activities = LinearActivities(client)
+        self.request = SubIssueRequest("issue-1", "sub-uuid", "Parte 1", "Escopo")
+
+    async def run_create(self, *responses: dict[str, Any]) -> SubIssue:
+        self.responses.extend(responses)
+        return await ActivityEnvironment().run(self.activities.create_sub_issue, self.request)
+
+    def variables(self, index: int) -> dict[str, Any]:
+        return json.loads(self.requests[index].content)["variables"]
+
+    async def test_sub_issue_created_in_backlog_with_parent_labels_and_project(self) -> None:
+        sub = await self.run_create(
+            NOT_FOUND, parent_response([STATE_TODO, BACKLOG_2, BACKLOG_1]), CREATED
+        )
+        self.assertEqual(sub, SubIssue("sub-uuid", "ENG-13", "https://linear.app/x/ENG-13", "Backlog"))
+        self.assertEqual(self.variables(0), {"id": "sub-uuid"})
+        self.assertEqual(self.variables(1), {"id": "issue-1"})
+        input_ = self.variables(2)["input"]
+        self.assertEqual(input_["stateId"], "state-backlog-1")
+        self.assertEqual(input_["parentId"], "issue-1")
+        self.assertEqual(input_["labelIds"], ["label-feature"])
+        self.assertEqual(input_["projectId"], "proj-1")
+        self.assertEqual(input_["id"], "sub-uuid")
+        self.assertEqual(input_["teamId"], "team-1")
+        self.assertEqual(input_["title"], "Parte 1")
+        self.assertEqual(input_["description"], "Escopo")
+
+    async def test_existing_sub_issue_is_returned_without_mutation(self) -> None:
+        found = {
+            "data": {
+                "issues": {
+                    "nodes": [
+                        {
+                            "id": "sub-uuid",
+                            "identifier": "ENG-13",
+                            "url": "https://linear.app/x/ENG-13",
+                            "state": {"name": "To Do"},
+                        }
+                    ]
+                }
+            }
+        }
+        sub = await self.run_create(found)
+        self.assertEqual(sub, SubIssue("sub-uuid", "ENG-13", "https://linear.app/x/ENG-13", "To Do"))
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_parent_without_project_omits_project_id(self) -> None:
+        await self.run_create(NOT_FOUND, parent_response([BACKLOG_1], project=None), CREATED)
+        self.assertNotIn("projectId", self.variables(2)["input"])
+
+    async def test_team_without_backlog_fails_non_retryable(self) -> None:
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.run_create(NOT_FOUND, parent_response([STATE_TODO]))
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_missing_parent_fails_non_retryable(self) -> None:
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.run_create(NOT_FOUND, {"data": {"issue": None}})
+        self.assertTrue(ctx.exception.non_retryable)
+
+    async def test_unsuccessful_create_is_retryable(self) -> None:
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.run_create(
+                NOT_FOUND,
+                parent_response([BACKLOG_1]),
+                {"data": {"issueCreate": {"success": False, "issue": None}}},
+            )
+        self.assertFalse(ctx.exception.non_retryable)
+
+
+def blocker_relations(*relations: tuple[str, str]) -> dict[str, Any]:
+    nodes = [{"type": type_, "relatedIssue": {"id": related}} for type_, related in relations]
+    return {"data": {"issue": {"relations": {"nodes": nodes}}}}
+
+
+class TestCreateBlocksRelation(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.responses: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json=self.responses.pop(0))
+
+        client = LinearClient("lin-key", transport=httpx.MockTransport(handler))
+        self.activities = LinearActivities(client)
+
+    async def run_relation(self, *responses: dict[str, Any]) -> None:
+        self.responses.extend(responses)
+        await ActivityEnvironment().run(
+            self.activities.create_blocks_relation, BlocksRelationRequest("a", "b")
+        )
+
+    def variables(self, index: int) -> dict[str, Any]:
+        return json.loads(self.requests[index].content)["variables"]
+
+    async def test_creates_blocks_relation(self) -> None:
+        await self.run_relation(
+            blocker_relations(), {"data": {"issueRelationCreate": {"success": True}}}
+        )
+        self.assertEqual(self.variables(0), {"id": "a"})
+        self.assertEqual(
+            self.variables(1)["input"], {"issueId": "a", "relatedIssueId": "b", "type": "blocks"}
+        )
+
+    async def test_existing_blocks_relation_is_not_duplicated(self) -> None:
+        await self.run_relation(blocker_relations(("blocks", "b")))
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_other_relation_type_does_not_count(self) -> None:
+        await self.run_relation(
+            blocker_relations(("related", "b"), ("blocks", "c")),
+            {"data": {"issueRelationCreate": {"success": True}}},
+        )
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_unsuccessful_relation_is_retryable(self) -> None:
+        with self.assertRaises(ApplicationError) as ctx:
+            await self.run_relation(
+                blocker_relations(), {"data": {"issueRelationCreate": {"success": False}}}
             )
         self.assertFalse(ctx.exception.non_retryable)
 

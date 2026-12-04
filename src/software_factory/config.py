@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from software_factory.notify.email import EmailSettings
+from software_factory.orchestration.models import SplitLimits
 from software_factory.providers.base import SessionKind
 from software_factory.providers.credentials import EnvCredentials
 from software_factory.providers.secrets import SecretBox
@@ -36,6 +37,20 @@ def _bool_env(name: str, default: bool) -> bool:
     if value in _FALSE:
         return False
     raise RuntimeError(f"{name} inválida: {raw!r} (use true ou false)")
+
+
+def _int_env(name: str, default: int) -> int:
+    """Inteiro >= 0 do ambiente; valor inválido falha na inicialização."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise RuntimeError(f"{name} inválida: {raw!r} (use um inteiro >= 0)")
+    return value
 
 
 def _read_private_key(path: str) -> str:
@@ -122,6 +137,8 @@ class FactorySettings:
     # Review aprovada com arquivo sensível pergunta no Linear antes do merge. Vem só do ambiente
     # do worker (nunca do repo alvo), para uma PR não conseguir desligar.
     confirm_sensitive_files: bool = True
+    # Plano com mais tarefas ou arquivos que isto propõe dividir a issue (PER-50); 0 desliga.
+    split_limits: SplitLimits = SplitLimits(8, 20)
     codex_model: str = "gpt-6.2-sol"
     # Modelo por tipo de sessão (CLAUDE_MODELS/CODEX_MODELS); tipo fora do mapa = padrão.
     claude_models: dict[SessionKind, str] = field(default_factory=dict)
@@ -153,6 +170,10 @@ class FactorySettings:
             alert_email=EmailSettings.from_env(),
             token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
             confirm_sensitive_files=_bool_env("FACTORY_CONFIRM_SENSITIVE_FILES", True),
+            split_limits=SplitLimits(
+                max_tasks=_int_env("FACTORY_SPLIT_MAX_TASKS", 8),
+                max_files=_int_env("FACTORY_SPLIT_MAX_FILES", 20),
+            ),
             codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
             claude_models=parse_model_map("CLAUDE_MODELS", os.environ.get("CLAUDE_MODELS")),
             codex_models=parse_model_map("CODEX_MODELS", os.environ.get("CODEX_MODELS")),
