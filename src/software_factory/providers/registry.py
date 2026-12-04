@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from software_factory.providers.base import AIProvider, not_configured_error
+from software_factory.providers.base import AIProvider, SessionKind, not_configured_error
 from software_factory.providers.claude_code import ClaudeCodeProvider
 from software_factory.providers.codex import CodexProvider
 from software_factory.providers.codex_auth import (
@@ -23,6 +23,7 @@ from software_factory.providers.credentials import (
     EnvCredentials,
 )
 from software_factory.providers.secrets import SecretDecryptError
+from software_factory.providers.session_models import ModelMap
 
 _ENV_VARS = {
     "claude": "ANTHROPIC_API_KEY ou CLAUDE_CODE_OAUTH_TOKEN",
@@ -46,11 +47,18 @@ class ProviderRegistry:
         store: ProviderStore,
         repo_dir: str,
         codex_model: str,
+        *,
+        claude_models: ModelMap | None = None,
+        codex_models: ModelMap | None = None,
     ) -> None:
         self.credentials = credentials
         self.store = store
         self.repo_dir = repo_dir
         self.codex_model = codex_model
+        # Modelo por tipo de sessão, um mapa por provedor: no failover o Codex nunca recebe
+        # o modelo do Claude (PER-51).
+        self.claude_models: dict[SessionKind, str] = dict(claude_models or {})
+        self.codex_models: dict[SessionKind, str] = dict(codex_models or {})
         # Um de cada por registry: o lock que serializa a renovação do token é por instância.
         env_codex = credentials.for_provider("codex")
         self._auth_file = (
@@ -123,13 +131,20 @@ class ProviderRegistry:
                 if credential.kind is CredentialKind.API_KEY
                 else "CLAUDE_CODE_OAUTH_TOKEN"
             )
-            return ClaudeCodeProvider({name: credential.value}, self.repo_dir)
+            return ClaudeCodeProvider(
+                {name: credential.value}, self.repo_dir, self.claude_models
+            )
         if credential.kind is CredentialKind.API_KEY:
             return CodexProvider(
-                model=self.codex_model, repo_dir=self.repo_dir, api_key=credential.value
+                model=self.codex_model,
+                repo_dir=self.repo_dir,
+                api_key=credential.value,
+                models=self.codex_models,
             )
         auth = self._auth_file if credential.source is CredentialSource.ENV else self._stored_auth
-        return CodexProvider(model=self.codex_model, repo_dir=self.repo_dir, auth=auth)
+        return CodexProvider(
+            model=self.codex_model, repo_dir=self.repo_dir, auth=auth, models=self.codex_models
+        )
 
     def resolve(self) -> AIProvider:
         return self.build(self.config().primary)

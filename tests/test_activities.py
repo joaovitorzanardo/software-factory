@@ -18,7 +18,7 @@ from temporalio.activity import ActivityCancellationDetails
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from software_factory.orchestration.worker import warn_missing_credential
+from software_factory.orchestration.worker import log_session_models, warn_missing_credential
 from software_factory.providers.config_store import ProviderConfig, ProviderStore
 from software_factory.providers.registry import ProviderRegistry
 from software_factory.providers.credentials import CredentialKind, EnvCredentials
@@ -101,6 +101,8 @@ from tests.stream_samples import (
     BYPASS_RESULT_EVENT,
     DENIED_RESULT_EVENT,
     INIT_EVENT,
+    MODEL_NOT_FOUND_ASSISTANT_EVENT,
+    MODEL_NOT_FOUND_RESULT_EVENT,
     RESULT_EVENT,
     USAGE_LIMIT_REJECTED_EVENT,
     USAGE_LIMIT_RESULT_EVENT,
@@ -627,6 +629,27 @@ class TestWorkerCredentialWarning(unittest.TestCase):
         self.assertNotIn("sk-secret", line)
 
 
+class TestWorkerSessionModels(unittest.TestCase):
+    def logs(self, registry: Any) -> list[str]:
+        logger = logging.getLogger("test-worker-models")
+        with self.assertLogs(logger, level="INFO") as logs:
+            log_session_models(registry, logger)
+        return logs.output
+
+    def test_default_models_no_warning(self) -> None:
+        (line,) = self.logs(registry_for(SETTINGS))
+        self.assertIn("claude padrão do Claude Code; codex padrão gpt-6.2-sol", line)
+
+    def test_warns_unpriced_codex_models(self) -> None:
+        registry = registry_for(SETTINGS)
+        registry.claude_models = {SessionKind.TRIAGE: "claude-sonnet-5-5"}
+        registry.codex_models = {SessionKind.TRIAGE: "gpt-mini"}
+        info, warning = self.logs(registry)
+        self.assertIn("claude triage=claude-sonnet-5-5; codex padrão gpt-6.2-sol, triage=gpt-mini", info)
+        self.assertTrue(warning.startswith("WARNING"))
+        self.assertIn("sem preço (custo fica vazio): gpt-mini", warning)
+
+
 class TestParseSessionResult(unittest.TestCase):
     def test_denial_with_success_subtype(self) -> None:
         result = parse_session_result(stream(INIT_EVENT, DENIED_RESULT_EVENT), REPO_DIR)
@@ -889,6 +912,27 @@ class TestProviderHooks(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ApplicationError):
             await self.implement()
         self.assertIsNone(self.active_limit())
+
+    async def test_unknown_model_failure_is_not_usage_limit(self) -> None:  # Review Focus 1
+        self.activities = SandboxActivities(
+            SETTINGS,
+            tokens,
+            sandbox_cls=FakeSandbox,
+            provider=ClaudeCodeProvider(
+                {"ANTHROPIC_API_KEY": "k"},
+                REPO_DIR,
+                {SessionKind.IMPLEMENT: "claude-sonet-inexistente"},
+            ),
+            token_store=self.store,
+            limit_store=self.limits,
+        )
+        bad_model = stream(MODEL_NOT_FOUND_ASSISTANT_EVENT, MODEL_NOT_FOUND_RESULT_EVENT)
+        FakeSandbox.instance.commands.fail = {"claude -p": (bad_model, "", 1)}
+        with self.assertRaises(CommandExitException):
+            await self.implement()
+        (run,) = [r for r in FakeSandbox.instance.commands.runs if "claude -p" in r["cmd"]]
+        self.assertIn("--model claude-sonet-inexistente", run["cmd"])
+        self.assertIsNone(self.limits.active("claude", datetime.now(UTC)))
 
     async def test_claude_limit_with_nonzero_exit_raises_usage_limit(self) -> None:
         self.activities = SandboxActivities(

@@ -86,6 +86,22 @@ class ProviderCliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn("sk-env", err)
 
+    def test_show_models(self):
+        _, out, _ = self.run_cli(["show"])
+        self.assertIn("claude modelos: padrão do Claude Code", out)
+        self.assertIn("codex modelos: padrão gpt-6.2-sol", out)
+        _, out, _ = self.run_cli(
+            ["show"],
+            extra={"CLAUDE_MODELS": "triage=claude-sonnet-5-5", "CODEX_MODELS": "fix=gpt-mini"},
+        )
+        self.assertIn("claude modelos: triage=claude-sonnet-5-5", out)
+        self.assertIn("codex modelos: padrão gpt-6.2-sol, fix=gpt-mini", out)
+
+    def test_malformed_models_exit_1(self):
+        code, _, err = self.run_cli(["show"], extra={"CLAUDE_MODELS": "bogus=x"})
+        self.assertEqual(code, 1)
+        self.assertIn("CLAUDE_MODELS", err)
+
     def test_show_marks_env(self):
         _, out, _ = self.run_cli(["show"], extra={"ANTHROPIC_API_KEY": "sk-env"})
         self.assertIn("env (somente leitura)", out)

@@ -42,3 +42,10 @@ def unpriced_codex_models(default: str, models: ModelMap) -> list[str]:
     """Modelos do Codex (padrão e mapa) sem preço em `PRICES_USD_PER_MTOK`: o custo deles fica
     vazio."""
     return sorted({default, *models.values()} - PRICES_USD_PER_MTOK.keys())
+
+
+def format_models(default: str | None, models: ModelMap) -> str:
+    """`padrão <modelo>, tipo=modelo, ...`, só com o que está configurado (sem segredo)."""
+    parts = [f"padrão {default}"] if default else []
+    parts.extend(f"{kind}={model}" for kind, model in models.items())
+    return ", ".join(parts)
