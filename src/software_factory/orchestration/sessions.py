@@ -833,6 +833,7 @@ class SessionWorkflow:
                         plan=fix.plan or "",
                         target=self.target,
                         clarifications=tuple(self._clarifications),
+                        attempt=attempt,
                     ),
                     result_type=SessionResult,
                     start_to_close_timeout=timedelta(minutes=35),

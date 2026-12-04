@@ -85,6 +85,8 @@ class ReviewActivities:
             raise ApplicationError(
                 f"previous_sha inválido: {request.previous_sha!r}", non_retryable=True
             )
+        # Mesmo número que o workflow dá à rodada (`len(rounds) + 1`), mesmo com rodadas falhas.
+        number = len(request.history) + 1
         # Um provedor só para as lentes e a triagem da rodada.
         session = await self.sandbox._session_provider()
         provider = session.provider
@@ -145,7 +147,7 @@ class ReviewActivities:
         lenses = [
             asyncio.create_task(
                 self.sandbox._run_session(
-                    session, sandbox, path, access, REVIEW_LENS_TIMEOUT_S
+                    session, sandbox, path, access, REVIEW_LENS_TIMEOUT_S, number
                 )
             )
             for _, path, access, _ in lens_specs
@@ -179,7 +181,8 @@ class ReviewActivities:
                 TRIAGE_PROMPT_PATH, build_triage_prompt(request, reports, decided, no_fix)
             )
             result = await self.sandbox._run_session(
-                session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
+                session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S,
+                number,
             )
             summary, chosen = parse_triage(provider.parse_result(result.stdout), ambiguous, no_fix)
             decided |= chosen
@@ -210,6 +213,7 @@ class ReviewActivities:
             build_review_fix_prompt(request, request.target.test_command),
         )
         result = await self.sandbox._run_session(
-            session, sandbox, REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S
+            session, sandbox, REVIEW_FIX_PROMPT_PATH, REVIEW_FIX_ACCESS, IMPLEMENT_COMMAND_TIMEOUT_S,
+            request.round,
         )
         return provider.parse_session_result(result.stdout)

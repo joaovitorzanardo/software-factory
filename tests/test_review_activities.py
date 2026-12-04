@@ -1,6 +1,9 @@
 import asyncio
 import dataclasses
 import json
+import os
+import sqlite3
+import tempfile
 import unittest
 from typing import Any
 
@@ -39,6 +42,7 @@ from software_factory.orchestration.review_prompts import (
     SECURITY_PATH,
     delta_command,
 )
+from software_factory.orchestration.token_store import TokenStore
 from tests.provider_fixtures import registry_for
 from software_factory.providers.base import PROVIDER_USAGE_LIMIT
 from tests.stream_samples import (
@@ -162,6 +166,51 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
 
         FakeSandbox.instance.commands.hook = hook
         return events
+
+    def with_store(self) -> tuple[ReviewActivities, ActivityEnvironment, TokenStore]:
+        """Atividades com banco de tokens; cada sessão emite um evento de uso (vira linha)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = TokenStore(os.path.join(tmp.name, "tokens.db"))
+        sandbox = SandboxActivities(
+            SETTINGS, tokens, sandbox_cls=FakeSandbox, registry=registry_for(SETTINGS),
+            token_store=store,
+        )  # fmt: skip
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, workflow_id="review-issue-abc")
+        FakeSandbox.instance.commands.stdout = stream(
+            USAGE_EVENT, {"type": "result", "subtype": "success", "result": "Relatório salvo."}
+        )
+        return ReviewActivities(sandbox), env, store
+
+    def kind_and_round(self, store: TokenStore) -> list[tuple[str | None, int | None]]:
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        return conn.execute("SELECT session_kind, round FROM sessions").fetchall()
+
+    async def test_review_sessions_record_kind_and_round(self) -> None:
+        activities, env, store = self.with_store()
+        self.claude_reviews(security_json=lens_json("S.", LENS_FINDING))
+        FakeSandbox.instance.commands.responses[TRIAGE_PROMPT_PATH] = stream(
+            USAGE_EVENT, {"type": "result", "subtype": "success", "result": triage_json("reject")}
+        )
+        history = (ReviewRound(1, "A.", ()), ReviewRound(2, "B.", ()))
+        request = dataclasses.replace(self.request, history=history)
+        await env.run(activities.review_pull, request)
+        self.assertEqual(len(self.triage_commands()), 1)
+        self.assertEqual(
+            sorted(self.kind_and_round(store)),
+            [("lens_correctness", 3), ("lens_security", 3), ("triage", 3)],
+        )
+
+    async def test_review_fix_records_round(self) -> None:
+        activities, env, store = self.with_store()
+        request = ReviewFixRequest(
+            sandbox_id="sbx-1", issue=ISSUE, round=2, findings=(ReviewFinding(**FINDING),),
+            target=TARGET,
+        )  # fmt: skip
+        await env.run(activities.implement_review_fix, request)
+        self.assertEqual(self.kind_and_round(store), [("review_fix", 2)])
 
     async def test_review_pull_notifies_usage(self) -> None:
         notifier = FakeNotifier()

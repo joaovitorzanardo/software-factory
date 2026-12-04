@@ -580,8 +580,10 @@ class SandboxActivities:
         prompt_path: str,
         access: Access,
         timeout: int,
+        round: int | None = None,
     ) -> Any:
-        """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens.
+        """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens
+        com o tipo (`access.kind`) e a rodada da sessão.
 
         A credencial do provedor vai só no `envs` do comando da sessão."""
         provider = session.provider
@@ -622,7 +624,7 @@ class SandboxActivities:
             log = await self._finish(provider, sandbox, meter)
             if log:
                 on_line("\n" + (log if log.endswith("\n") else log + "\n"))
-            await self._record_session(session, meter, info)
+            await self._record_session(session, meter, info, access, round)
             if tasks:
                 # O aviso nunca derruba a sessão: erros e demora ficam só no log.
                 done, pending = await asyncio.wait(tasks, timeout=NOTIFY_WAIT_S)
@@ -676,6 +678,7 @@ class SandboxActivities:
         identifier: str,
         target: RepoTarget,
         stage: str | None,
+        round: int | None = None,
     ) -> Any:
         """`_run_session`; se o worker está desligando (SIGTERM), encerra a IA, faz o checkpoint
         `wip` (só com `stage`: a análise não commita) e termina com `SessionInterrupted`.
@@ -684,7 +687,7 @@ class SandboxActivities:
         nunca com uma falha que o workflow contaria como tentativa. Cancelamento sem shutdown
         (issue cancelada ou pausada) propaga sem tocar em nada."""
         try:
-            return await self._run_session(session, sandbox, prompt_path, access, timeout)
+            return await self._run_session(session, sandbox, prompt_path, access, timeout, round)
         except asyncio.CancelledError:
             if not activity.is_worker_shutdown():
                 raise
@@ -720,7 +723,14 @@ class SandboxActivities:
             activity.logger.warning("falha ao ler o fim da sessão", exc_info=True)
             return ""
 
-    async def _record_session(self, session: SessionProvider, meter: SessionMeter, info: Any) -> None:
+    async def _record_session(
+        self,
+        session: SessionProvider,
+        meter: SessionMeter,
+        info: Any,
+        access: Access,
+        round: int | None,
+    ) -> None:
         """Grava o uso da sessão; nunca levanta (timeout e erro da sessão também gravam)."""
         try:
             stage = stage_for_workflow(info.workflow_id)
@@ -739,6 +749,8 @@ class SandboxActivities:
                 usage=usage,
                 provider=session.provider.name,
                 failover_from=session.failover_from,
+                kind=access.kind.value,
+                round=round,
             )
             await asyncio.to_thread(self.token_store.record, record)
         except Exception:
@@ -951,6 +963,9 @@ class SandboxActivities:
             request.issue.identifier,
             request.target,
             None,
+            # Tentativa que a análise prepara. O workflow manda só as últimas tentativas: o
+            # tamanho da tupla não é o número.
+            round=request.attempts[-1].number + 1 if request.attempts else 1,
         )
         provider.parse_result(result.stdout)
 
@@ -995,6 +1010,7 @@ class SandboxActivities:
             request.issue.identifier,
             request.target,
             "correção",
+            round=request.attempt or None,
         )
         return provider.parse_session_result(result.stdout)
 

@@ -614,6 +614,8 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(fake.analyze_requests[0].test_output, "FAILED test_a")
         self.assertEqual(fake.fix_requests[0].plan, "plano")
         self.assertEqual(fake.fix_requests[0].analysis, "causa")
+        # Rodada da sessão de correção no banco de tokens (PER-45).
+        self.assertEqual(fake.fix_requests[0].attempt, 1)
 
     async def test_passes_previous_attempts_to_analysis(self) -> None:
         fake = FakeActivities(red_runs=5)
