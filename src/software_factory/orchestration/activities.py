@@ -169,6 +169,32 @@ def _test_end_line(
     return LogEntry(LogLevel.ERROR, " · ".join([*parts, elapsed]))
 
 
+async def _finish_despite_cancel(finish: Awaitable[None]) -> bool:
+    """Roda `finish` até o fim mesmo se a activity for cancelada de novo no meio (a linha do log
+    não fica `running`); devolve True se chegou um cancelamento, que o chamador re-levanta."""
+    task = asyncio.ensure_future(finish)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    return cancelled
+
+
+def _log_identity(info: Any) -> dict[str, Any]:
+    """Campos de identidade comuns de `session_logs` e `test_runs` (issue, etapa, workflow)."""
+    stage = stage_for_workflow(info.workflow_id)
+    return {
+        "issue_id": stage[1] if stage else None,
+        "stage": stage[0] if stage else None,
+        "workflow_id": info.workflow_id,
+        "run_id": info.workflow_run_id,
+        "activity": info.activity_type,
+        "attempt": info.attempt,
+    }
+
+
 def plan_path(identifier: str) -> str:
     """Caminho do plano relativo ao repo; rejeita identifiers fora do formato do Linear."""
     if not IDENTIFIER_RE.fullmatch(identifier):
@@ -658,13 +684,9 @@ class SandboxActivities:
         cmd = provider.command(prompt_path, access)
         tasks: set[asyncio.Task[bool]] = set()
         key = uuid.uuid4().hex
-        secrets = tuple(provider.sandbox_env().values())
+        secrets: tuple[str, ...] = ()
         writer: SessionLogWriter | None = None
         formatter: LogFormatter | None = None
-        if self.settings.log_dir:
-            writer = SessionLogWriter(self.settings.log_dir, key, secrets=secrets)
-            formatter = provider.log_formatter()
-            await self._start_session_log(writer, key, provider, info, access, round)
 
         def on_line(chunk: str) -> None:
             # Exceção aqui faria o E2B parar de ler o stdout e falhar a sessão.
@@ -689,6 +711,16 @@ class SandboxActivities:
 
         outcome: BaseException | None = None
         try:
+            if self.settings.log_dir:
+                # O log nunca derruba a sessão: falha aqui só deixa o log sem formatter (ou sem log).
+                try:
+                    secrets = provider.secret_values()
+                    writer = SessionLogWriter(self.settings.log_dir, key, secrets=secrets)
+                    formatter = provider.log_formatter()
+                except Exception:
+                    activity.logger.warning("falha ao abrir o log da sessão", exc_info=True)
+                if writer is not None:
+                    await self._start_session_log(writer, key, provider, info, access, round)
             stdout, failure, result = "", None, None
             log = ""
             started = datetime.now(UTC)
@@ -730,7 +762,10 @@ class SandboxActivities:
             raise
         finally:
             if writer is not None:
-                await self._finish_session_log(writer, formatter, key, outcome, meter, secrets)
+                finish = self._finish_session_log(writer, formatter, key, outcome, meter, secrets)
+                # Cancelada de novo durante o fim: a exceção da sessão (se houver) continua a que sobe.
+                if await _finish_despite_cancel(finish) and outcome is None:
+                    raise asyncio.CancelledError()
 
     async def _start_session_log(
         self,
@@ -742,29 +777,23 @@ class SandboxActivities:
         round: int | None,
     ) -> None:
         """Linha de início no log e linha `running` em `session_logs`; nunca levanta."""
-        model = provider.model_for(access.kind)
-        started = " · ".join(p for p in ("Session started", provider.name, model) if p)
-        writer.write(LogEntry(LogLevel.INFO, started))
-        if self.log_store is None:
-            return
-        stage = stage_for_workflow(info.workflow_id)
-        start = SessionLogStart(
-            key=key,
-            issue_id=stage[1] if stage else None,
-            stage=stage[0] if stage else None,
-            workflow_id=info.workflow_id,
-            run_id=info.workflow_run_id,
-            activity=info.activity_type,
-            attempt=info.attempt,
-            kind=access.kind.value,
-            round=round,
-            provider=provider.name,
-            model=model,
-            started_at=datetime.now(UTC).isoformat(),
-            log_path=writer.log_path,
-            raw_path=writer.raw_path,
-        )
         try:
+            model = provider.model_for(access.kind)
+            started = " · ".join(p for p in ("Session started", provider.name, model) if p)
+            writer.write(LogEntry(LogLevel.INFO, started))
+            if self.log_store is None:
+                return
+            start = SessionLogStart(
+                key=key,
+                **_log_identity(info),
+                kind=access.kind.value,
+                round=round,
+                provider=provider.name,
+                model=model,
+                started_at=datetime.now(UTC).isoformat(),
+                log_path=writer.log_path,
+                raw_path=writer.raw_path,
+            )
             await asyncio.to_thread(self.log_store.start_session, start)
         except Exception:
             activity.logger.warning("falha ao gravar o início do log da sessão", exc_info=True)
@@ -792,7 +821,11 @@ class SandboxActivities:
             writer.write(finish_line(status, usage, message))
             return writer.close()
 
-        log_path, raw_path = await asyncio.to_thread(close)
+        log_path, raw_path = writer.log_path, writer.raw_path
+        try:
+            log_path, raw_path = await asyncio.to_thread(close)
+        except Exception:
+            activity.logger.warning("falha ao fechar o log da sessão", exc_info=True)
         if self.log_store is None:
             return
         try:
@@ -1256,12 +1289,18 @@ class SandboxActivities:
         exit_code: int | None = None
         failing_count: int | None = None
         summary: str | None = None
+        outcome: BaseException | None = None
         try:
             if self.settings.log_dir:
-                writer = SessionLogWriter(self.settings.log_dir, key, raw=False)
-                out = TestOutputLog(writer)
-                writer.write(LogEntry(LogLevel.RUN, command))
-            await self._start_test_run(key, command, writer)
+                # Sem `log_dir` o log fica desligado: nenhum arquivo e nenhuma linha em `test_runs`.
+                try:
+                    writer = SessionLogWriter(self.settings.log_dir, key, raw=False)
+                    out = TestOutputLog(writer)
+                    writer.write(LogEntry(LogLevel.RUN, command))
+                except Exception:
+                    activity.logger.warning("falha ao abrir o log dos testes", exc_info=True)
+                if writer is not None:
+                    await self._start_test_run(key, command, writer)
             try:
                 result = await _run_with_heartbeat(
                     sandbox,
@@ -1301,17 +1340,20 @@ class SandboxActivities:
             status, exit_code = TestRunStatus.PASSED, 0
             output = (result.stdout or "") + (getattr(result, "stderr", "") or "")
             return TestRunResult(passed=True, output=output[-TEST_OUTPUT_TAIL:])
-        except asyncio.CancelledError:
-            status = TestRunStatus.INTERRUPTED
+        except BaseException as exc:
+            outcome = exc
+            if isinstance(exc, asyncio.CancelledError):
+                status = TestRunStatus.INTERRUPTED
             raise
         finally:
-            try:
-                await self._finish_test_run(
+            if writer is not None:
+                finish = self._finish_test_run(
                     writer, out, key, time.monotonic() - started,
                     status, exit_code, failing_count, summary,
                 )  # fmt: skip
-            except Exception:
-                activity.logger.warning("falha ao fechar o log dos testes", exc_info=True)
+                # Cancelada de novo durante o fim: a exceção do comando (se houver) continua a que sobe.
+                if await _finish_despite_cancel(finish) and outcome is None:
+                    raise asyncio.CancelledError()
 
     @staticmethod
     def _test_feed(out: TestOutputLog | None, stream: str) -> Callable[[str], None] | None:
@@ -1327,34 +1369,25 @@ class SandboxActivities:
 
         return feed
 
-    async def _start_test_run(
-        self, key: str, command: str, writer: SessionLogWriter | None
-    ) -> None:
+    async def _start_test_run(self, key: str, command: str, writer: SessionLogWriter) -> None:
         """Linha `running` em `test_runs`; nunca levanta."""
         if self.log_store is None:
             return
-        info = activity.info()
-        stage = stage_for_workflow(info.workflow_id)
-        start = TestRunStart(
-            key=key,
-            issue_id=stage[1] if stage else None,
-            stage=stage[0] if stage else None,
-            workflow_id=info.workflow_id,
-            run_id=info.workflow_run_id,
-            activity=info.activity_type,
-            attempt=info.attempt,
-            command=redact_log(command),
-            started_at=datetime.now(UTC).isoformat(),
-            log_path=writer.log_path if writer else None,
-        )
         try:
+            start = TestRunStart(
+                key=key,
+                **_log_identity(activity.info()),
+                command=redact_log(command),
+                started_at=datetime.now(UTC).isoformat(),
+                log_path=writer.log_path,
+            )
             await asyncio.to_thread(self.log_store.start_test_run, start)
         except Exception:
             activity.logger.warning("falha ao gravar o início dos testes", exc_info=True)
 
     async def _finish_test_run(
         self,
-        writer: SessionLogWriter | None,
+        writer: SessionLogWriter,
         out: TestOutputLog | None,
         key: str,
         duration: float,
@@ -1363,29 +1396,32 @@ class SandboxActivities:
         failing_count: int | None,
         summary: str | None,
     ) -> None:
-        """Cauda da saída, linha de fim, gzip e status final em `test_runs`."""
-        log_path: str | None = None
-        if writer is not None and out is not None:
+        """Cauda da saída, linha de fim, gzip e status final em `test_runs`; nunca levanta."""
 
-            def close() -> str | None:
+        def close() -> str | None:
+            if out is not None:
                 out.finish()
-                writer.write(_test_end_line(status, duration, exit_code, failing_count))
-                return writer.close()[0]
+            writer.write(_test_end_line(status, duration, exit_code, failing_count))
+            return writer.close()[0]
 
+        log_path = writer.log_path
+        try:
             log_path = await asyncio.to_thread(close)
+        except Exception:
+            activity.logger.warning("falha ao fechar o log dos testes", exc_info=True)
         if self.log_store is None:
             return
-        end = TestRunEnd(
-            key=key,
-            finished_at=datetime.now(UTC).isoformat(),
-            duration_s=duration,
-            status=status,
-            exit_code=exit_code,
-            failing_count=failing_count,
-            failure_summary=summary,
-            log_path=log_path,
-        )
         try:
+            end = TestRunEnd(
+                key=key,
+                finished_at=datetime.now(UTC).isoformat(),
+                duration_s=duration,
+                status=status,
+                exit_code=exit_code,
+                failing_count=failing_count,
+                failure_summary=summary,
+                log_path=log_path,
+            )
             await asyncio.to_thread(self.log_store.finish_test_run, end)
         except Exception:
             activity.logger.warning("falha ao gravar o fim dos testes", exc_info=True)
