@@ -201,12 +201,14 @@ src/software_factory/
     linear_activities.py  # LinearActivities: move_issue (muda o status por nome, no time da issue),
                           # unfinished_blockers (bloqueadores abertos da issue), post_comment, upsert_comment (cria ou edita pelo id), attach_link (anexa a URL à issue, sem duplicar), create_issue, create_sub_issue (em Backlog, filha da mãe) e create_blocks_relation (idempotentes,
                           # com UUID gerado pelo cliente)
-    review_activities.py  # ReviewActivities(sandbox): review_pull (duas lentes que gravam JSON; triagem sem ferramentas só com achado ambíguo), implement_review_fix
+    review_activities.py  # ReviewActivities(sandbox): review_pull (duas lentes que gravam JSON; triagem sem ferramentas só com achado ambíguo;
+                          # da rodada 2 em diante revisa só o delta e pula a security sem superfície de risco), implement_review_fix
     review_prompts.py     # prompts da review (lentes, triagem, correção), CORRECTNESS_PATH/SECURITY_PATH, REVIEW_DIR, FINDING_DETAIL_CAP
                           # e sensitive_files (SENSITIVE_PATTERNS continua importável daqui, mas mora em review_scope.py)
     review_scope.py       # funções puras do escopo da rodada seguinte (PER-46): open_findings, RISK_PATTERNS, RISK_FILES,
                           # SENSITIVE_PATTERNS/is_sensitive e a decisão de rodar ou pular a lente de security
-    review_triage.py      # LensReport/LensFinding, parse_lens_report, mechanical_decision (minor e herança fix/issue),
+    review_triage.py      # LensReport/LensFinding, parse_lens_report, mechanical_decision (minor, herança fix/issue e
+                          # régua da rodada seguinte), fix_allowed (rejeitado não vira fix na rodada seguinte),
                           # parse_triage, default_summary e build_report
     sessions.py       # SessionWorkflow: base compartilhada (sessões, perguntas, espera de resposta, `_sync_branch`/`_conflict_session`) do implement e do review;
                       # `_target` (RepoTarget) preenchido pelo `run` antes de qualquer sessão
@@ -648,9 +650,11 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`requesting-code-review`) e `security` (dois `claude -p` só leitura). **Escopo (PER-46):** a rodada 1
   revisa o diff inteiro da PR (merge-base → head). A rodada seguinte (`ReviewRequest.previous_sha`, o
   `reviewed_sha` da rodada mais recente que revisou de fato) revisa só o delta,
-  `git log -p --first-parent --no-merges <anterior>..HEAD` (só os commits da branch; o merge da default feito
-  por `_sync_branch` fica fora), e leva no prompt os achados em aberto (`fix`/`ask` da rodada anterior) como a
-  pergunta "as correções resolvem estes achados?". Se `<anterior>` não for ancestral de `HEAD`
+  `git log -p --cc --first-parent --no-renames <anterior>..HEAD` (só os commits da branch: do merge da
+  default feito por `_sync_branch` entra só a resolução de conflito, escrita pela `_conflict_session`, e o
+  código da default fica fora; `--no-renames` faz o rename puro aparecer como arquivo novo + removido, com
+  cabeçalhos, para não esconder um `git mv` para arquivo de risco), e leva no prompt os achados em aberto
+  (`fix`/`ask` da rodada anterior) como a pergunta "as correções resolvem estes achados?". Se `<anterior>` não for ancestral de `HEAD`
   (`git merge-base --is-ancestor`; force-push ou sha fora do clone raso), cai para a review completa
   (`delta_base = ""`). O sha anterior é validado com `SHA_RE`. Cada lente confirma os
   achados no código e grava um relatório JSON (`CORRECTNESS_PATH`/`SECURITY_PATH`) com evidência;
@@ -660,7 +664,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   ("important novo na rodada seguinte: vira follow-up"); chave que foi `reject` vai à triagem sem `fix`
   permitido; chave que foi `ask` vai à triagem com `fix` permitido; `fix` e `issue` anteriores se mantêm.
   **Security condicional:** a lente de correctness sempre roda; a de security roda na review completa, com
-  achado de security em aberto, ou se o patch do delta casar `RISK_PATTERNS` (linhas `+`/`-`) ou tocar
+  achado de security em aberto, ou se o patch do delta casar `RISK_PATTERNS` (linhas de conteúdo dos hunks,
+  inclusive as do formato combinado `@@@` do `--cc`), tiver arquivo binário ou tocar
   `RISK_FILES` (os de `SENSITIVE_PATTERNS` mais `.env`, `Dockerfile`, compose, lockfiles e manifestos); senão
   é pulada e o resumo da rodada diz (`Lente de security pulada: o delta não toca superfície de risco.`).
   Com delta, o resumo traz `Escopo: só o delta desde \`<12 chars>\`.`. Só se sobrar achado ambíguo roda a sessão de triagem **sem ferramentas**

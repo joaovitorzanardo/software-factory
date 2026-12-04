@@ -83,28 +83,60 @@ def _is_risk_file(path: str) -> bool:
     return is_sensitive(path) or path.rsplit("/", 1)[-1] in RISK_FILES
 
 
-def patch_paths(patch: str) -> tuple[str, ...]:
-    """Caminhos dos cabeçalhos `--- a/` e `+++ b/` do patch, sem repetição e na ordem."""
+def _scan(patch: str) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+    """Caminhos, linhas de conteúdo (sem o prefixo) e se há arquivo binário no patch.
+
+    Uma linha `diff ` abre um arquivo (fora de hunk). `---`/`+++` só são cabeçalho antes do
+    primeiro `@@` do arquivo; dentro do hunk toda linha com `+`/`-` no prefixo é conteúdo. No
+    formato combinado do `--cc` (`@@@`, um caractere de prefixo por pai) o prefixo tem 2 colunas.
+    """
     paths: list[str] = []
+    content: list[str] = []
+    binary = False
+    width = 0  # 0 = fora de hunk; senão, largura do prefixo das linhas do hunk
+
+    def add(path: str) -> None:
+        if path not in paths:
+            paths.append(path)
+
     for line in patch.splitlines():
-        for prefix in ("--- a/", "+++ b/"):
-            if line.startswith(prefix):
-                path = line[len(prefix) :]
-                if path not in paths:
-                    paths.append(path)
-    return tuple(paths)
+        if line.startswith("diff "):
+            width = 0
+            for prefix in ("diff --cc ", "diff --combined "):
+                if line.startswith(prefix):
+                    add(line[len(prefix) :])
+            continue
+        if line.startswith("@@"):
+            width = max(len(line) - len(line.lstrip("@")) - 1, 1)
+            continue
+        if width == 0:
+            for prefix in ("--- a/", "+++ b/"):
+                if line.startswith(prefix):
+                    add(line[len(prefix) :])
+            if line.startswith("Binary files ") and line.endswith(" differ"):
+                binary = True
+            continue
+        if any(c in "+-" for c in line[:width]):
+            content.append(line[width:])
+    return tuple(paths), tuple(content), binary
+
+
+def patch_paths(patch: str) -> tuple[str, ...]:
+    """Caminhos dos cabeçalhos `--- a/`, `+++ b/` e `diff --cc` do patch, sem repetição e na ordem."""
+    return _scan(patch)[0]
 
 
 def risk_reason(patch: str) -> str:
-    """Primeiro motivo de risco do patch (arquivo de risco ou padrão em linha +/-); "" sem risco."""
-    for path in patch_paths(patch):
+    """Primeiro motivo de risco do patch (arquivo de risco, binário ou padrão no conteúdo); "" sem risco."""
+    paths, content, binary = _scan(patch)
+    for path in paths:
         if _is_risk_file(path):
             return f"arquivo de risco `{path}`"
-    for line in patch.splitlines():
-        if line[:1] not in ("+", "-") or line.startswith(("+++", "---")):
-            continue
+    if binary:
+        return "arquivo binário no delta"
+    for line in content:
         for pattern, regex in _RISK_REGEXES:
-            if regex.search(line[1:]):
+            if regex.search(line):
                 return f"`{pattern}` no delta"
     return ""
 

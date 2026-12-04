@@ -310,14 +310,16 @@ class TestDeltaPrompts(unittest.TestCase):
         prompt = build_correctness_prompt(self.request(), "/skills", delta=True)
         self.assertIn(delta_command(self.PREV), prompt)
         self.assertIn("só o delta", prompt)
+        self.assertIn("só entra a resolução de conflito", prompt)
+        self.assertIn("Não reporte código novo fora do delta (os achados em aberto", prompt)
         self.assertNotIn(f"BASE_SHA: `{'b' * 40}`", prompt)
         self.assertIn("requesting-code-review/code-reviewer.md", prompt)
         self.assertIn("severidade", prompt)
 
-    def test_delta_command_skips_merges_of_default_branch(self) -> None:
+    def test_delta_command_keeps_only_conflict_resolution_of_merges(self) -> None:
         self.assertEqual(
             delta_command(self.PREV),
-            f"git log -p --first-parent --no-merges --reverse {self.PREV}..HEAD",
+            f"git log -p --cc --first-parent --no-renames --reverse {self.PREV}..HEAD",
         )
 
     def test_delta_prompt_lists_open_findings_fenced(self) -> None:

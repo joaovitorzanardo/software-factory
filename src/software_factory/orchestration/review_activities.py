@@ -75,9 +75,9 @@ class ReviewActivities:
         """Roda as duas lentes em paralelo (relatórios JSON com evidência), decide em código os
         achados não ambíguos e só chama a triagem sem ferramentas se sobrar algum.
 
-        Com `previous_sha` (rodada seguinte): revisa só o delta da branch (`--first-parent
-        --no-merges`), ou a review completa se o sha não for ancestral de HEAD; a lente de
-        security só roda se o delta tocar superfície de risco ou houver achado de security em
+        Com `previous_sha` (rodada seguinte): revisa só o delta da branch (`--cc --first-parent
+        --no-renames`: da default só a resolução de conflito), ou a review completa se o sha não
+        for ancestral de HEAD; a lente de security só roda se o delta tocar superfície de risco ou houver achado de security em
         aberto; a régua endurece (important novo vira issue, rejeitado não vira fix)."""
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
@@ -123,9 +123,10 @@ class ReviewActivities:
             )
             delta = ancestor.stdout.strip() == "yes"
         if delta:
-            # Só os commits da branch: merges da default entre rodadas ficam fora do delta.
+            # Só os commits da branch: o código da default trazido por merge fica fora e só a
+            # resolução de conflito entra (`--cc`); `--no-renames` expõe o rename de arquivo de risco.
             log = await sandbox.commands.run(
-                f"git log -p -U0 --first-parent --no-merges --format= {prev}..HEAD",
+                f"git log -p -U0 --cc --first-parent --no-renames --format= {prev}..HEAD",
                 cwd=REPO_DIR,
                 timeout=GIT_COMMAND_TIMEOUT_S,
             )

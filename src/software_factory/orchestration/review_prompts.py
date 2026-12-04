@@ -92,16 +92,21 @@ correção recusou com motivo técnico (nas notas da correção da rodada), salv
 
 
 def delta_command(previous_sha: str) -> str:
-    """Comando que lista só os commits da branch desde a rodada anterior (merges da default ficam fora)."""
-    return f"git log -p --first-parent --no-merges --reverse {previous_sha}..HEAD"
+    """Comando que lista os commits da branch desde a rodada anterior.
+
+    `--first-parent --cc`: o código da default trazido por merge fica fora e só a resolução de
+    conflito do merge entra; `--no-renames`: rename puro aparece com cabeçalhos `---`/`+++`.
+    """
+    return f"git log -p --cc --first-parent --no-renames --reverse {previous_sha}..HEAD"
 
 
 def _delta_step(request: ReviewRequest) -> str:
     return (
         f"Revise **só o delta** desde a rodada anterior: `{delta_command(request.previous_sha)}` "
-        "(commits da branch; merges da default ficam fora). Responda: as correções resolvem os "
-        "achados em aberto abaixo, e as linhas alteradas introduzem algum problema novo? Não "
-        "reporte código fora do delta."
+        "(commits da branch; dos merges da default só entra a resolução de conflito). Responda: as "
+        "correções resolvem os achados em aberto abaixo, e as linhas alteradas introduzem algum "
+        "problema novo? Não reporte código novo fora do delta (os achados em aberto abaixo são a "
+        "exceção: repita os que continuam, mesmo fora do delta)."
     )
 
 

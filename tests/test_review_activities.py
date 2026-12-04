@@ -96,6 +96,14 @@ async def tokens(repo: str) -> str:
     return "gh-token"
 
 
+def _delta_patch(added: str) -> str:
+    """Saída de `git log -p -U0` com uma linha adicionada em `src/app.py`."""
+    return (
+        "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
+        f"@@ -1 +1 @@\n+{added}\n"
+    )
+
+
 class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         FakeSandbox.reset()
@@ -398,7 +406,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
 
     async def test_later_round_uses_branch_only_delta(self) -> None:
         events = self.claude_reviews()
-        self.delta_setup("+x = subprocess.run(a)\n")
+        self.delta_setup(_delta_patch("x = subprocess.run(a)"))
         report = await self.env.run(self.activities.review_pull, self.later_request())
         runs = FakeSandbox.instance.commands.runs
         ancestor = next(r for r in runs if "merge-base --is-ancestor" in r["cmd"])
@@ -406,7 +414,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ancestor["cwd"], REPO_DIR)
         log = next(r for r in runs if "git log -p -U0" in r["cmd"])
         self.assertIn(
-            f"git log -p -U0 --first-parent --no-merges --format= {self.PREV}..HEAD", log["cmd"]
+            f"git log -p -U0 --cc --first-parent --no-renames --format= {self.PREV}..HEAD", log["cmd"]
         )
         self.assertEqual(log["cwd"], REPO_DIR)
         self.assertIn(
@@ -422,7 +430,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         FakeSandbox.instance.files.written[CORRECTNESS_PATH] = lens_json(
             "C.", {**LENS_FINDING, "severity": "minor"}
         )
-        self.delta_setup("+x = 1\n")
+        self.delta_setup(_delta_patch("x = 1"))
         report = await self.env.run(self.activities.review_pull, self.later_request())
         self.assertFalse(any(SECURITY_PROMPT_PATH in c for c in self.cmds()))
         self.assertTrue(any(CORRECTNESS_PROMPT_PATH in c for c in self.cmds()))
@@ -432,7 +440,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
     async def test_later_round_runs_security_for_open_security_finding(self) -> None:
         previous = ReviewRound(1, "Antes.", (ReviewFinding(**FINDING),), reviewed_sha=self.PREV)
         self.claude_reviews()
-        self.delta_setup("+x = 1\n")
+        self.delta_setup(_delta_patch("x = 1"))
         report = await self.env.run(self.activities.review_pull, self.later_request((previous,)))
         self.assertTrue(any(SECURITY_PROMPT_PATH in c for c in self.cmds()))
         self.assertIs(report.security_skipped, False)
@@ -462,7 +470,7 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
 
     async def test_later_round_new_important_is_issue_without_triage(self) -> None:
         self.claude_reviews(correctness_json=lens_json("C.", LENS_FINDING))
-        self.delta_setup("+x = subprocess.run(a)\n")
+        self.delta_setup(_delta_patch("x = subprocess.run(a)"))
         report = await self.env.run(self.activities.review_pull, self.later_request())
         self.assertEqual(self.triage_commands(), [])
         self.assertEqual([f.decision for f in report.findings], ["issue"])
@@ -472,14 +480,14 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
             1, "Antes.", (ReviewFinding(**{**FINDING, "decision": "reject"}),), reviewed_sha=self.PREV
         )
         self.claude_reviews(security_json=lens_json("S.", LENS_FINDING), triage=triage_json("fix"))
-        self.delta_setup("+x = subprocess.run(a)\n")
+        self.delta_setup(_delta_patch("x = subprocess.run(a)"))
         with self.assertRaises(ApplicationError) as ctx:
             await self.env.run(self.activities.review_pull, self.later_request((rejected,)))
         self.assertTrue(ctx.exception.non_retryable)
 
     async def test_later_round_still_flags_sensitive_files_on_full_diff(self) -> None:
         self.claude_reviews()
-        self.delta_setup("+x = subprocess.run(a)\n")
+        self.delta_setup(_delta_patch("x = subprocess.run(a)"))
         FakeSandbox.instance.commands.responses["git diff --name-only"] = "CLAUDE.md\n"
         report = await self.env.run(self.activities.review_pull, self.later_request())
         self.assertTrue(
