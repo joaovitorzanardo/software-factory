@@ -210,6 +210,23 @@ class TestTokenStore(unittest.TestCase):
         self.assertEqual(provider, "claude")
         self.assertAlmostEqual(share, 0.20)
 
+    def test_run_usage_share_ignores_consumption_between_sessions(self) -> None:
+        # Entre as sessões, outro workflow (ou o usuário) levou a janela de 15% a 60%.
+        def run_record(key: str, window: WindowSample) -> SessionRecord:
+            return dataclasses.replace(
+                record(key, "implement", usage(windows=(window,))),
+                workflow_id="implement-issue-1",
+                run_id="r1",
+            )
+
+        self.store.record(run_record("a", WindowSample(100, 0.10, 0.15)))
+        self.store.record(run_record("b", WindowSample(100, 0.60, 0.62)))
+        result = self.store.run_usage("implement-issue-1", "r1")
+        assert result is not None
+        [(provider, share)] = result.shares
+        self.assertEqual(provider, "claude")
+        self.assertAlmostEqual(share, 0.07)
+
     def test_empty_issue(self) -> None:
         self.assertEqual(self.store.issue_usage("nope"), IssueUsage(stages={}, total=None))
 

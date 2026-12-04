@@ -593,7 +593,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
 - **Orçamento por etapa (PER-49):** `_with_interruptions` chama `_check_budget` antes de cada
   execução do corpo (inclusive depois de interrupção ou failover). Ele lê, pela activity
   `stage_spend` (30 s, 3 tentativas), o custo conhecido e a maior fatia da janela de 5h entre os
-  provedores das sessões desta execução (`workflow_id` + `run_id` no `TokenStore`; custo `None`, como
+  provedores das sessões desta execução (soma das fatias de cada sessão, para não contar o que
+  outros workflows ou o usuário gastaram entre elas) (`workflow_id` + `run_id` no `TokenStore`; custo `None`, como
   no Codex, conta 0). Estoura com `custo >= limite_usd × blocos` ou `fatia >= limite_fatia × blocos`
   (`budget.py`); aí pergunta no Linear (`_ask`, rótulo `budget_label`) e cada resposta soma um bloco
   (`_budget_blocks`, começa em 1) e confere de novo, sem rodar sessão no meio. Os limites

@@ -1,5 +1,6 @@
 """Persistência em SQLite do uso de tokens por sessão do Claude, agregado por issue e etapa."""
 
+import dataclasses
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -164,10 +165,21 @@ class TokenStore:
         return IssueUsage(stages, _aggregate(everything) if everything else None)
 
     def run_usage(self, workflow_id: str, run_id: str) -> StageUsage | None:
-        """Uso de uma execução de workflow (orçamento da PER-49); None sem sessões."""
+        """Uso de uma execução de workflow (orçamento da PER-49); None sem sessões. A fatia da
+        janela é a soma das fatias de cada sessão, não a amplitude da janela na execução."""
         by_stage = self._rows("s.workflow_id = ? AND s.run_id = ?", (workflow_id, run_id))
         everything = [row for rows in by_stage.values() for row in rows]
-        return _aggregate(everything) if everything else None
+        if not everything:
+            return None
+        # Fatia por sessão, somada: a amplitude da janela entre sessões incluiria o consumo de
+        # outros workflows e do usuário no intervalo, e o orçamento perguntaria sem motivo.
+        by_provider: dict[str, float] = {}
+        for row in everything:
+            share = session_share(row.windows)
+            if share is not None:
+                by_provider[row.provider] = by_provider.get(row.provider, 0.0) + share
+        shares = tuple((p, by_provider[p]) for p in order_providers(by_provider))
+        return dataclasses.replace(_aggregate(everything), shares=shares)
 
     def latest_window(self, provider: str, now: datetime) -> WindowSample | None:
         """Última amostra da janela de 5h do provedor (maior `resets_at`, depois maior utilização);
