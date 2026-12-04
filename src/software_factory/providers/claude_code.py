@@ -102,6 +102,10 @@ class ClaudeCodeProvider:
     def sandbox_env(self) -> dict[str, str]:
         return dict(self._auth_env)
 
+    def secret_values(self) -> tuple[str, ...]:
+        # O env do Claude só tem a credencial (token OAuth ou API key).
+        return tuple(self._auth_env.values())
+
     def command(self, prompt_path: str, access: Access) -> str:
         cmd = f"cat {prompt_path} | {_BASE_COMMAND}"
         model = self.model_for(access.kind)
@@ -144,6 +148,9 @@ class ClaudeCodeProvider:
     def token_meter(self, kind: SessionKind) -> claude_stream.TokenMeter:
         # O Claude informa o modelo no evento `system/init`.
         return claude_stream.TokenMeter()
+
+    def log_formatter(self) -> claude_stream.LogFormatter:
+        return claude_stream.LogFormatter(self.repo_dir, SKILLS_DIR)
 
     def usage_monitor(self, source: str) -> claude_stream.UsageWatcher:
         return claude_stream.UsageWatcher(source)

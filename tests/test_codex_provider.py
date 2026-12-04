@@ -1,5 +1,6 @@
 """CodexProvider: comandos por perfil, preparo do sandbox, fim de sessão e limite de uso."""
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,8 +33,9 @@ from software_factory.orchestration.review_activities import (
     TRIAGE_PROMPT_PATH,
 )
 from software_factory.providers.base import SessionKind, Tool, no_tools, read_only, write
-from software_factory.providers.codex import CODEX_HOME, CodexProvider
+from software_factory.providers.codex import CODEX_HOME, SKILLS_DIR, CodexProvider
 from software_factory.providers.codex_auth import CodexAuthFile
+from software_factory.providers import codex_stream
 from software_factory.providers.codex_stream import TokenMeter
 from tests.test_activities import FakeSandbox
 
@@ -163,6 +165,10 @@ class TestCredentials(unittest.TestCase):
         with TemporaryDirectory() as d:
             p = provider(api_key=None, auth=CodexAuthFile(Path(d) / "auth.json"))
             self.assertEqual(p.sandbox_env(), {"CODEX_HOME": CODEX_HOME})
+            self.assertEqual(p.secret_values(), ())
+
+    def test_secret_values_skip_codex_home(self) -> None:
+        self.assertEqual(provider().secret_values(), ("k",))
 
 
 class TestSandbox(unittest.IsolatedAsyncioTestCase):
@@ -296,6 +302,15 @@ class TestUsageLimit(unittest.TestCase):
         self.assertEqual(ctx.exception.type, "ProviderUsageLimit")
         self.assertEqual(ctx.exception.details[0]["provider"], "codex")
         self.assertEqual(ctx.exception.details[0]["reason"], "unknown")
+
+
+class TestLogFormatter(unittest.TestCase):
+    def test_log_formatter_is_codex_formatter(self) -> None:
+        fmt = provider().log_formatter()
+        self.assertIsInstance(fmt, codex_stream.LogFormatter)
+        item = {"type": "command_execution", "command": f"cat {SKILLS_DIR}/tdd/SKILL.md"}
+        fmt.feed(json.dumps({"type": "item.started", "item": item}) + "\n")
+        self.assertEqual(fmt.skills(), ("tdd",))
 
 
 if __name__ == "__main__":

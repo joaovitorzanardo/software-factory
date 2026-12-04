@@ -35,6 +35,14 @@ class TestProviderSettings(unittest.TestCase):
         self.assertEqual(self.load(ANTHROPIC_API_KEY="k").codex_model, "gpt-6.2-sol")
         self.assertEqual(self.load(CODEX_MODEL="m").codex_model, "m")
 
+    def test_log_dir_defaults_next_to_token_db(self) -> None:
+        self.assertEqual(self.load(TOKEN_USAGE_DB="/data/token_usage.db").log_dir, "/data/session-logs")
+        self.assertEqual(self.load().log_dir, str(Path("token_usage.db").resolve().parent / "session-logs"))
+
+    def test_log_dir_from_env(self) -> None:
+        settings = self.load(TOKEN_USAGE_DB="/data/token_usage.db", FACTORY_LOG_DIR="/logs")
+        self.assertEqual(settings.log_dir, "/logs")
+
     def test_split_limits_default(self) -> None:
         self.assertEqual(self.load().split_limits, SplitLimits(8, 20))
 

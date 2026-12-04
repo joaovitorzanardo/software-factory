@@ -1,5 +1,7 @@
 import copy
+import gzip
 import json
+import tempfile
 import unittest
 
 from temporalio.exceptions import ApplicationError
@@ -32,7 +34,13 @@ from tests.stream_samples import (
     WEEKLY_LIMIT_REJECTED_EVENT,
     WEEKLY_LIMIT_RESULT_EVENT,
 )
-from tests.test_activities import SETTINGS, FakeSandbox
+from software_factory.orchestration.session_log import (
+    LINE_TEXT_CAP,
+    LogEntry,
+    LogLevel,
+    SessionLogWriter,
+)
+from tests.test_activities import SETTINGS, FakeSandbox, stream
 
 PROVIDER = ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, "/home/user/repo")
 
@@ -262,10 +270,135 @@ class TestUsageLimitError(unittest.TestCase):
         self.assertLessEqual(len(error.message), SESSION_SUMMARY_CAP)
 
 
+class TestSecretValues(unittest.TestCase):
+    def test_secret_values_are_the_auth_env_values(self) -> None:
+        provider = ClaudeCodeProvider({"CLAUDE_CODE_OAUTH_TOKEN": "tok-123456"}, "/home/user/repo")
+        self.assertEqual(provider.secret_values(), ("tok-123456",))
+
+
 class TestMeters(unittest.TestCase):
     def test_token_meter_and_usage_monitor_are_fresh_per_session(self) -> None:
         self.assertIsNot(PROVIDER.token_meter(SessionKind.PLAN), PROVIDER.token_meter(SessionKind.PLAN))
         self.assertEqual(PROVIDER.usage_monitor("w/a").source, "w/a")
+
+
+def _assistant(*blocks: dict) -> dict:
+    return {"type": "assistant", "message": {"id": "m", "content": list(blocks)}}
+
+
+def _tool(name: str, tool_id: str = "t", **input_: object) -> dict:
+    return {"type": "tool_use", "id": tool_id, "name": name, "input": input_}
+
+
+class TestClaudeLogFormatter(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fmt = PROVIDER.log_formatter()
+
+    def test_tool_uses_become_lines(self) -> None:
+        event = _assistant(
+            _tool("Read", file_path="/home/user/repo/src/a.py"),
+            _tool("Bash", command="npx vitest run"),
+            _tool("Write", file_path="/home/user/fix/plan.md"),
+            _tool("Edit", file_path="/home/user/repo/src/a.py"),
+        )
+        self.assertEqual(
+            self.fmt.feed(stream(event)),
+            [
+                LogEntry(LogLevel.INFO, "Read src/a.py"),
+                LogEntry(LogLevel.RUN, "Bash npx vitest run"),
+                LogEntry(LogLevel.INFO, "Wrote /home/user/fix/plan.md"),
+                LogEntry(LogLevel.INFO, "Edited src/a.py"),
+            ],
+        )
+
+    def test_text_block_and_result(self) -> None:
+        self.assertEqual(
+            self.fmt.feed(stream(_assistant({"type": "text", "text": "Vou ler"}), RESULT_EVENT)),
+            [LogEntry(LogLevel.INFO, "Vou ler"), LogEntry(LogLevel.INFO, "Result: Há 3 arquivos.")],
+        )
+        failed = {"type": "result", "subtype": "error_max_turns"}
+        self.assertEqual(
+            self.fmt.feed(stream(failed)),
+            [LogEntry(LogLevel.ERROR, "Claude Code failed: error_max_turns")],
+        )
+
+    def test_tool_error_result(self) -> None:
+        result = {
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "exit 1\nmais"}
+                ]
+            },
+        }
+        self.fmt.feed(stream(_assistant(_tool("Bash", "t1", command="x"))))
+        self.assertEqual(
+            self.fmt.feed(stream(result)), [LogEntry(LogLevel.ERROR, "Bash failed: exit 1")]
+        )
+
+    def test_rejected_rate_limit(self) -> None:
+        self.assertEqual(
+            self.fmt.feed(stream(USAGE_LIMIT_REJECTED_EVENT)),
+            [LogEntry(LogLevel.ERROR, "Usage limit reached")],
+        )
+        self.assertEqual(self.fmt.feed(stream(RATE_LIMIT_EVENT, INIT_EVENT)), [])
+
+    def test_line_split_across_chunks(self) -> None:
+        text = stream(_assistant({"type": "text", "text": "oi"}))
+        self.assertEqual(self.fmt.feed(text[:20]), [])
+        self.assertEqual(self.fmt.feed(text[20:]), [LogEntry(LogLevel.INFO, "oi")])
+
+    def test_skills_and_outputs(self) -> None:
+        self.fmt.feed(
+            stream(
+                _assistant(
+                    _tool("Skill", skill="systematic-debugging"),
+                    _tool("Read", file_path=f"{SKILLS_DIR}/writing-plans/SKILL.md"),
+                    _tool("Write", file_path="/home/user/repo/a.md"),
+                    _tool("Write", file_path="/home/user/repo/a.md"),
+                    _tool("Read", file_path="/home/user/repo/b.md"),
+                )
+            )
+        )
+        self.assertEqual(self.fmt.skills(), ("systematic-debugging", "writing-plans"))
+        self.assertEqual(self.fmt.outputs(), ("a.md",))
+
+    def test_long_text_is_not_clipped_by_formatter(self) -> None:
+        # O writer redige e depois corta; cortar antes deixaria um segredo partido no char 499.
+        command = "x" * 480 + " git clone https://user:supersecretpassword123@github.com/a.git"
+        (entry,) = self.fmt.feed(stream(_assistant(_tool("Bash", command=command))))
+        self.assertEqual(entry, LogEntry(LogLevel.RUN, f"Bash {command}"))
+
+    def test_secret_across_cap_is_redacted_in_written_log(self) -> None:
+        # "Bash " + 461 + " git clone https://user:" = 490: a senha atravessa o char 499.
+        command = "x" * 461 + " git clone https://user:supersecretpassword123@github.com/a.git"
+        with tempfile.TemporaryDirectory() as tmp:
+            writer = SessionLogWriter(tmp, "k1", raw=False)
+            for entry in self.fmt.feed(stream(_assistant(_tool("Bash", command=command)))):
+                writer.write(entry)
+            with gzip.open(writer.close()[0], "rt", encoding="utf-8") as f:
+                text = json.loads(f.read())["text"]
+        self.assertNotIn("supers", text)
+        self.assertLessEqual(len(text), LINE_TEXT_CAP)
+
+    def test_non_string_tool_use_id_does_not_raise(self) -> None:
+        for tool_use_id in (["x"], {"a": 1}, None, 7):
+            result = {
+                "type": "user",
+                "message": {
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": tool_use_id, "is_error": True,
+                         "content": "boom"}
+                    ]
+                },
+            }  # fmt: skip
+            with self.subTest(tool_use_id=tool_use_id):
+                self.assertEqual(
+                    self.fmt.feed(stream(result)), [LogEntry(LogLevel.ERROR, "Tool failed: boom")]
+                )
+
+    def test_invalid_json_ignored(self) -> None:
+        self.assertEqual(self.fmt.feed("nao json\n" + stream({"type": "assistant"})), [])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,13 @@ import re
 from typing import Any
 
 from software_factory.orchestration.models import UsageAlert
+from software_factory.orchestration.session_log import (
+    JsonLines,
+    LogEntry,
+    LogLevel,
+    SessionTrace,
+    strings,
+)
 from software_factory.orchestration.token_usage import SessionUsage, TokenCounts, WindowSample
 from software_factory.providers.base import LimitReason
 
@@ -252,3 +259,109 @@ class TokenMeter:
             complete=complete,
             windows=tuple(self._windows.values()),
         )
+
+
+_EDIT_TOOLS = {"Edit": "Edited", "MultiEdit": "Edited", "NotebookEdit": "Edited", "Write": "Wrote"}
+
+
+def _input_path(tool_input: dict[str, Any]) -> str | None:
+    for key in ("file_path", "notebook_path", "path"):
+        value = tool_input.get(key)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+class LogFormatter:
+    """Remonta as linhas do stdout em chunks e as converte em linhas de log legíveis, além de
+    anotar as skills usadas e os arquivos escritos. O texto sai inteiro: o writer redige e só
+    depois corta."""
+
+    def __init__(self, repo_dir: str, skills_dir: str) -> None:
+        self._trace = SessionTrace(repo_dir, skills_dir)
+        self._lines = JsonLines()
+        self._tools: dict[str, str] = {}
+
+    def skills(self) -> tuple[str, ...]:
+        return self._trace.skills()
+
+    def outputs(self) -> tuple[str, ...]:
+        return self._trace.outputs()
+
+    def feed(self, chunk: str) -> list[LogEntry]:
+        return [entry for event in self._lines.feed(chunk) for entry in self._handle(event)]
+
+    def _handle(self, event: dict[str, Any]) -> list[LogEntry]:
+        kind = event.get("type")
+        if kind == "assistant":
+            return self._assistant(event.get("message"))
+        if kind == "user":
+            return self._user(event.get("message"))
+        if kind == "result":
+            if event.get("subtype") == "success" and not event.get("is_error"):
+                text = event.get("result")
+                return [LogEntry(LogLevel.INFO, f"Result: {text}")] if isinstance(text, str) else []
+            return [LogEntry(LogLevel.ERROR, f"Claude Code failed: {event.get('subtype')}")]
+        if kind == "rate_limit_event":
+            info = event.get("rate_limit_info")
+            if isinstance(info, dict) and info.get("status") == "rejected":
+                return [LogEntry(LogLevel.ERROR, "Usage limit reached")]
+        return []
+
+    def _assistant(self, message: Any) -> list[LogEntry]:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            return []
+        entries: list[LogEntry] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
+                entries.append(LogEntry(LogLevel.INFO, block["text"]))
+            elif block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+                entries.append(self._tool_use(block))
+        return entries
+
+    def _tool_use(self, block: dict[str, Any]) -> LogEntry:
+        name = block["name"]
+        raw = block.get("input")
+        tool_input = raw if isinstance(raw, dict) else {}
+        if isinstance(block.get("id"), str):
+            self._tools[block["id"]] = name
+        self._trace.skills_in(strings(tool_input))
+        path = _input_path(tool_input)
+        shown = self._trace.path(path) if path is not None else None
+        if name == "Skill":
+            skill = tool_input.get("skill") or tool_input.get("command")
+            if isinstance(skill, str):
+                self._trace.skill(skill)
+                return LogEntry(LogLevel.INFO, f"Skill {skill}")
+        if name in _EDIT_TOOLS and shown is not None:
+            self._trace.output(shown)
+            return LogEntry(LogLevel.INFO, f"{_EDIT_TOOLS[name]} {shown}")
+        if name == "Read" and shown is not None:
+            return LogEntry(LogLevel.INFO, f"Read {shown}")
+        if name == "Bash" and isinstance(tool_input.get("command"), str):
+            return LogEntry(LogLevel.RUN, f"Bash {tool_input['command']}")
+        if name in ("Grep", "Glob") and isinstance(tool_input.get("pattern"), str):
+            return LogEntry(LogLevel.INFO, f"{name} {tool_input['pattern']}")
+        return LogEntry(LogLevel.INFO, name)
+
+    def _user(self, message: Any) -> list[LogEntry]:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            return []
+        entries: list[LogEntry] = []
+        for block in content:
+            if not (
+                isinstance(block, dict)
+                and block.get("type") == "tool_result"
+                and block.get("is_error")
+            ):
+                continue
+            tool_use_id = block.get("tool_use_id")
+            tool = self._tools.get(tool_use_id, "Tool") if isinstance(tool_use_id, str) else "Tool"
+            text = "\n".join(strings(block.get("content"))).strip()
+            first = text.splitlines()[0] if text else ""
+            entries.append(LogEntry(LogLevel.ERROR, f"{tool} failed: {first}"))
+        return entries

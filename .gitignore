@@ -10,3 +10,4 @@ dist/
 temporal.db
 token_usage.db
 secrets/
+session-logs/

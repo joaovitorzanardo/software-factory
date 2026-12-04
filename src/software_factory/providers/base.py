@@ -5,13 +5,16 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from temporalio.exceptions import ApplicationError
 
 import software_factory.orchestration as orchestration
 from software_factory.orchestration.models import SessionResult, UsageAlert
 from software_factory.orchestration.token_usage import SessionUsage
+
+if TYPE_CHECKING:
+    from software_factory.orchestration.session_log import LogEntry
 
 # Resumo da sessão que vai para o histórico do Temporal, os prompts seguintes e o Linear.
 SESSION_SUMMARY_CAP = 3000
@@ -110,6 +113,18 @@ class UsageMonitor(Protocol):
     def feed(self, chunk: str) -> list[UsageAlert]: ...
 
 
+class LogFormatter(Protocol):
+    """Converte o stdout da sessão em linhas de log legíveis. `feed` recebe chunks (remonta as
+    linhas) e devolve as `LogEntry` novas; `skills` e `outputs` são as skills usadas e os arquivos
+    escritos até agora, em ordem de primeira aparição, sem repetir."""
+
+    def feed(self, chunk: str) -> "list[LogEntry]": ...
+
+    def skills(self) -> tuple[str, ...]: ...
+
+    def outputs(self) -> tuple[str, ...]: ...
+
+
 class AIProvider(Protocol):
     """Provedor que roda uma sessão de IA headless no sandbox.
 
@@ -120,12 +135,17 @@ class AIProvider(Protocol):
     e `check_usage_limit` levanta `usage_limit_error` se a sessão bateu o limite da conta.
     `stop_session` encerra o processo da sessão no sandbox (checkpoint da PER-19).
     `model_for` diz o modelo do tipo de sessão (None = padrão da CLI, sem flag de modelo).
+    `log_formatter` devolve um formatter novo do log legível da sessão.
+    `secret_values` são só os valores de credencial do `sandbox_env` (sem caminhos como o
+    `CODEX_HOME`), que a redação do log troca por `[redigido]`.
     """
 
     name: str
     skills_dir: str
 
     def sandbox_env(self) -> dict[str, str]: ...
+
+    def secret_values(self) -> tuple[str, ...]: ...
 
     def model_for(self, kind: SessionKind) -> str | None: ...
 
@@ -142,6 +162,8 @@ class AIProvider(Protocol):
     def token_meter(self, kind: SessionKind) -> SessionMeter: ...
 
     def usage_monitor(self, source: str) -> UsageMonitor: ...
+
+    def log_formatter(self) -> LogFormatter: ...
 
     def parse_result(self, stdout: str) -> str: ...
 

@@ -42,6 +42,7 @@ from software_factory.orchestration.review_prompts import (
     SECURITY_PATH,
     delta_command,
 )
+from software_factory.orchestration.log_store import LogStore
 from software_factory.orchestration.token_store import TokenStore
 from tests.provider_fixtures import registry_for
 from software_factory.providers.base import PROVIDER_USAGE_LIMIT
@@ -202,6 +203,32 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
             sorted(self.kind_and_round(store)),
             [("lens_correctness", 3), ("lens_security", 3), ("triage", 3)],
         )
+
+    async def test_parallel_lenses_have_distinct_session_logs(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = os.path.join(tmp.name, "factory.db")
+        sandbox = SandboxActivities(
+            dataclasses.replace(SETTINGS, log_dir=os.path.join(tmp.name, "logs")),
+            tokens, sandbox_cls=FakeSandbox, registry=registry_for(SETTINGS),
+            log_store=LogStore(db),
+        )  # fmt: skip
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, workflow_id="review-issue-abc")
+        self.claude_reviews()
+        await env.run(ReviewActivities(sandbox).review_pull, self.request)
+        conn = sqlite3.connect(db)
+        self.addCleanup(conn.close)
+        rows = conn.execute(
+            "SELECT session_kind, session_key, log_path, status FROM session_logs"
+            " ORDER BY session_kind"
+        ).fetchall()
+        self.assertEqual([r[0] for r in rows], ["lens_correctness", "lens_security"])
+        self.assertEqual([r[3] for r in rows], ["completed", "completed"])
+        self.assertNotEqual(rows[0][1], rows[1][1])
+        self.assertNotEqual(rows[0][2], rows[1][2])
+        for _, key, log_path, _ in rows:
+            self.assertTrue(log_path.endswith(f"{key}.jsonl.gz"))
 
     async def test_review_fix_records_round(self) -> None:
         activities, env, store = self.with_store()

@@ -70,6 +70,10 @@ class CodexProvider:
             env["CODEX_API_KEY"] = self._api_key
         return env
 
+    def secret_values(self) -> tuple[str, ...]:
+        # O `CODEX_HOME` é caminho, não segredo; os tokens do auth.json caem no padrão de chave JSON.
+        return (self._api_key,) if self._api_key is not None else ()
+
     def model_for(self, kind: SessionKind) -> str:
         return self._models.get(kind, self.model)
 
@@ -144,6 +148,9 @@ class CodexProvider:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("write-back do auth.json do Codex falhou (%s)", type(exc).__name__)
         return stdout
+
+    def log_formatter(self) -> codex_stream.LogFormatter:
+        return codex_stream.LogFormatter(self.repo_dir, SKILLS_DIR)
 
     def check_usage_limit(self, stdout: str, log: str) -> None:
         found = codex_stream.usage_limit(stdout, log)
