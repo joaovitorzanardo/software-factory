@@ -1,5 +1,6 @@
 """Sessão de review no sandbox: lentes correctness/security em paralelo, triagem (em código,
-com sessão sem ferramentas só para achados ambíguos) e correção."""
+com sessão sem ferramentas só para achados ambíguos) e correção. Da segunda rodada em diante a
+review pode ficar restrita ao delta da branch e pular a lente de security sem superfície de risco."""
 
 import asyncio
 import dataclasses
@@ -35,10 +36,12 @@ from software_factory.orchestration.review_prompts import (
 from software_factory.orchestration.review_triage import (
     build_report,
     default_summary,
+    fix_allowed,
     mechanical_decision,
     parse_lens_report,
     parse_triage,
 )
+from software_factory.orchestration.review_scope import open_findings, security_needed
 from software_factory.providers.base import SessionKind, Tool, no_tools, read_only, write
 
 CORRECTNESS_PROMPT_PATH = "/home/user/review-correctness-prompt.md"
@@ -70,9 +73,18 @@ class ReviewActivities:
     @activity.defn
     async def review_pull(self, request: ReviewRequest) -> ReviewReport:
         """Roda as duas lentes em paralelo (relatórios JSON com evidência), decide em código os
-        achados não ambíguos e só chama a triagem sem ferramentas se sobrar algum."""
+        achados não ambíguos e só chama a triagem sem ferramentas se sobrar algum.
+
+        Com `previous_sha` (rodada seguinte): revisa só o delta da branch (`--cc --first-parent
+        --no-renames`: da default só a resolução de conflito), ou a review completa se o sha não
+        for ancestral de HEAD; a lente de security só roda se o delta tocar superfície de risco ou houver achado de security em
+        aberto; a régua endurece (important novo vira issue, rejeitado não vira fix)."""
         if not SHA_RE.fullmatch(request.base_sha):
             raise ApplicationError(f"base_sha inválido: {request.base_sha!r}", non_retryable=True)
+        if request.previous_sha and not SHA_RE.fullmatch(request.previous_sha):
+            raise ApplicationError(
+                f"previous_sha inválido: {request.previous_sha!r}", non_retryable=True
+            )
         # Um provedor só para as lentes e a triagem da rodada.
         session = await self.sandbox._session_provider()
         provider = session.provider
@@ -98,11 +110,37 @@ class ReviewActivities:
             timeout=GIT_COMMAND_TIMEOUT_S,
         )
         sensitive = sensitive_files([p for p in diff.stdout.splitlines() if p.strip()])
+        prev = request.previous_sha
+        later = bool(prev)
+        delta = False
+        run_security = True
+        if later:
+            # `&& echo yes || echo no`: sha fora do clone raso ou force-push não levanta erro.
+            ancestor = await sandbox.commands.run(
+                f"git merge-base --is-ancestor {prev} HEAD && echo yes || echo no",
+                cwd=REPO_DIR,
+                timeout=GIT_COMMAND_TIMEOUT_S,
+            )
+            delta = ancestor.stdout.strip() == "yes"
+        if delta:
+            # Só os commits da branch: o código da default trazido por merge fica fora e só a
+            # resolução de conflito entra (`--cc`); `--no-renames` expõe o rename de arquivo de risco.
+            log = await sandbox.commands.run(
+                f"git log -p -U0 --cc --first-parent --no-renames --format= {prev}..HEAD",
+                cwd=REPO_DIR,
+                timeout=GIT_COMMAND_TIMEOUT_S,
+            )
+            run_security = security_needed(log.stdout, open_findings(request.history, prev))
         await sandbox.files.write(
             CORRECTNESS_PROMPT_PATH,
-            build_correctness_prompt(request, provider.skills_dir),
+            build_correctness_prompt(request, provider.skills_dir, delta=delta),
         )
-        await sandbox.files.write(SECURITY_PROMPT_PATH, build_security_prompt(request))
+        lens_specs = [("correctness", CORRECTNESS_PROMPT_PATH, LENS_CORRECTNESS_ACCESS, CORRECTNESS_PATH)]
+        if run_security:
+            await sandbox.files.write(
+                SECURITY_PROMPT_PATH, build_security_prompt(request, delta=delta)
+            )
+            lens_specs.append(("security", SECURITY_PROMPT_PATH, LENS_SECURITY_ACCESS, SECURITY_PATH))
 
         lenses = [
             asyncio.create_task(
@@ -110,10 +148,7 @@ class ReviewActivities:
                     session, sandbox, path, access, REVIEW_LENS_TIMEOUT_S
                 )
             )
-            for path, access in (
-                (CORRECTNESS_PROMPT_PATH, LENS_CORRECTNESS_ACCESS),
-                (SECURITY_PROMPT_PATH, LENS_SECURITY_ACCESS),
-            )
+            for _, path, access, _ in lens_specs
         ]
         try:
             results = await asyncio.gather(*lenses)
@@ -124,28 +159,36 @@ class ReviewActivities:
         for result in results:
             provider.parse_result(result.stdout)
         reports = [
-            parse_lens_report(await self._read_report(sandbox, path), lens)
-            for lens, path in (("correctness", CORRECTNESS_PATH), ("security", SECURITY_PATH))
+            parse_lens_report(await self._read_report(sandbox, report_path), lens)
+            for lens, _, _, report_path in lens_specs
         ]
         # Ids 1..N na ordem achatada (correctness, security): iguais no prompt e no relatório.
         findings = [f for r in reports for f in r.findings]
         decided = {
             i: d
             for i, f in enumerate(findings, start=1)
-            if (d := mechanical_decision(f, request.history)) is not None
+            if (d := mechanical_decision(f, request.history, later)) is not None
         }
         ambiguous = {i: f for i, f in enumerate(findings, start=1) if i not in decided}
+        no_fix = frozenset(
+            i for i, f in ambiguous.items() if not fix_allowed(f, request.history, later)
+        )
         summary = default_summary(reports)
         if ambiguous:
             await sandbox.files.write(
-                TRIAGE_PROMPT_PATH, build_triage_prompt(request, reports, decided)
+                TRIAGE_PROMPT_PATH, build_triage_prompt(request, reports, decided, no_fix)
             )
             result = await self.sandbox._run_session(
                 session, sandbox, TRIAGE_PROMPT_PATH, TRIAGE_ACCESS, REVIEW_TRIAGE_TIMEOUT_S
             )
-            summary, chosen = parse_triage(provider.parse_result(result.stdout), ambiguous)
+            summary, chosen = parse_triage(provider.parse_result(result.stdout), ambiguous, no_fix)
             decided |= chosen
-        return dataclasses.replace(build_report(findings, decided, summary), sensitive_files=sensitive)
+        return dataclasses.replace(
+            build_report(findings, decided, summary),
+            sensitive_files=sensitive,
+            delta_base=prev if delta else "",
+            security_skipped=not run_security,
+        )
 
     @staticmethod
     async def _read_report(sandbox: Any, path: str) -> str:

@@ -67,6 +67,14 @@ def finding_where(f: ReviewFinding) -> str:
     return f"{f.file}:{f.line}" if f.line is not None else f.file
 
 
+def previous_reviewed_sha(rounds: list[ReviewRound]) -> str:
+    """Sha da última rodada que revisou de fato (rodadas sem review não têm); "" = nenhuma."""
+    for r in reversed(rounds):
+        if r.reviewed_sha:
+            return r.reviewed_sha
+    return ""
+
+
 def format_review_summary(
     round: int,
     report: ReviewReport,
@@ -74,6 +82,10 @@ def format_review_summary(
     confirm_sensitive_files: bool = True,
 ) -> str:
     lines = [f"**software-factory: review {round}**", "", report.summary, ""]
+    if report.delta_base:
+        lines.insert(-1, f"Escopo: só o delta desde `{report.delta_base[:12]}`.")
+    if report.security_skipped:
+        lines.insert(-1, "Lente de security pulada: o delta não toca superfície de risco.")
     if not report.findings:
         lines.append("- (sem achados)")
     for f in report.findings:
@@ -147,8 +159,10 @@ def review_stuck_question(n: int, last_round: ReviewRound) -> str:
 @workflow.defn
 class ReviewIssueWorkflow(SessionWorkflow):
     """Issue em In Review: revisa a PR de factory/<issue> num sandbox (lentes correctness e
-    security + triagem). Achados `issue` viram issues de follow-up no Linear, `ask` vira
-    pergunta no Linear e `fix` vira uma sessão de correção (testes vermelhos depois dela entram
+    security + triagem). A rodada 1 revisa a PR inteira; as seguintes só o delta desde o sha da
+    última review (`important` novo vira follow-up; a security só roda se o delta tocar superfície
+    de risco ou houver achado de security em aberto). Achados `issue` viram issues de follow-up
+    no Linear, `ask` vira pergunta no Linear e `fix` vira uma sessão de correção (testes vermelhos depois dela entram
     no loop de correção). Repete até a review aprovar; então faz squash merge no sha revisado e
     move a issue para Done. Cada rodada começa com o merge da branch default em factory/<issue>
     (conflito: sessão de resolução). MAX_REVIEW_ROUNDS rodadas seguidas sem aprovação viram pergunta.
@@ -231,7 +245,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 fix_rounds += 1
                 continue
             report, reviewed_sha = reviewed
-            review_round = ReviewRound(number, report.summary, report.findings)
+            review_round = ReviewRound(
+                number, report.summary, report.findings, reviewed_sha=reviewed_sha
+            )
 
             created = await self._create_follow_ups(issue, report, known_follow_ups)
             follow_ups += [
@@ -269,7 +285,13 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 else:
                     notes = outcome.tests.output
                 rounds.append(
-                    ReviewRound(number, report.summary, report.findings, fix_notes=notes)
+                    ReviewRound(
+                        number,
+                        report.summary,
+                        report.findings,
+                        fix_notes=notes,
+                        reviewed_sha=reviewed_sha,
+                    )
                 )
                 if outcome.blocked:
                     # Negativa ou correção sem mudança com vermelho: pergunta. A resposta leva a
@@ -425,6 +447,7 @@ class ReviewIssueWorkflow(SessionWorkflow):
                         target=self.target,
                         history=tuple(rounds),
                         clarifications=tuple(self._clarifications),
+                        previous_sha=previous_reviewed_sha(rounds),
                     ),
                     result_type=ReviewReport,
                     start_to_close_timeout=timedelta(minutes=30),

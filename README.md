@@ -588,8 +588,11 @@ Quando a issue entra em `In Review` (movida pelo `ImplementIssueWorkflow` ou por
 1. cria um sandbox e roda primeiro o `test_command` no head clonado; vermelho (checkpoint `wip`,
    push de uma pessoa...) entra no loop de correção, conta rodada e a review recomeça, então nada
    vermelho é revisado nem mergeado;
-2. com os testes verdes, roda **em paralelo** duas lentes só de leitura sobre o diff inteiro da PR:
-   `correctness` (skill `requesting-code-review`) e `security`. As lentes confirmam cada achado
+2. com os testes verdes, roda **em paralelo** duas lentes só de leitura sobre a PR:
+   `correctness` (skill `requesting-code-review`) e `security`. A partir da segunda rodada a review
+   olha só o delta desde o sha revisado, com os achados em aberto, e a lente de security só roda se o
+   delta tocar superfície de risco ou houver achado de security em aberto; `important` novo vira
+   follow-up em vez de bloquear. As lentes confirmam cada achado
    no código e gravam um relatório JSON com a evidência. A triagem aplica as regras em código
    (`minor` vira `note`; achado que já foi `fix` ou `issue` em rodada anterior herda a decisão) e
    só chama uma sessão **sem ferramentas** quando sobra achado ambíguo; ela decide `fix`, `issue`,

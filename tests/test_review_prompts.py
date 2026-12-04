@@ -20,6 +20,7 @@ from software_factory.orchestration.review_prompts import (
     build_review_fix_prompt,
     build_security_prompt,
     build_triage_prompt,
+    delta_command,
     _TRIAGE_RULES,
     sensitive_files,
 )
@@ -284,6 +285,80 @@ class TestReviewPrompts(unittest.TestCase):
         prompt = build_review_fix_prompt(request, "make test")
         for text in (f"título {hostile}", f"detalhe {hostile}", f"motivo {hostile}"):
             self.assertIn(_fence(text), prompt)
+
+
+class TestDeltaPrompts(unittest.TestCase):
+    PREV = "a" * 40
+
+    def request(self, with_findings: bool = True) -> ReviewRequest:
+        findings = (
+            (
+                ReviewFinding(**finding(title="Token logado em claro")),
+                ReviewFinding(**finding(title="Nome feio", severity="minor", decision="note")),
+            )
+            if with_findings
+            else ()
+        )
+        history = (
+            ReviewRound(number=1, summary="Primeira.", findings=findings, reviewed_sha=self.PREV),
+        )
+        return ReviewRequest(
+            "sbx-1", ISSUE, "b" * 40, TARGET, history=history, previous_sha=self.PREV
+        )
+
+    def test_delta_correctness_prompt_reviews_only_branch_commits(self) -> None:
+        prompt = build_correctness_prompt(self.request(), "/skills", delta=True)
+        self.assertIn(delta_command(self.PREV), prompt)
+        self.assertIn("só o delta", prompt)
+        self.assertIn("só entra a resolução de conflito", prompt)
+        self.assertIn("Não reporte código novo fora do delta (os achados em aberto", prompt)
+        self.assertNotIn(f"BASE_SHA: `{'b' * 40}`", prompt)
+        self.assertIn("requesting-code-review/code-reviewer.md", prompt)
+        self.assertIn("severidade", prompt)
+
+    def test_delta_command_keeps_only_conflict_resolution_of_merges(self) -> None:
+        self.assertEqual(
+            delta_command(self.PREV),
+            f"git log -p --cc --first-parent --no-renames --reverse {self.PREV}..HEAD",
+        )
+
+    def test_delta_prompt_lists_open_findings_fenced(self) -> None:
+        request = self.request()
+        for prompt in (
+            build_correctness_prompt(request, "/skills", delta=True),
+            build_security_prompt(request, delta=True),
+        ):
+            self.assertIn("## Achados em aberto", prompt)
+            self.assertIn(_fence("Token logado em claro"), prompt)
+            self.assertIn("as correções resolvem", prompt)
+            self.assertNotIn("Nome feio", prompt.split("## Achados em aberto")[1].split("## Rodadas")[0])
+
+    def test_delta_prompt_without_open_findings_says_so(self) -> None:
+        prompt = build_correctness_prompt(self.request(False), "/skills", delta=True)
+        self.assertIn("(nenhum)", prompt.split("## Achados em aberto")[1])
+
+    def test_delta_security_prompt_uses_delta_command(self) -> None:
+        prompt = build_security_prompt(self.request(), delta=True)
+        self.assertIn(delta_command(self.PREV), prompt)
+        self.assertNotIn(f"git diff {'b' * 40}..HEAD", prompt)
+
+    def test_full_prompts_unchanged_without_delta(self) -> None:
+        request = self.request()
+        correctness = build_correctness_prompt(request, "/skills")
+        self.assertIn(f"BASE_SHA: `{'b' * 40}`", correctness)
+        self.assertNotIn("Achados em aberto", correctness)
+        security = build_security_prompt(request)
+        self.assertIn(f"git diff {'b' * 40}..HEAD", security)
+
+    def test_triage_prompt_marks_no_fix_ids(self) -> None:
+        reports = TestReviewPrompts().reports()
+        prompt = build_triage_prompt(
+            ReviewRequest("sbx-1", ISSUE, BASE_SHA, TARGET), reports, {}, frozenset({2})
+        )
+        first, second = prompt.split("### Achado 2")
+        self.assertNotIn("`fix` proibido nesta rodada", first)
+        self.assertIn("`fix` proibido nesta rodada", second)
+        self.assertIn("Na rodada seguinte, `important` marcado `fix` proibido", prompt)
 
 
 class TestSensitiveFiles(unittest.TestCase):

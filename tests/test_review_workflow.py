@@ -37,6 +37,7 @@ from software_factory.orchestration.models import (
     RepoResolution,
     RepoTarget,
     ReviewResult,
+    ReviewRound,
     RunTestsRequest,
     SessionResult,
     StageBudget,
@@ -52,6 +53,7 @@ from software_factory.orchestration.review_workflow import (
     ReviewIssueWorkflow,
     finding_key,
     format_review_summary,
+    previous_reviewed_sha,
 )
 from software_factory.providers.base import LimitReason, usage_limit_error
 from tests.provider_fakes import ProviderState
@@ -995,6 +997,42 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(len(reviews), MAX_REVIEW_ROUNDS + 1)
         question_at = fake.calls.index("post_comment", reviews[MAX_REVIEW_ROUNDS - 1] + 2)
         self.assertLess(question_at, reviews[MAX_REVIEW_ROUNDS])
+
+    async def test_later_round_gets_previous_reviewed_sha(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Um bug.", (finding("fix", "bug"),))]
+        )
+        await self.run_workflow(fake)
+        self.assertEqual(fake.review_requests[0].previous_sha, "")
+        self.assertEqual(fake.review_requests[1].previous_sha, "sha-1")
+        self.assertEqual(fake.review_requests[1].history[0].reviewed_sha, "sha-1")
+
+    async def test_failed_review_round_keeps_previous_sha(self) -> None:
+        fake = FakeReviewActivities(fail_review_times=1)
+        await self.run_workflow(fake)
+        self.assertEqual([r.previous_sha for r in fake.review_requests[:2]], ["", ""])
+
+    async def test_ask_round_records_reviewed_sha(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Dúvida.", (finding("ask", "qual api?"),))],
+            answers=["use a v2"],
+        )
+        await self.run_workflow(fake)
+        self.assertEqual(fake.review_requests[1].previous_sha, "sha-1")
+
+    def test_summary_shows_delta_scope_and_skipped_security(self) -> None:
+        report = ReviewReport("s", (), delta_base="a" * 40, security_skipped=True)
+        text = format_review_summary(2, report, {})
+        self.assertIn("Escopo: só o delta desde `aaaaaaaaaaaa`.", text)
+        self.assertIn("Lente de security pulada: o delta não toca superfície de risco.", text)
+        plain = format_review_summary(2, ReviewReport("s", ()), {})
+        self.assertNotIn("Escopo:", plain)
+        self.assertNotIn("Lente de security pulada", plain)
+
+    def test_previous_reviewed_sha_skips_rounds_without_sha(self) -> None:
+        rounds = [ReviewRound(1, "a", reviewed_sha="x"), ReviewRound(2, "falhou")]
+        self.assertEqual(previous_reviewed_sha(rounds), "x")
+        self.assertEqual(previous_reviewed_sha([]), "")
 
     async def test_review_session_failure_counts_round_and_retries(self) -> None:
         fake = FakeReviewActivities(fail_review_times=1)

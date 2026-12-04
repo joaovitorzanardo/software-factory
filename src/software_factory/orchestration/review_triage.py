@@ -106,9 +106,14 @@ _CRITICAL_SECURITY_DECISIONS = ("fix", "ask", "reject")
 
 
 def parse_triage(
-    text: str, ambiguous: Mapping[int, LensFinding]
+    text: str,
+    ambiguous: Mapping[int, LensFinding],
+    no_fix: frozenset[int] = frozenset(),
 ) -> tuple[str, dict[int, Decision]]:
-    """Valida a resposta JSON da triagem (só os achados ambíguos); desvio falha sem retry."""
+    """Valida a resposta JSON da triagem (só os achados ambíguos); desvio falha sem retry.
+
+    Ids em `no_fix` não aceitam a decisão `fix` (important já rejeitado em rodada anterior).
+    """
     source = "resposta da triagem"
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end < start:
@@ -146,6 +151,8 @@ def parse_triage(
         )
         if decision not in allowed:
             raise invalid(source, f"id {id_}: decision {decision!r} fora de {allowed}")
+        if decision == "fix" and id_ in no_fix:
+            raise invalid(source, f"id {id_}: fix proibido na rodada seguinte (important)")
         decisions[id_] = Decision(decision, reason[:FINDING_DETAIL_CAP])
     missing = sorted(set(ambiguous) - set(decisions))
     if missing:
@@ -153,23 +160,43 @@ def parse_triage(
     return summary, decisions
 
 
-def mechanical_decision(f: LensFinding, history: tuple[ReviewRound, ...]) -> Decision | None:
-    """Decide em código os achados não ambíguos; `None` = vai para a triagem do LLM."""
-    if f.severity == "minor":
-        return Decision("note", "minor: só no resumo da rodada")
+def _latest_previous(f: LensFinding, history: tuple[ReviewRound, ...]):
+    """Achado de mesma chave na rodada mais recente que o tem: (rodada, achado) ou None."""
     key = finding_key(f)
     for round_ in sorted(history, key=lambda r: r.number, reverse=True):
         previous = next((p for p in round_.findings if finding_key(p) == key), None)
-        if previous is None:
-            continue
-        if previous.decision == "fix":
-            return Decision("fix", f"achado `fix` da rodada {round_.number} continua aberto")
-        if previous.decision == "issue":
-            if f.lens == "security" and f.severity == "critical":
-                return None
-            return Decision("issue", f"mesmo achado da rodada {round_.number}, já com follow-up")
-        return None
+        if previous is not None:
+            return round_, previous
     return None
+
+
+def mechanical_decision(
+    f: LensFinding, history: tuple[ReviewRound, ...], later_round: bool = False
+) -> Decision | None:
+    """Decide em código os achados não ambíguos; `None` = vai para a triagem do LLM."""
+    if f.severity == "minor":
+        return Decision("note", "minor: só no resumo da rodada")
+    found = _latest_previous(f, history)
+    if found is None:
+        if later_round and f.severity == "important":
+            return Decision("issue", "important novo na rodada seguinte: vira follow-up")
+        return None
+    round_, previous = found
+    if previous.decision == "fix":
+        return Decision("fix", f"achado `fix` da rodada {round_.number} continua aberto")
+    if previous.decision == "issue":
+        if f.lens == "security" and f.severity == "critical":
+            return None
+        return Decision("issue", f"mesmo achado da rodada {round_.number}, já com follow-up")
+    return None
+
+
+def fix_allowed(f: LensFinding, history: tuple[ReviewRound, ...], later_round: bool) -> bool:
+    """Falso só para important de rodada seguinte que não foi `ask` na rodada mais recente."""
+    if not later_round or f.severity != "important":
+        return True
+    found = _latest_previous(f, history)
+    return found is not None and found[1].decision == "ask"
 
 
 def default_summary(reports: Sequence[LensReport]) -> str:

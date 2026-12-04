@@ -3,7 +3,7 @@ import unittest
 
 from temporalio.exceptions import ApplicationError
 
-from software_factory.orchestration.models import ReviewFinding, ReviewRound
+from software_factory.orchestration.models import ReviewFinding, ReviewReport, ReviewRound
 from software_factory.orchestration.review_triage import (
     FINDING_DETAIL_CAP,
     Decision,
@@ -11,6 +11,7 @@ from software_factory.orchestration.review_triage import (
     LensReport,
     build_report,
     default_summary,
+    fix_allowed,
     mechanical_decision,
     parse_lens_report,
     parse_triage,
@@ -138,6 +139,45 @@ class ReportTest(unittest.TestCase):
             build_report([lf(), lf()], {1: Decision("fix", "r")}, "s")
 
 
+class LaterRoundTest(unittest.TestCase):
+    def hist(self, decision):
+        return (ReviewRound(1, "s", (previous(decision),)),)
+
+    def test_later_round_new_important_is_issue(self):
+        decision = mechanical_decision(lf(), (), later_round=True)
+        self.assertEqual(decision.decision, "issue")
+        self.assertIn("important novo", decision.reason)
+
+    def test_later_round_previous_fix_stays_fix(self):
+        decision = mechanical_decision(lf(), self.hist("fix"), later_round=True)
+        self.assertEqual(decision.decision, "fix")
+
+    def test_later_round_previous_reject_is_ambiguous_without_fix(self):
+        history = self.hist("reject")
+        self.assertIsNone(mechanical_decision(lf(), history, later_round=True))
+        self.assertFalse(fix_allowed(lf(), history, True))
+
+    def test_later_round_previous_ask_allows_fix(self):
+        history = self.hist("ask")
+        self.assertIsNone(mechanical_decision(lf(), history, later_round=True))
+        self.assertTrue(fix_allowed(lf(), history, True))
+
+    def test_later_round_critical_is_ambiguous_with_fix(self):
+        critical = lf("critical")
+        self.assertIsNone(mechanical_decision(critical, (), later_round=True))
+        self.assertTrue(fix_allowed(critical, (), True))
+
+    def test_first_round_important_allows_fix(self):
+        self.assertIsNone(mechanical_decision(lf(), (), later_round=False))
+        self.assertTrue(fix_allowed(lf(), (), False))
+
+    def test_round_and_report_defaults(self):
+        self.assertEqual(ReviewRound(1, "s").reviewed_sha, "")
+        report = ReviewReport("s", ())
+        self.assertEqual(report.delta_base, "")
+        self.assertIs(report.security_skipped, False)
+
+
 AMB = {
     2: LensFinding("security", "critical", "a.py", 1, "T", "D", "E"),
     3: LensFinding("correctness", "important", "b.py", 2, "T", "D", "E"),
@@ -164,6 +204,16 @@ class ParseTriageTest(unittest.TestCase):
             parse_triage(triage_json(dec(2), dec(3, "issue")), AMB),
             ("S", {2: Decision("fix", "r"), 3: Decision("issue", "r")}),
         )
+
+    def test_parse_triage_rejects_fix_in_no_fix(self):
+        with self.assertRaises(ApplicationError) as ctx:
+            parse_triage(triage_json(dec(3, "fix")), {3: AMB[3]}, no_fix=frozenset({3}))
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertIn("fix", str(ctx.exception))
+        _, decisions = parse_triage(
+            triage_json(dec(3, "issue")), {3: AMB[3]}, no_fix=frozenset({3})
+        )
+        self.assertEqual(decisions[3].decision, "issue")
 
     def test_parse_triage_strips_fences_and_prose(self):
         text = "Pronto.\n```json\n" + triage_json(dec(2), dec(3, "ask")) + "\n```"
