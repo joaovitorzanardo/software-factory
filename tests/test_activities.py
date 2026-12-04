@@ -76,7 +76,12 @@ from software_factory.orchestration.failure_signature import (
 )
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.log_store import LogStore, SessionStatus
-from software_factory.orchestration.session_log import LogEntry, LogLevel, finish_line
+from software_factory.orchestration.session_log import (
+    LogEntry,
+    LogLevel,
+    TestOutputLog,
+    finish_line,
+)
 from software_factory.providers.codex import SKILLS_DIR as CODEX_SKILLS_DIR, CodexProvider
 from software_factory.providers.limit_store import ProviderLimit, ProviderLimitStore
 from software_factory.orchestration.models import (
@@ -2710,6 +2715,36 @@ class TestRunTestsLog(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(lines), 1 + 3000 + 1 + 1000 + 1)
         self.assertEqual(lines[3001], ("WARN", "… 1000 lines omitted"))
         self.assertEqual(lines[-2], ("INFO", "line 4999"))
+
+    async def test_run_tests_cancelled_records_interrupted(self) -> None:
+        async def hook(cmd: str) -> None:
+            raise asyncio.CancelledError()
+
+        FakeSandbox.instance.commands.hook = hook
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_tests()
+        row = self.only_row()
+        self.assertEqual(row["status"], "interrupted")
+        level, text = self.log_lines(row)[-1]
+        self.assertEqual(level, "WARN")
+        self.assertTrue(text.startswith("Tests interrupted · "))
+
+    async def test_run_tests_stderr_reaches_log(self) -> None:
+        FakeSandbox.instance.commands.fail = {"npm test": ("out\n", "warn on stderr\n", 1)}
+        await self.run_tests()
+        texts = [text for _, text in self.log_lines(self.only_row())]
+        self.assertIn("warn on stderr", texts)
+
+    async def test_run_tests_feed_exception_does_not_fail_command(self) -> None:
+        FakeSandbox.instance.commands.stdout = "5 passed\n"
+        with (
+            mock.patch.object(TestOutputLog, "feed", side_effect=RuntimeError("boom")),
+            self.assertLogs("temporalio.activity", "WARNING"),
+        ):
+            result = await self.run_tests()
+        self.assertEqual(result, TestRunResult(True, "5 passed\n"))
+        self.assertEqual(self.only_row()["status"], "passed")
+
 
     async def test_run_tests_log_failure_does_not_change_result(self) -> None:
         blocker = self.tmp / "arquivo"

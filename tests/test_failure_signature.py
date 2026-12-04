@@ -66,10 +66,6 @@ class FailureSignatureTest(unittest.TestCase):
         self.assertEqual(len(signature), 13)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FailureSummaryTest(unittest.TestCase):
     def test_failure_summary_test_and_error_line(self) -> None:
         output = (
@@ -92,3 +88,7 @@ class FailureSummaryTest(unittest.TestCase):
         self.assertNotIn(token, summary)
         self.assertIn("[redigido]", summary)
         self.assertLessEqual(len(summary), 300)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -273,7 +273,7 @@ class TestOutputLog:
         self._lines = 0
 
     def feed(self, stream: str, chunk: str) -> None:
-        *complete, rest = (self._buffers[stream] + chunk).split("\n")
+        *complete, rest = (self._buffers[stream] + chunk).replace("\r\n", "\n").split("\n")
         # Uma linha sem fim (barra de progresso) não cresce sem limite: o log corta em LINE_TEXT_CAP.
         self._buffers[stream] = rest[: 2 * LINE_TEXT_CAP]
         for line in complete:
@@ -284,7 +284,7 @@ class TestOutputLog:
         if self._lines <= self._head:
             self._writer.write(LogEntry(LogLevel.INFO, line))
         else:
-            self._tail.append(line)
+            self._tail.append(clip(line))
 
     def finish(self) -> None:
         for stream, rest in self._buffers.items():

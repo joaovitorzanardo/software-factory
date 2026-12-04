@@ -152,6 +152,18 @@ class TestTestOutputLog(unittest.TestCase):
         out.finish()
         self.assertEqual(self._lines(), [("INFO", "x"), ("INFO", "ab")])
 
+    def test_test_output_log_caps_tail_lines_and_strips_crlf(self):
+        out = TestOutputLog(self.writer, head=1, tail=1)
+        out.feed("stdout", "a\r\nb" + "x" * 900 + "\r\n")
+        out.feed("stdout", "c" * 900 + "\n")
+        self.assertEqual(len(out._tail[0]), 500)
+        out.feed("stdout", "d\r")
+        out.feed("stdout", "\n")
+        out.finish()
+        lines = self._lines()
+        self.assertEqual(lines[0], ("INFO", "a"))
+        self.assertEqual(lines[-1], ("INFO", "d"))
+
 
 if __name__ == "__main__":
     unittest.main()
