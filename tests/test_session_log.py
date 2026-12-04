@@ -1,0 +1,124 @@
+import gzip
+import json
+import os
+import tempfile
+import unittest
+from datetime import UTC, datetime
+
+from software_factory.orchestration.session_log import (
+    LogEntry,
+    LogLevel,
+    SessionLogWriter,
+    compact_count,
+    redact_log,
+)
+
+CLOCK = lambda: datetime(2026, 12, 4, 19, 40, 1, 123000, tzinfo=UTC)  # noqa: E731
+
+
+class TestSessionLogWriter(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = self._tmp.name
+
+    def _writer(self, **kw):
+        return SessionLogWriter(self.dir, "k1", clock=CLOCK, **kw)
+
+    def test_write_appends_jsonl_with_ts_level_text(self):
+        w = self._writer()
+        w.write(LogEntry(LogLevel.RUN, "Bash ls"))
+        w.write(LogEntry(LogLevel.INFO, "done"))
+        path = os.path.join(self.dir, "2026-12-04", "k1.jsonl")
+        self.assertEqual(w.log_path, path)
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(
+            json.loads(lines[0]),
+            {"ts": "2026-12-04T19:40:01.123+00:00", "level": "RUN", "text": "Bash ls"},
+        )
+        w.close()
+
+    def test_long_line_is_capped(self):
+        w = self._writer()
+        w.write(LogEntry(LogLevel.INFO, ("a" * 999 + "\r") * 2))
+        with open(w.log_path, encoding="utf-8") as f:
+            text = json.loads(f.readline())["text"]
+        self.assertEqual(len(text), 500)
+        self.assertTrue(text.endswith("…"))
+        self.assertNotIn("\r", text)
+        w.close()
+
+    def test_redact_log_exact_secret_values(self):
+        self.assertEqual(
+            redact_log("tok=abcd1234efgh", ["abcd1234efgh", "curto"]), "tok=[redigido]"
+        )
+        self.assertEqual(redact_log("x curto y", ["curto"]), "x curto y")
+
+    def test_redact_log_patterns(self):
+        self.assertEqual(redact_log("ghp_" + "a" * 36), "[redigido]")
+        out = redact_log("git clone https://x:senha@github.com/a.git")
+        self.assertNotIn("senha", out)
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"
+        self.assertEqual(redact_log(jwt), "[redigido]")
+        self.assertEqual(
+            redact_log('{"refresh_token": "rt_123"}'), '{"refresh_token": "[redigido]"}'
+        )
+
+    def test_raw_redacts_secret_split_across_chunks(self):
+        w = self._writer()
+        w.write_raw('{"a":"ghp_' + "x" * 18)
+        w.write_raw("y" * 18 + '"}\n')
+        with open(w.raw_path, encoding="utf-8") as f:
+            raw = f.read()
+        self.assertIn("[redigido]", raw)
+        self.assertNotIn("ghp_", raw)
+        w.close()
+
+    def test_raw_keeps_partial_last_line_on_close(self):
+        w = self._writer()
+        w.write_raw("linha1\nghp_" + "z" * 36)
+        _, raw = w.close()
+        with gzip.open(raw, "rt", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "linha1\n[redigido]\n")
+
+    def test_close_gzips_and_returns_paths(self):
+        w = self._writer()
+        w.write(LogEntry(LogLevel.INFO, "oi"))
+        w.write_raw("bruto\n")
+        log, raw = w.close()
+        base = os.path.join(self.dir, "2026-12-04")
+        self.assertEqual(log, os.path.join(base, "k1.jsonl.gz"))
+        self.assertEqual(raw, os.path.join(base, "k1.raw.jsonl.gz"))
+        self.assertEqual(sorted(os.listdir(base)), ["k1.jsonl.gz", "k1.raw.jsonl.gz"])
+        with gzip.open(log, "rt", encoding="utf-8") as f:
+            self.assertEqual(json.loads(f.read())["text"], "oi")
+        with gzip.open(raw, "rt", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "bruto\n")
+        self.assertEqual(w.close(), (log, raw))
+
+    def test_unwritable_dir_disables_without_raising(self):
+        blocker = os.path.join(self.dir, "arquivo")
+        with open(blocker, "w") as f:
+            f.write("x")
+        with self.assertLogs("software_factory.orchestration.session_log", "WARNING"):
+            w = SessionLogWriter(blocker, "k1", clock=CLOCK)
+        w.write(LogEntry(LogLevel.INFO, "x"))
+        w.write_raw("x\n")
+        self.assertEqual(w.close(), (None, None))
+
+    def test_raw_false_has_no_raw_path(self):
+        w = self._writer(raw=False)
+        self.assertIsNone(w.raw_path)
+        self.assertIsNotNone(w.log_path)
+        w.close()
+
+    def test_compact_count(self):
+        self.assertEqual(compact_count(950), "950")
+        self.assertEqual(compact_count(6100), "6.1K")
+        self.assertEqual(compact_count(1_234_567), "1.2M")
+
+
+if __name__ == "__main__":
+    unittest.main()
