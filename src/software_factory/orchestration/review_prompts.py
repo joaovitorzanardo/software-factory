@@ -14,6 +14,10 @@ from software_factory.orchestration.activities import (
     SECURITY_CHECKLIST,
     plan_path,
 )
+from software_factory.orchestration.review_scope import (  # noqa: F401 (reexporta SENSITIVE_PATTERNS)
+    SENSITIVE_PATTERNS,
+    is_sensitive,
+)
 from software_factory.orchestration.review_triage import (
     FINDING_DETAIL_CAP,
     Decision,
@@ -31,24 +35,6 @@ from software_factory.orchestration.models import (
 REVIEW_DIR = "/home/user/review"
 CORRECTNESS_PATH = f"{REVIEW_DIR}/correctness.json"
 SECURITY_PATH = f"{REVIEW_DIR}/security.json"
-# Arquivos que mudam o comportamento do agente, da CI ou dos testes: o código revisado pode
-# controlar o revisor por eles, então a aprovação deles pede confirmação humana antes do merge.
-# Terminado em "/" = diretório (em qualquer nível); senão, nome de arquivo em qualquer diretório.
-SENSITIVE_PATTERNS = (
-    "CLAUDE.md",
-    "AGENTS.md",
-    ".claude/",
-    ".github/workflows/",
-    "pytest.ini",
-    "tox.ini",
-    "setup.cfg",
-    "pyproject.toml",
-    "conftest.py",
-    ".pre-commit-config.yaml",
-    "Makefile",
-    ".factory.toml",
-)
-
 _READ_ONLY = (
     "A review é só leitura: não edite arquivos do repo, não faça commit, checkout, stash nem "
     "nada que mude o working tree, o índice ou o HEAD. Use `git diff`, `git show` e `git log`."
@@ -69,19 +55,9 @@ _TRIAGE_RULES = """- `fix`: o problema foi confirmado no código, é `critical` 
   com a prova em `reason`."""
 
 
-def _is_sensitive(path: str) -> bool:
-    for pattern in SENSITIVE_PATTERNS:
-        if pattern.endswith("/"):
-            if path.startswith(pattern) or f"/{pattern}" in path:
-                return True
-        elif path == pattern or path.endswith(f"/{pattern}"):
-            return True
-    return False
-
-
 def sensitive_files(paths: list[str]) -> tuple[str, ...]:
     """Arquivos do diff que casam com SENSITIVE_PATTERNS, na ordem do diff."""
-    return tuple(p for p in paths if _is_sensitive(p))
+    return tuple(p for p in paths if is_sensitive(p))
 
 
 def _review_context(request: ReviewRequest) -> str:
