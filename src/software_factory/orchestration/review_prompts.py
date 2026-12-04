@@ -110,7 +110,8 @@ Grave `{path}` com JSON válido, exatamente neste schema (e não escreva em nenh
 
 _HISTORY_INSTRUCTION = """Se um achado já aparece nas rodadas anteriores abaixo, repita exatamente o
 mesmo `file` e o mesmo `title` dele (o título é a chave de comparação entre rodadas). Não reporte de
-novo um achado `reject` sem evidência nova."""
+novo um achado `reject` sem evidência nova. Também não reporte de novo um achado que a sessão de
+correção recusou com motivo técnico (nas notas da correção da rodada), salvo com evidência nova."""
 
 
 def _lens_tail(request: ReviewRequest) -> str:

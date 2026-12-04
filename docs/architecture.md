@@ -19,8 +19,8 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   (`.claude/`) e em `-p` a escrita neles é negada (confirmado no template `claude`, Claude Code
   2.1.332, em 2026-12-01; o Claude roda como `user`, não root). Em bypass o `--allowedTools` não
   restringe nada: para tirar uma ferramenta, use `--disallowedTools`. Planejamento, análise de falha
-  as lentes da review mantêm `--allowedTools` restrito; a triagem roda sem ferramentas (`--tools ""`). Os prompts das sessões em bypass
-  proíbem editar `.claude/settings*.json` e hooks, salvo se a issue pedir. Auth: no máximo uma de
+  e as lentes da review mantêm `--allowedTools` restrito; a triagem roda sem ferramentas
+  (`--tools ""`). Os prompts das sessões em bypass proíbem editar `.claude/settings*.json` e hooks, salvo se a issue pedir. Auth: no máximo uma de
   `ANTHROPIC_API_KEY` (API) ou `CLAUDE_CODE_OAUTH_TOKEN` (assinatura, `claude setup-token`;
   zona cinzenta nos termos para automação em sandbox de terceiro).
   Toda sessão passa pela interface `AIProvider` (`providers/base.py`): a activity escolhe o perfil

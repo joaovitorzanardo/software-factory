@@ -595,7 +595,7 @@ Quando a issue entra em `In Review` (movida pelo `ImplementIssueWorkflow` ou por
    só chama uma sessão **sem ferramentas** quando sobra achado ambíguo; ela decide `fix`, `issue`,
    `reject` ou `ask` a partir do prompt, sem reler o repo. A skill `receiving-code-review` fica só
    na correção da review;
-3. achado `minor` nunca vira `fix` (só `note`, `issue` ou `reject`), então o loop converge;
+3. achado `minor` vira sempre `note`, então o loop converge;
 4. `issue` cria uma issue de follow-up no Linear **sem** label de gatilho (a pessoa adiciona
    `Feature`/`Bug` se quiser que a fábrica pegue), sem repetir a mesma issue entre rodadas;
 5. cada rodada posta um comentário de resumo na issue;

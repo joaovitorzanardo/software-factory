@@ -21,6 +21,7 @@ from software_factory.orchestration.models import (
     ReviewFixRequest,
     ReviewReport,
     ReviewRequest,
+    ReviewRound,
     SessionResult,
 )
 from software_factory.orchestration.review_activities import (
@@ -38,7 +39,6 @@ from software_factory.orchestration.review_prompts import (
     SECURITY_PATH,
 )
 from tests.provider_fixtures import registry_for
-from software_factory.orchestration.models import ReviewRound
 from software_factory.providers.base import PROVIDER_USAGE_LIMIT
 from tests.stream_samples import (
     DENIED_RESULT_EVENT,
@@ -111,6 +111,9 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         FakeSandbox.instance.commands.stdout = stream(
             {"type": "result", "subtype": "success", "result": "Relatório salvo."}
         )
+
+    def triage_commands(self) -> list[str]:
+        return [r["cmd"] for r in FakeSandbox.instance.commands.runs if TRIAGE_PROMPT_PATH in r["cmd"]]
 
     def claude_reviews(
         self,
@@ -227,9 +230,6 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"{SKILLS_DEST_DIR}/receiving-code-review/SKILL.md", written)
         self.assertTrue(self.heartbeats)
 
-    def triage_commands(self) -> list[str]:
-        return [r["cmd"] for r in FakeSandbox.instance.commands.runs if TRIAGE_PROMPT_PATH in r["cmd"]]
-
     async def test_review_pull_without_findings_skips_triage(self) -> None:
         self.claude_reviews()
         report = await self.env.run(self.activities.review_pull, self.request)
@@ -268,6 +268,28 @@ class TestReviewActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.findings[0].evidence, LENS_FINDING["evidence"])
         self.assertEqual(report.summary, "Resumo da triagem.")
         self.assertIn("### Achado 1", FakeSandbox.instance.files.written[TRIAGE_PROMPT_PATH])
+
+    async def test_review_pull_mixed_ids_across_lenses(self) -> None:
+        minor = {**LENS_FINDING, "severity": "minor", "title": "Nome ruim"}
+        triage = json.dumps(
+            {
+                "summary": "Resumo.",
+                "decisions": [{"id": 2, "decision": "issue", "reason": "Fica para depois."}],
+            }
+        )
+        self.claude_reviews(
+            correctness_json=lens_json("C.", minor),
+            security_json=lens_json("S.", LENS_FINDING),
+            triage=triage,
+        )
+        report = await self.env.run(self.activities.review_pull, self.request)
+        self.assertEqual(
+            [(f.lens, f.decision) for f in report.findings],
+            [("correctness", "note"), ("security", "issue")],
+        )
+        prompt = FakeSandbox.instance.files.written[TRIAGE_PROMPT_PATH]
+        self.assertIn("### Achado 2: [security/important] **decida**", prompt)
+        self.assertIn("### Achado 1: [correctness/minor] decidido em código", prompt)
 
     async def test_review_pull_invalid_lens_json_fails_non_retryable(self) -> None:
         self.claude_reviews(correctness_json="não é json")

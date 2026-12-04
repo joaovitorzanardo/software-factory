@@ -154,6 +154,7 @@ class TestReviewPrompts(unittest.TestCase):
             self.assertIn("Rodada 1", prompt)
             self.assertIn(_fence("Token logado em claro"), prompt)
             self.assertIn("mesmo `file` e o mesmo `title`", prompt)
+            self.assertIn("recusou com motivo técnico", prompt)
 
     def reports(self, hostile: str = "") -> tuple[LensReport, ...]:
         return (
