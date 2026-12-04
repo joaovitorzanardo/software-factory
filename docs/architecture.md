@@ -116,9 +116,12 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
   `.gitignore`, o nome não mudou). O worker e a CLI gravam hoje (`storage.connect`: WAL, `timeout=30`); a API passa a gravar na PER-42. Tudo
   no mesmo host e volume local (no compose, o volume `token-data` já é compartilhado com o serviço `api`).
-  Schema v3 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
-  `session_windows` (v2) e `failover_from` em `sessions` (v3, PER-41: o primário pulado por limite,
-  `NULL` se a sessão rodou no primário), adicionadas por `ALTER TABLE` em banco antigo. O comentário de tokens rotula o
+  Schema v4 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
+  `session_windows` (v2), `failover_from` em `sessions` (v3, PER-41: o primário pulado por limite,
+  `NULL` se a sessão rodou no primário) e, na v4 (PER-45), `session_kind` e `round` em `sessions` mais
+  as tabelas `review_rounds` e `issue_merges`; colunas adicionadas por `ALTER TABLE` em banco antigo,
+  tabelas por `CREATE TABLE IF NOT EXISTS`. Registro anterior à v4 fica com `session_kind`/`round`
+  `NULL` (= desconhecido). O comentário de tokens rotula o
   provedor "(Codex)" e a parcela "% da sessão do Codex". **Deploy:** não há downgrade para código
   anterior ao schema v2 (o `INSERT` antigo em `session_windows` falha sem a coluna `provider`).
   **Deploy PER-40:** muda a assinatura interna das activities de sessão (sem mudar entradas/saídas) e onde
@@ -192,7 +195,10 @@ src/software_factory/
     usage_alert_workflow.py  # UsageAlertWorkflow: envia o email de 80% da sessão (retry do Temporal)
     token_usage.py    # TokenCounts, WindowSample, SessionUsage, session_share,
                       # StageUsage/IssueUsage, render_usage_comment, stage_for_workflow, token_usage_comment_id
-    token_store.py    # TokenStore (SQLite), SessionRecord; tabelas `sessions` e `session_windows`
+    token_store.py    # TokenStore (SQLite), SessionRecord, ReviewRoundRecord; tabelas `sessions`, `session_windows`,
+                      # `review_rounds` (record_review_round) e `issue_merges` (record_merge)
+    kpis.py           # KPIs de consumo (PER-45), só leitura: issue_kpis, summarize, cost_by_kind, render e a CLI
+                      # `software-factory-kpis` (main)
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
@@ -634,6 +640,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   **Deploy PER-46:** `ReviewRequest.previous_sha`, `ReviewReport`/`ReviewRound.reviewed_sha`, `delta_base` e
   `security_skipped` entram com default: deploy sem `review-issue-*` rodando (workflow em voo desserializa
   `reviewed_sha = ""` e faz review completa na rodada seguinte).
+  **Deploy PER-45:** `FixRequest.attempt` entra com default (`0` grava rodada nula) e nenhuma sequência
+  de workflow muda; `GitHubActivities` recebe o `token_store` só no construtor. Deploy livre, mesmo
+  com `plan-`, `implement-` ou `review-issue-*` rodando.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
@@ -720,6 +729,21 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   tem granularidade de 1%. Spike (2026-11-18): o Claude emite um `rate_limit_event` após cada resposta
   da API, com granularidade de 0,01; sem evento `result`, o fallback soma o `usage` dos eventos
   `assistant` deduplicados por `message.id` (subconta output) e o registro vira parcial (`(parcial)`).
+- **Tipo e rodada da sessão (PER-45):** `_run_session` grava `session_kind = access.kind.value` e a
+  `round` que cada activity passa: lentes e triagem usam `len(request.history) + 1` (o mesmo número da
+  rodada no workflow, inclusive com rodadas falhas); `implement_review_fix` usa `ReviewFixRequest.round`;
+  `analyze_failure` usa o número da tentativa que prepara (`attempts[-1].number + 1`, ou `1`; o
+  workflow manda só as últimas tentativas, então o tamanho da tupla não serve); `implement_fix` usa
+  `FixRequest.attempt` (preenchido por `_session_and_tests`; `0` vira `NULL`); `plan`, `implement` e
+  `resolve_conflicts` ficam com `NULL`. No fim de `review_pull` (relatório devolvido) a activity grava em
+  `review_rounds` as contagens `fix`/`ask`/`issue`/`note`/`reject` da rodada, chave `(workflow_id,
+  run_id, round)` com `INSERT OR REPLACE` (review repetida fica com a última). `merge_pull_request`
+  grava `issue_merges` (chave `issue_id`, `INSERT OR IGNORE`) quando devolve `merged=True`, inclusive
+  com a PR já mergeada (retry); o `issue_id` sai de `stage_for_workflow`. As duas gravações nunca
+  derrubam a activity (falha vira warning). `kpis.py` lê as três tabelas sem abrir o `TokenStore` (não
+  cria nem migra schema; banco v3 conta como sem reviews e sem merges). Aprovada na 1ª rodada = a
+  linha de rodada 1 mais antiga (`recorded_at`) tem `fix = 0` e `ask = 0`; issue com review mas sem
+  rodada 1 → não; sem review → fora da taxa.
 - **Reconciliação no startup:** o `lifespan` do servidor de webhooks (`start_reconcile` em `api.py`)
   inicia o `ReconcileIssuesWorkflow` (id `reconcile-issues`; já rodando ou erro → só log, o servidor
   sobe). No worker, `list_pending_issues` busca (GraphQL, paginado) issues com label de gatilho em
