@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import shutil
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 LINE_TEXT_CAP = 500
 OUTPUTS_CAP = 50
+TEST_LOG_HEAD_LINES = 3000
+TEST_LOG_TAIL_LINES = 1000
 _MIN_SECRET_LEN = 8
 _JWT_RE = re.compile(r"eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}")
 _JSON_SECRET_RE = re.compile(
@@ -248,3 +251,49 @@ class SessionLogWriter:
         except OSError as exc:
             logger.warning("Falha ao comprimir o log %s: %s", path, exc)
             return path
+
+
+class TestOutputLog:
+    """Saída do comando de testes no log: as primeiras `head` linhas ao vivo e só as últimas
+    `tail` do resto (`finish` escreve o aviso de omitidas e a cauda). stdout e stderr têm cada
+    um o próprio buffer de linha."""
+
+    __test__ = False  # não é uma classe de teste para o unittest/pytest
+
+    def __init__(
+        self,
+        writer: SessionLogWriter,
+        head: int = TEST_LOG_HEAD_LINES,
+        tail: int = TEST_LOG_TAIL_LINES,
+    ) -> None:
+        self._writer = writer
+        self._head = head
+        self._tail: deque[str] = deque(maxlen=tail)
+        self._buffers = {"stdout": "", "stderr": ""}
+        self._lines = 0
+
+    def feed(self, stream: str, chunk: str) -> None:
+        *complete, rest = (self._buffers[stream] + chunk).split("\n")
+        # Uma linha sem fim (barra de progresso) não cresce sem limite: o log corta em LINE_TEXT_CAP.
+        self._buffers[stream] = rest[: 2 * LINE_TEXT_CAP]
+        for line in complete:
+            self._line(line)
+
+    def _line(self, line: str) -> None:
+        self._lines += 1
+        if self._lines <= self._head:
+            self._writer.write(LogEntry(LogLevel.INFO, line))
+        else:
+            self._tail.append(line)
+
+    def finish(self) -> None:
+        for stream, rest in self._buffers.items():
+            self._buffers[stream] = ""
+            if rest:
+                self._line(rest)
+        omitted = self._lines - self._head - len(self._tail)
+        if omitted > 0:
+            self._writer.write(LogEntry(LogLevel.WARN, f"… {omitted} lines omitted"))
+        for line in self._tail:
+            self._writer.write(LogEntry(LogLevel.INFO, line))
+        self._tail.clear()

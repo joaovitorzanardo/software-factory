@@ -3,6 +3,7 @@ import functools
 import re
 import shlex
 import textwrap
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from temporalio.exceptions import ApplicationError
 
 from software_factory.config import PROVIDERS, FactorySettings
 from software_factory.orchestration.failure_signature import (
+    failure_summary,
     TIMEOUT_SIGNATURE_TEXT,
     failed_test_names,
     failure_signature,
@@ -27,12 +29,16 @@ from software_factory.orchestration.log_store import (
     SessionLogEnd,
     SessionLogStart,
     SessionStatus,
+    TestRunEnd,
+    TestRunStart,
+    TestRunStatus,
 )
 from software_factory.orchestration.notify_activities import UsageAlertNotifier
 from software_factory.orchestration.session_log import (
     LogEntry,
     LogLevel,
     SessionLogWriter,
+    TestOutputLog,
     finish_line,
     redact_log,
 )
@@ -142,6 +148,25 @@ def session_status(error: BaseException | None) -> SessionStatus:
     if isinstance(error, asyncio.CancelledError):
         return SessionStatus.INTERRUPTED
     return SessionStatus.FAILED
+
+
+def _test_end_line(
+    status: TestRunStatus, duration: float, exit_code: int | None, failing_count: int | None
+) -> LogEntry:
+    """Última linha do log dos testes."""
+    elapsed = f"{duration:.1f}s"
+    if status == TestRunStatus.PASSED:
+        return LogEntry(LogLevel.INFO, f"Tests passed · {elapsed}")
+    if status == TestRunStatus.TIMEOUT:
+        return LogEntry(LogLevel.ERROR, f"Tests timed out after {TEST_COMMAND_TIMEOUT_S // 60} min")
+    if status == TestRunStatus.INTERRUPTED:
+        return LogEntry(LogLevel.WARN, f"Tests interrupted · {elapsed}")
+    parts = ["Tests failed"]
+    if exit_code is not None:
+        parts.append(f"exit {exit_code}")
+    if failing_count:
+        parts.append(f"{failing_count} failing")
+    return LogEntry(LogLevel.ERROR, " · ".join([*parts, elapsed]))
 
 
 def plan_path(identifier: str) -> str:
@@ -437,22 +462,29 @@ async def _run_with_heartbeat(
     timeout: int,
     on_line: Callable[[str], None] | None = None,
     envs: dict[str, str] | None = None,
+    on_stderr: Callable[[str], None] | None = None,
 ) -> Any:
     """Roda um comando longo em REPO_DIR mantendo o heartbeat da activity.
 
-    `on_line` recebe cada chunk do stdout (não necessariamente linhas inteiras); `envs` vale só
-    para este comando (a credencial da sessão não fica no sandbox)."""
+    `on_line` e `on_stderr` recebem cada chunk do stdout e do stderr (não necessariamente linhas
+    inteiras); `envs` vale só para este comando (a credencial da sessão não fica no sandbox)."""
 
     def on_stdout(chunk: str) -> None:
         activity.heartbeat()
         if on_line:
             on_line(chunk)
 
+    def on_stderr_chunk(chunk: str) -> None:
+        activity.heartbeat()
+        if on_stderr:
+            on_stderr(chunk)
+
     async with _keep_alive():
         return await sandbox.commands.run(
             cmd,
             cwd=REPO_DIR,
             on_stdout=on_stdout,
+            on_stderr=on_stderr_chunk,
             timeout=timeout,
             envs=envs,
         )
@@ -1210,37 +1242,153 @@ class SandboxActivities:
     @activity.defn
     @_session_activity
     async def run_tests(self, request: RunTestsRequest) -> TestRunResult:
-        """Roda o comando de testes do repo; o orquestrador não confia no relato do Claude."""
+        """Roda o comando de testes do repo; o orquestrador não confia no relato do Claude.
+
+        Grava o comando, a saída (cabeça + cauda) e o resumo da falha (PER-25); o log nunca muda
+        o resultado."""
         sandbox = await self._connect(request.sandbox_id)
+        command = request.target.test_command
+        key = uuid.uuid4().hex
+        writer: SessionLogWriter | None = None
+        out: TestOutputLog | None = None
+        started = time.monotonic()
+        status = TestRunStatus.FAILED
+        exit_code: int | None = None
+        failing_count: int | None = None
+        summary: str | None = None
         try:
-            result = await _run_with_heartbeat(
-                sandbox, request.target.test_command, TEST_COMMAND_TIMEOUT_S
-            )
-        except CommandExitException as error:
-            output = (error.stdout or "") + (error.stderr or "")
-            # Assinatura sobre a saída inteira, com stdout e stderr em linhas separadas: o corte
-            # do fim não muda os nomes, e uma linha `FAILED` do stderr continua no começo da linha.
-            whole = f"{error.stdout or ''}\n{error.stderr or ''}"
-            return TestRunResult(
-                passed=False,
-                output=output[-TEST_OUTPUT_TAIL:],
-                failed_tests=failed_test_names(whole),
-                signature=failure_signature(whole),
-            )
-        except TimeoutException as error:
-            # Timeout é vermelho, não falha: alimenta o loop de correção (teste travado/lento).
-            return TestRunResult(
-                passed=False,
-                output=(
-                    "o comando de testes estourou o timeout de"
-                    f" {TEST_COMMAND_TIMEOUT_S // 60} min"
-                    f" ({error}); algum teste travou ou ficou lento demais."
-                ),
-                # A mensagem traz o erro variável do E2B; a assinatura usa um texto fixo.
-                signature=failure_signature(TIMEOUT_SIGNATURE_TEXT),
-            )
-        output = (result.stdout or "") + (getattr(result, "stderr", "") or "")
-        return TestRunResult(passed=True, output=output[-TEST_OUTPUT_TAIL:])
+            if self.settings.log_dir:
+                writer = SessionLogWriter(self.settings.log_dir, key, raw=False)
+                out = TestOutputLog(writer)
+                writer.write(LogEntry(LogLevel.RUN, command))
+            await self._start_test_run(key, command, writer)
+            try:
+                result = await _run_with_heartbeat(
+                    sandbox,
+                    command,
+                    TEST_COMMAND_TIMEOUT_S,
+                    on_line=self._test_feed(out, "stdout"),
+                    on_stderr=self._test_feed(out, "stderr"),
+                )
+            except CommandExitException as error:
+                output = (error.stdout or "") + (error.stderr or "")
+                # Assinatura sobre a saída inteira, com stdout e stderr em linhas separadas: o corte
+                # do fim não muda os nomes, e uma linha `FAILED` do stderr continua no começo da linha.
+                whole = f"{error.stdout or ''}\n{error.stderr or ''}"
+                failed_tests = failed_test_names(whole)
+                exit_code, failing_count = error.exit_code, len(failed_tests) or None
+                summary = failure_summary(whole)
+                return TestRunResult(
+                    passed=False,
+                    output=output[-TEST_OUTPUT_TAIL:],
+                    failed_tests=failed_tests,
+                    signature=failure_signature(whole),
+                )
+            except TimeoutException as error:
+                # Timeout é vermelho, não falha: alimenta o loop de correção (teste travado/lento).
+                status = TestRunStatus.TIMEOUT
+                summary = f"timeout de {TEST_COMMAND_TIMEOUT_S // 60} min"
+                return TestRunResult(
+                    passed=False,
+                    output=(
+                        "o comando de testes estourou o timeout de"
+                        f" {TEST_COMMAND_TIMEOUT_S // 60} min"
+                        f" ({error}); algum teste travou ou ficou lento demais."
+                    ),
+                    # A mensagem traz o erro variável do E2B; a assinatura usa um texto fixo.
+                    signature=failure_signature(TIMEOUT_SIGNATURE_TEXT),
+                )
+            status, exit_code = TestRunStatus.PASSED, 0
+            output = (result.stdout or "") + (getattr(result, "stderr", "") or "")
+            return TestRunResult(passed=True, output=output[-TEST_OUTPUT_TAIL:])
+        except asyncio.CancelledError:
+            status = TestRunStatus.INTERRUPTED
+            raise
+        finally:
+            try:
+                await self._finish_test_run(
+                    writer, out, key, time.monotonic() - started,
+                    status, exit_code, failing_count, summary,
+                )  # fmt: skip
+            except Exception:
+                activity.logger.warning("falha ao fechar o log dos testes", exc_info=True)
+
+    @staticmethod
+    def _test_feed(out: TestOutputLog | None, stream: str) -> Callable[[str], None] | None:
+        if out is None:
+            return None
+
+        def feed(chunk: str) -> None:
+            # Exceção aqui faria o E2B parar de ler a saída e falhar o comando.
+            try:
+                out.feed(stream, chunk)
+            except Exception:
+                activity.logger.warning("falha ao gravar o log dos testes", exc_info=True)
+
+        return feed
+
+    async def _start_test_run(
+        self, key: str, command: str, writer: SessionLogWriter | None
+    ) -> None:
+        """Linha `running` em `test_runs`; nunca levanta."""
+        if self.log_store is None:
+            return
+        info = activity.info()
+        stage = stage_for_workflow(info.workflow_id)
+        start = TestRunStart(
+            key=key,
+            issue_id=stage[1] if stage else None,
+            stage=stage[0] if stage else None,
+            workflow_id=info.workflow_id,
+            run_id=info.workflow_run_id,
+            activity=info.activity_type,
+            attempt=info.attempt,
+            command=redact_log(command),
+            started_at=datetime.now(UTC).isoformat(),
+            log_path=writer.log_path if writer else None,
+        )
+        try:
+            await asyncio.to_thread(self.log_store.start_test_run, start)
+        except Exception:
+            activity.logger.warning("falha ao gravar o início dos testes", exc_info=True)
+
+    async def _finish_test_run(
+        self,
+        writer: SessionLogWriter | None,
+        out: TestOutputLog | None,
+        key: str,
+        duration: float,
+        status: TestRunStatus,
+        exit_code: int | None,
+        failing_count: int | None,
+        summary: str | None,
+    ) -> None:
+        """Cauda da saída, linha de fim, gzip e status final em `test_runs`."""
+        log_path: str | None = None
+        if writer is not None and out is not None:
+
+            def close() -> str | None:
+                out.finish()
+                writer.write(_test_end_line(status, duration, exit_code, failing_count))
+                return writer.close()[0]
+
+            log_path = await asyncio.to_thread(close)
+        if self.log_store is None:
+            return
+        end = TestRunEnd(
+            key=key,
+            finished_at=datetime.now(UTC).isoformat(),
+            duration_s=duration,
+            status=status,
+            exit_code=exit_code,
+            failing_count=failing_count,
+            failure_summary=summary,
+            log_path=log_path,
+        )
+        try:
+            await asyncio.to_thread(self.log_store.finish_test_run, end)
+        except Exception:
+            activity.logger.warning("falha ao gravar o fim dos testes", exc_info=True)
 
     @activity.defn
     async def commit_implementation(self, request: CommitImplementationRequest) -> str:

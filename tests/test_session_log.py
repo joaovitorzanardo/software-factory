@@ -9,6 +9,7 @@ from software_factory.orchestration.session_log import (
     LogEntry,
     LogLevel,
     SessionLogWriter,
+    TestOutputLog,
     compact_count,
     redact_log,
 )
@@ -118,6 +119,38 @@ class TestSessionLogWriter(unittest.TestCase):
         self.assertEqual(compact_count(950), "950")
         self.assertEqual(compact_count(6100), "6.1K")
         self.assertEqual(compact_count(1_234_567), "1.2M")
+
+
+class TestTestOutputLog(unittest.TestCase):
+    __test__ = True
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.writer = SessionLogWriter(self._tmp.name, "k1", raw=False, clock=CLOCK)
+
+    def _lines(self):
+        path = self.writer.close()[0]
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return [(e["level"], e["text"]) for e in map(json.loads, f.read().splitlines())]
+
+    def test_test_output_log_head_and_tail(self):
+        out = TestOutputLog(self.writer, head=3, tail=2)
+        out.feed("stdout", "".join(f"l{i}\n" for i in range(1, 11)))
+        out.finish()
+        self.assertEqual(
+            self._lines(),
+            [("INFO", "l1"), ("INFO", "l2"), ("INFO", "l3"),
+             ("WARN", "… 5 lines omitted"), ("INFO", "l9"), ("INFO", "l10")],
+        )  # fmt: skip
+
+    def test_test_output_log_streams_buffered_separately(self):
+        out = TestOutputLog(self.writer)
+        out.feed("stdout", "a")
+        out.feed("stderr", "x\n")
+        out.feed("stdout", "b\n")
+        out.finish()
+        self.assertEqual(self._lines(), [("INFO", "x"), ("INFO", "ab")])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,10 @@
 import unittest
 
-from software_factory.orchestration.failure_signature import failed_test_names, failure_signature
+from software_factory.orchestration.failure_signature import (
+    failed_test_names,
+    failure_signature,
+    failure_summary,
+)
 
 
 class FailedTestNamesTest(unittest.TestCase):
@@ -64,3 +68,27 @@ class FailureSignatureTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailureSummaryTest(unittest.TestCase):
+    def test_failure_summary_test_and_error_line(self) -> None:
+        output = (
+            "E   AssertionError: 1 != 2\n"
+            "FAILED tests/test_a.py::test_x - AssertionError: 1 != 2\n"
+        )
+        self.assertEqual(
+            failure_summary(output), "tests/test_a.py::test_x: E   AssertionError: 1 != 2"
+        )
+
+    def test_failure_summary_without_names(self) -> None:
+        self.assertEqual(
+            failure_summary("  Error: Test timed out in 30000ms \n"),
+            "Error: Test timed out in 30000ms",
+        )
+
+    def test_failure_summary_capped_and_redacted(self) -> None:
+        token = "ghp_" + "a" * 36
+        summary = failure_summary(f"Error: {token} " + "x" * 500)
+        self.assertNotIn(token, summary)
+        self.assertIn("[redigido]", summary)
+        self.assertLessEqual(len(summary), 300)

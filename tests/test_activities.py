@@ -189,6 +189,9 @@ class FakeCommands:
             on_stdout = kwargs.get("on_stdout")
             if on_stdout and stdout:
                 on_stdout(stdout)
+            on_stderr = kwargs.get("on_stderr")
+            if on_stderr and stderr:
+                on_stderr(stderr)
             raise CommandExitException(
                 stderr=stderr, stdout=stdout, exit_code=exit_code, error=None
             )
@@ -2603,6 +2606,129 @@ class TestShutdownCheckpoint(unittest.IsolatedAsyncioTestCase):
     async def test_stop_session_stops_the_provider_process(self) -> None:
         await self.env.run(self.activities.stop_session, StopSessionRequest("sbx-1"))
         self.assertTrue(any("pkill" in c for c in self.cmds()))
+
+
+class TestRunTestsLog(unittest.IsolatedAsyncioTestCase):
+    __test__ = True
+
+    def setUp(self) -> None:
+        FakeSandbox.reset()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.log_dir = self.tmp / "session-logs"
+        self.db = str(self.tmp / "factory.db")
+        self.log_store = LogStore(self.db)
+        self.activities = self.make()
+        env = ActivityEnvironment()
+        env.info = replace(env.info, workflow_id="implement-issue-abc")
+        self.env = env
+
+    def make(self, log_dir: str | None = "default", log_store: Any = "default") -> SandboxActivities:
+        return SandboxActivities(
+            replace(SETTINGS, log_dir=str(self.log_dir) if log_dir == "default" else log_dir),
+            tokens,
+            sandbox_cls=FakeSandbox,
+            provider=FakeProvider(),
+            log_store=self.log_store if log_store == "default" else log_store,
+        )
+
+    def run_tests(self, command: str = "npm test") -> Awaitable[TestRunResult]:
+        return self.env.run(
+            self.activities.run_tests, RunTestsRequest("sbx-1", RepoTarget("acme/app", command))
+        )
+
+    def only_row(self) -> sqlite3.Row:
+        conn = sqlite3.connect(self.db)
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        (row,) = conn.execute("SELECT * FROM test_runs").fetchall()
+        return row
+
+    def log_lines(self, row: sqlite3.Row) -> list[tuple[str, str]]:
+        self.assertTrue(row["log_path"].endswith(".jsonl.gz"))
+        with gzip.open(row["log_path"], "rt", encoding="utf-8") as f:
+            return [(e["level"], e["text"]) for e in map(json.loads, f.read().splitlines())]
+
+    async def test_run_tests_red_records_run(self) -> None:
+        FakeSandbox.instance.commands.fail = {
+            "npm test": ("FAILED t.py::a - boom\nFAILED t.py::b\n", "E boom\n", 1)
+        }
+        result = await self.run_tests()
+        self.assertEqual(
+            result,
+            TestRunResult(
+                False,
+                "FAILED t.py::a - boom\nFAILED t.py::b\nE boom\n",
+                ("t.py::a", "t.py::b"),
+                failure_signature("FAILED t.py::a - boom\nFAILED t.py::b\n\nE boom\n"),
+            ),
+        )
+        row = self.only_row()
+        self.assertEqual(
+            (row["status"], row["exit_code"], row["failing_count"], row["command"]),
+            ("failed", 1, 2, "npm test"),
+        )
+        self.assertTrue(row["failure_summary"].startswith("t.py::a: "))
+        self.assertGreaterEqual(row["duration_s"], 0)
+        lines = self.log_lines(row)
+        self.assertEqual(lines[0], ("RUN", "npm test"))
+        self.assertEqual(
+            [text for _, text in lines[1:-1]],
+            ["FAILED t.py::a - boom", "FAILED t.py::b", "E boom"],
+        )
+        level, text = lines[-1]
+        self.assertEqual(level, "ERROR")
+        self.assertRegex(text, r"^Tests failed · exit 1 · 2 failing · \d+\.\ds$")
+
+    async def test_run_tests_green_records_passed(self) -> None:
+        FakeSandbox.instance.commands.stdout = "5 passed\n"
+        self.assertEqual(await self.run_tests(), TestRunResult(True, "5 passed\n"))
+        row = self.only_row()
+        self.assertEqual((row["status"], row["exit_code"]), ("passed", 0))
+        self.assertIsNone(row["failing_count"])
+        lines = self.log_lines(row)
+        self.assertEqual(lines[1], ("INFO", "5 passed"))
+        self.assertEqual(lines[-1][0], "INFO")
+        self.assertTrue(lines[-1][1].startswith("Tests passed · "))
+
+    async def test_run_tests_timeout_records_timeout(self) -> None:
+        def time_out(cmd: str) -> None:
+            raise TimeoutException("context deadline exceeded")
+
+        FakeSandbox.instance.commands.on_run = time_out
+        result = await self.run_tests()
+        self.assertFalse(result.passed)
+        row = self.only_row()
+        self.assertEqual((row["status"], row["failure_summary"]), ("timeout", "timeout de 10 min"))
+        self.assertEqual(self.log_lines(row)[-1], ("ERROR", "Tests timed out after 10 min"))
+
+    async def test_run_tests_huge_output_truncated(self) -> None:
+        FakeSandbox.instance.commands.stdout = "".join(f"line {i}\n" for i in range(5000))
+        await self.run_tests()
+        lines = self.log_lines(self.only_row())
+        self.assertEqual(len(lines), 1 + 3000 + 1 + 1000 + 1)
+        self.assertEqual(lines[3001], ("WARN", "… 1000 lines omitted"))
+        self.assertEqual(lines[-2], ("INFO", "line 4999"))
+
+    async def test_run_tests_log_failure_does_not_change_result(self) -> None:
+        blocker = self.tmp / "arquivo"
+        blocker.write_text("")
+        self.activities = self.make(log_dir=str(blocker))
+        FakeSandbox.instance.commands.fail = {"npm test": ("FAILED t.py::a\n", "", 1)}
+        with (
+            mock.patch.object(
+                self.log_store, "start_test_run", side_effect=sqlite3.OperationalError("locked")
+            ),
+            mock.patch.object(
+                self.log_store, "finish_test_run", side_effect=sqlite3.OperationalError("locked")
+            ),
+            self.assertLogs("software_factory.orchestration.session_log", "WARNING"),
+            self.assertLogs("temporalio.activity", "WARNING") as logs,
+        ):
+            result = await self.run_tests()
+        self.assertEqual(result.failed_tests, ("t.py::a",))
+        self.assertEqual(len(logs.records), 2)
 
 
 if __name__ == "__main__":
