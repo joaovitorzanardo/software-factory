@@ -22,7 +22,9 @@ from tests.ui_fixtures import (
     question_event,
     record_sessions,
     seed,
+    session_log,
     session_record,
+    test_run,
 )
 
 RUNNING = WorkflowExecutionStatus.RUNNING
@@ -355,6 +357,63 @@ class OverviewTest(UiApiTestCase):
         self.assertEqual(data["cards"]["active_issues"], {"current": 0, "previous": 0})
         self.assertIsNone(data["cards"]["cost"]["current"]["cost_usd"])
         self.assertEqual(data["cards"]["cost"]["current"]["total"], 0)
+        self.assertFalse(os.path.exists(self.db))
+
+
+class DetailTest(UiApiTestCase):
+    def seed_detail(self) -> None:
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1", "Primeira", epic=("PER-24", "Épica"),
+                                   now=ago(days=1).isoformat())],
+            sessions=[session_record("s1", "a", run_id="r1", recorded_at=ago(hours=1).isoformat())],
+            logs=[session_log("s1", "a", run_id="r1", started_at=ago(hours=1, minutes=30).isoformat(),
+                              finished_at=ago(hours=1).isoformat())],
+            tests=[test_run("t1", "a", run_id="r1", started_at=ago(minutes=50).isoformat(),
+                            finished_at=ago(minutes=45).isoformat())],
+        )
+        self.temporal = FakeVisibilityClient(
+            [fake_execution("implement-issue-a", "r1", RUNNING, ago(hours=2), stage="implement", attempt=1)]
+        )
+
+    def test_detalhe_por_identifier(self) -> None:
+        self.seed_detail()
+        data = self.get("/api/executions/per-1")
+        header = data["header"]
+        self.assertEqual((header["identifier"], header["state"]), ("PER-1", "running"))
+        self.assertEqual(header["epic"], {"identifier": "PER-24", "title": "Épica"})
+        self.assertEqual(header["started_at"], ago(days=1).isoformat())
+        self.assertEqual(header["running_for_s"], 7200.0)
+        self.assertIn("links", header)
+        self.assertTrue(data["temporal_available"])
+        (stage,) = data["runs"]
+        (run,) = stage["runs"]
+        self.assertEqual((run["attempt"], run["status"]), (1, "running"))
+        self.assertEqual([s["key"] for s in run["sessions"]], ["s1", "t1"])
+        self.assertEqual(data["cards"]["tokens"]["total"], 100)
+
+    def test_detalhe_por_issue_id_sem_metadado(self) -> None:
+        seed(self.db, sessions=[session_record("s1", "orfa")])
+        data = self.get("/api/executions/orfa")
+        self.assertEqual((data["header"]["identifier"], data["header"]["title"]), ("orfa", None))
+        self.assertIsNone(data["header"]["epic"])
+        self.assertEqual(data["header"]["started_at"], None)
+
+    def test_404(self) -> None:
+        seed(self.db, sessions=[session_record("s1", "a")])
+        self.assertEqual(self.client().get("/api/executions/nada", headers=AUTH).status_code, 404)
+
+    def test_temporal_fora(self) -> None:
+        self.seed_detail()
+        self.temporal = FakeVisibilityClient(error=rpc_error())
+        data = self.get("/api/executions/PER-1")
+        self.assertFalse(data["temporal_available"])
+        self.assertIsNone(data["header"]["state"])
+        (run,) = data["runs"][0]["runs"]
+        self.assertEqual((run["status"], run["run_id"]), (None, "r1"))
+
+    def test_sem_banco_404(self) -> None:
+        self.assertEqual(self.client().get("/api/executions/PER-1", headers=AUTH).status_code, 404)
         self.assertFalse(os.path.exists(self.db))
 
 

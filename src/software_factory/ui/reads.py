@@ -394,3 +394,93 @@ def cost_between(
         if cost is not None:
             costs.append(cost)
     return tokens, (sum(costs) if costs else None)
+
+
+def _sort_by_start(nodes: Iterable[dict]) -> list[dict]:
+    far = datetime.max.replace(tzinfo=UTC)
+    return sorted(nodes, key=lambda node: parse_iso(node.get("started_at")) or far)
+
+
+def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
+    """Sessões de IA da issue: a união por `key` de `sessions` (tokens/custo) e `session_logs`
+    (log e status), em ordem de início. Sessão sem `session_logs` (antes da PER-25) vem sem log."""
+    present = tables(conn)
+    nodes: dict[str, dict] = {}
+    if "sessions" in present:
+        cols = columns(conn, "sessions")
+        for row in conn.execute(
+            "SELECT key, stage, workflow_id, run_id, activity, model, recorded_at, complete,"
+            " input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd,"
+            f" {_optional(cols, 'provider', repr('claude'))}, {_optional(cols, 'session_kind')},"
+            f" {_optional(cols, 'round')} FROM sessions WHERE issue_id = ?",
+            (issue_id,),
+        ):
+            nodes[row["key"]] = {
+                "key": row["key"],
+                "stage": row["stage"],
+                "workflow_id": row["workflow_id"],
+                "run_id": row["run_id"],
+                "activity": row["activity"],
+                "kind": row["session_kind"],
+                "round": row["round"],
+                "provider": row["provider"],
+                "model": row["model"],
+                "started_at": row["recorded_at"],
+                "finished_at": None,
+                "status": "completed" if row["complete"] else None,
+                "error": None,
+                "tokens": TokenCounts(
+                    row["input_tokens"] or 0,
+                    row["output_tokens"] or 0,
+                    row["cache_creation_tokens"] or 0,
+                    row["cache_read_tokens"] or 0,
+                ),
+                "cost_usd": row["cost_usd"],
+                "has_log": False,
+            }
+    if "session_logs" in present:
+        for row in conn.execute(
+            "SELECT session_key, stage, workflow_id, run_id, activity, session_kind, round,"
+            " provider, model, started_at, finished_at, status, error, log_path"
+            " FROM session_logs WHERE issue_id = ?",
+            (issue_id,),
+        ):
+            node = nodes.setdefault(row["session_key"], {"tokens": None, "cost_usd": None})
+            node.update(
+                key=row["session_key"],
+                stage=row["stage"] or node.get("stage"),
+                workflow_id=row["workflow_id"] or node.get("workflow_id"),
+                run_id=row["run_id"] or node.get("run_id"),
+                activity=row["activity"] or node.get("activity"),
+                kind=row["session_kind"] or node.get("kind"),
+                round=row["round"] if row["round"] is not None else node.get("round"),
+                provider=row["provider"] or node.get("provider"),
+                model=row["model"] or node.get("model"),
+                started_at=row["started_at"] or node.get("started_at"),
+                finished_at=row["finished_at"],
+                status=row["status"],
+                error=row["error"],
+                has_log=row["log_path"] is not None,
+            )
+    return _sort_by_start(nodes.values())
+
+
+def test_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
+    """Execuções de testes da issue (`kind = "run_tests"`), em ordem de início."""
+    if "test_runs" not in tables(conn):
+        return []
+    nodes = []
+    for row in conn.execute(
+        "SELECT key, stage, workflow_id, run_id, activity, started_at, finished_at, status,"
+        " exit_code, failing_count, failure_summary, log_path FROM test_runs WHERE issue_id = ?",
+        (issue_id,),
+    ):
+        data = dict(row)
+        data["has_log"] = data.pop("log_path") is not None
+        data["kind"] = "run_tests"
+        data["error"] = None
+        nodes.append(data)
+    return _sort_by_start(nodes)
+
+
+test_nodes.__test__ = False  # não é teste para o unittest/pytest

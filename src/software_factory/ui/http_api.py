@@ -21,6 +21,10 @@ from software_factory.ui import reads
 from software_factory.ui.assemble import (
     OVERVIEW_ACTIVE_STATES,
     active_between,
+    build_items,
+    detail_cards,
+    iso,
+    run_tree,
     expanded_json,
     needs_you_json,
     paginate,
@@ -30,7 +34,12 @@ from software_factory.ui.assemble import (
     select,
 )
 from software_factory.ui.collect import collect
-from software_factory.ui.temporal_reads import TemporalUnavailable, ping, runs_for_issues
+from software_factory.ui.temporal_reads import (
+    TemporalUnavailable,
+    ping,
+    runs_for_issue,
+    runs_for_issues,
+)
 
 STATES = frozenset(
     {
@@ -60,10 +69,6 @@ class UiBackend:
     temporal_ui_url: str
     webhook_store: WebhookStore
     clock: Callable[[], datetime] = field(default=_now)
-
-
-def iso(value: datetime | None) -> str | None:
-    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
 def _namespace(temporal: Any) -> str:
@@ -188,6 +193,63 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
             "active": [full_row(item, now, temporal) for item in active],
             "temporal_available": collected.temporal_available,
             "truncated": collected.truncated,
+        }
+
+    def find(ref: str) -> reads.IssueRow | None:
+        with reads.readonly(backend.db_path) as conn:
+            return reads.find_issue(conn, ref)
+
+    def detail_reads(issue_id: str) -> dict[str, Any]:
+        with reads.readonly(backend.db_path) as conn:
+            activity = reads.activity_times(conn)
+            failures = reads.last_event(conn, "failure")
+            tests = reads.last_tests(conn)
+            return {
+                "usage": reads.load_usage(conn, [issue_id]),
+                "activity": {k: v for k, v in activity.items() if k == issue_id},
+                "questions": [q for q in reads.open_questions(conn) if q["issue_id"] == issue_id],
+                "failures": {k: v for k, v in failures.items() if k == issue_id},
+                "tests": {k: v for k, v in tests.items() if k == issue_id},
+                "sessions": reads.session_nodes(conn, issue_id),
+                "test_nodes": reads.test_nodes(conn, issue_id),
+            }
+
+    @router.get("/executions/{ref}")
+    async def execution_detail(request: Request, ref: str) -> dict[str, Any]:
+        now = backend.clock()
+        issue = await asyncio.to_thread(find, ref)
+        if issue is None:
+            raise HTTPException(404, "issue não encontrada")
+        temporal = request.app.state.temporal
+        try:
+            runs = await runs_for_issue(temporal, issue.issue_id)
+            temporal_available = True
+        except TemporalUnavailable:
+            runs, temporal_available = [], False
+        data = await asyncio.to_thread(detail_reads, issue.issue_id)
+        (item,) = build_items(
+            {issue.issue_id: issue}, data["usage"], {issue.issue_id: runs} if runs else {},
+            data["activity"], data["questions"], data["failures"], data["tests"], now,
+        )  # fmt: skip
+        view = item.view
+        started_at = issue.started_at or (iso(runs[0].execution.started_at) if runs else None)
+        running = view is not None and view.state in (
+            issue_view.STATE_RUNNING,
+            issue_view.STATE_WAITING,
+        )
+        header = {
+            **full_row(item, now, temporal),
+            "epic": {"identifier": issue.epic_identifier, "title": issue.epic_title}
+            if issue.epic_identifier
+            else None,
+            "started_at": started_at,
+            "running_for_s": (now - view.since).total_seconds() if running else None,
+        }
+        return {
+            "header": header,
+            "cards": detail_cards(item, data["sessions"], now),
+            "runs": run_tree(runs, data["sessions"], data["test_nodes"], now),
+            "temporal_available": temporal_available,
         }
 
     def search_rows(q: str) -> list[reads.IssueRow]:

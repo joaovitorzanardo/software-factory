@@ -306,3 +306,151 @@ def needs_you_json(questions: list[dict], issues: dict[str, IssueRow]) -> list[d
             }
         )
     return result
+
+
+def _seconds(start: datetime | None, end: datetime | None) -> float | None:
+    if start is None or end is None:
+        return None
+    return (end - start).total_seconds()
+
+
+def _node_json(node: dict, now: datetime) -> dict:
+    start = parse_iso(node.get("started_at"))
+    end = parse_iso(node.get("finished_at"))
+    if end is None and node.get("status") == "running":
+        end = now
+    data = {
+        "key": node["key"],
+        "kind": node.get("kind"),
+        "activity": node.get("activity"),
+        "round": node.get("round"),
+        "provider": node.get("provider"),
+        "model": node.get("model"),
+        "started_at": node.get("started_at"),
+        "duration_s": _seconds(start, end),
+        "status": node.get("status"),
+        "error": node.get("error"),
+        "has_log": node.get("has_log", False),
+    }
+    if node.get("kind") == "run_tests":
+        data.update(
+            exit_code=node.get("exit_code"),
+            failing_count=node.get("failing_count"),
+            failure_summary=node.get("failure_summary"),
+        )
+    else:
+        tokens = node.get("tokens")
+        data["tokens"] = tokens_json(tokens, node.get("cost_usd")) if tokens is not None else None
+    return data
+
+
+def _node_stage(node: dict) -> str | None:
+    if node.get("stage"):
+        return node["stage"]
+    found = stage_for_workflow(node.get("workflow_id") or "")
+    return found[0] if found else None
+
+
+def run_tree(
+    runs: list[IssueRun], sessions: list[dict], tests: list[dict], now: datetime
+) -> list[dict]:
+    """Etapa → run do workflow ("tentativa", em ordem de início) → sessões de IA e de teste.
+
+    Sessão de um `(workflow_id, run_id)` que o visibility não trouxe vira um run sintético
+    (`status: null`, início = a primeira sessão)."""
+    far = datetime.max.replace(tzinfo=UTC)
+    entries: dict[tuple[str, str], dict] = {}
+    for run in runs:
+        execution = run.execution
+        end = execution.closed_at if execution.closed_at is not None else now
+        entries[(run.workflow_id, run.run_id)] = {
+            "stage": execution.stage,
+            "workflow_id": run.workflow_id,
+            "run_id": run.run_id,
+            "status": execution.status,
+            "start": execution.started_at,
+            "duration_s": _seconds(execution.started_at, end),
+            "nodes": [],
+        }
+    for node in [*sessions, *tests]:
+        key = (node.get("workflow_id") or "", node.get("run_id") or "")
+        entry = entries.get(key)
+        if entry is None:
+            entry = entries[key] = {
+                "stage": _node_stage(node),
+                "workflow_id": key[0] or None,
+                "run_id": key[1] or None,
+                "status": None,
+                "start": None,
+                "duration_s": None,
+                "nodes": [],
+                "synthetic": True,
+            }
+        entry["nodes"].append(node)
+    for entry in entries.values():
+        entry["nodes"].sort(key=lambda node: parse_iso(node.get("started_at")) or far)
+        if entry.get("synthetic"):
+            starts = [parse_iso(n.get("started_at")) for n in entry["nodes"]]
+            entry["start"] = next((s for s in starts if s is not None), None)
+    result = []
+    for stage in STAGE_ORDER:
+        stage_entries = sorted(
+            (e for e in entries.values() if e["stage"] == stage),
+            key=lambda entry: entry["start"] or far,
+        )
+        if not stage_entries:
+            continue
+        result.append(
+            {
+                "stage": stage,
+                "runs": [
+                    {
+                        "attempt": number,
+                        "workflow_id": entry["workflow_id"],
+                        "run_id": entry["run_id"],
+                        "status": entry["status"],
+                        "started_at": iso(entry["start"]),
+                        "duration_s": entry["duration_s"],
+                        "sessions": [_node_json(node, now) for node in entry["nodes"]],
+                    }
+                    for number, entry in enumerate(stage_entries, start=1)
+                ],
+            }
+        )
+    return result
+
+
+def _is_running(item: IssueItem) -> bool:
+    return any(run.execution.status == "running" for run in item.runs) or (
+        item.view is not None and item.view.state in _ACTIVE_STATES
+    )
+
+
+def detail_cards(item: IssueItem, sessions: list[dict], now: datetime) -> dict:
+    """Cards do detalhe da execução: tempo total, tokens, custo, fatia da janela e correções."""
+    starts = [run.execution.started_at for run in item.runs]
+    ends = [run.execution.closed_at for run in item.runs]
+    starts += [parse_iso(node.get("started_at")) for node in sessions]
+    ends += [parse_iso(node.get("finished_at")) for node in sessions]
+    present = [start for start in starts if start is not None]
+    first = min(present) if present else None
+    last = now if _is_running(item) else _latest(ends)
+    total = item.usage.usage.total if item.usage else None
+    tokens = total.tokens if total else TokenCounts()
+    denominator = tokens.input_tokens + tokens.cache_creation_tokens + tokens.cache_read_tokens
+    return {
+        "total_time_s": _seconds(first, last),
+        "tokens": {
+            **tokens_json(tokens, total.cost_usd if total else None),
+            "cache_read_pct": tokens.cache_read_tokens / denominator if denominator else None,
+        },
+        "cost": {
+            "cost_usd": total.cost_usd if total else None,
+            "sessions_by_provider": dict(item.usage.sessions_by_provider) if item.usage else {},
+        },
+        "window_share": [{"provider": p, "share": share} for p, share in total.shares]
+        if total and total.shares
+        else None,
+        "fix_attempts": item.usage.fix_attempts if item.usage else 0,
+    }
+

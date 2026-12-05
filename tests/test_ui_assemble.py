@@ -9,10 +9,12 @@ from software_factory.ui.assemble import (
     active_between,
     needs_you_json,
     build_items,
+    detail_cards,
     expanded_json,
     paginate,
     parse_period,
     row_json,
+    run_tree,
     select,
 )
 from software_factory.ui.reads import IssueRow, UsageRow
@@ -233,6 +235,95 @@ class OverviewPiecesTest(unittest.TestCase):
         })
         self.assertEqual((result[1]["identifier"], result[1]["stage"], result[1]["merge_approval"]),
                          ("y", "plan", False))
+
+
+def node(key: str, run_id: str = "r1", stage: str = "implement", start: datetime | None = None, **extra) -> dict:
+    data = {
+        "key": key, "stage": stage, "workflow_id": f"{stage}-issue-a", "run_id": run_id,
+        "activity": "implement_issue", "kind": "implement", "round": None, "provider": "claude",
+        "model": "m", "started_at": (start or at(2)).isoformat(),
+        "finished_at": ((start or at(2)) + timedelta(minutes=10)).isoformat(), "status": "completed",
+        "error": None, "tokens": TokenCounts(1, 1, 1, 1), "cost_usd": 0.1, "has_log": True,
+    }
+    data.update(extra)
+    return data
+
+
+class RunTreeTest(unittest.TestCase):
+    def test_run_tree_numera_tentativas(self) -> None:
+        runs = [
+            issue_run("a", "implement", run_id="r2", start=at(2)),
+            issue_run("a", "implement", run_id="r1", start=at(5)),
+            issue_run("a", "plan", run_id="p1", start=at(8)),
+        ]
+        sessions = [node("s2", "r1", start=at(4)), node("s1", "r1", start=at(4.5))]
+        tree = run_tree(runs, sessions, [], NOW)
+        self.assertEqual([stage["stage"] for stage in tree], ["plan", "implement"])
+        implement = tree[1]["runs"]
+        self.assertEqual([(r["attempt"], r["run_id"]) for r in implement], [(1, "r1"), (2, "r2")])
+        self.assertEqual([s["key"] for s in implement[0]["sessions"]], ["s1", "s2"])
+        self.assertEqual(implement[0]["status"], "completed")
+        self.assertEqual(implement[0]["duration_s"], 3600.0)
+        first = implement[0]["sessions"][0]
+        self.assertEqual(first["duration_s"], 600.0)
+        self.assertEqual(first["tokens"]["total"], 4)
+        self.assertNotIn("exit_code", first)
+
+    def test_run_tree_run_sintetico(self) -> None:
+        tests = [{"key": "t1", "stage": "implement", "workflow_id": "implement-issue-a", "run_id": "rx",
+                  "activity": "run_tests", "kind": "run_tests", "started_at": at(1).isoformat(),
+                  "finished_at": at(0.5).isoformat(), "status": "failed", "exit_code": 1,
+                  "failing_count": 3, "failure_summary": "s", "has_log": False}]
+        tree = run_tree([], [node("s1", "rx", start=at(2))], tests, NOW)
+        (run,) = tree[0]["runs"]
+        self.assertEqual((run["attempt"], run["run_id"], run["status"]), (1, "rx", None))
+        self.assertEqual(run["started_at"], at(2).isoformat())
+        self.assertEqual([s["key"] for s in run["sessions"]], ["s1", "t1"])
+        self.assertEqual(run["sessions"][1]["exit_code"], 1)
+        self.assertNotIn("tokens", run["sessions"][1])
+
+    def test_run_tree_run_sem_sessao_aparece(self) -> None:
+        tree = run_tree([issue_run("a", "review", status="running", start=at(1))], [], [], NOW)
+        (run,) = tree[0]["runs"]
+        self.assertEqual((run["status"], run["sessions"], run["duration_s"]), ("running", [], 3600.0))
+
+    def test_sessao_rodando_dura_ate_agora(self) -> None:
+        tree = run_tree([], [node("s1", start=at(1), finished_at=None, status="running", tokens=None)], [], NOW)
+        session = tree[0]["runs"][0]["sessions"][0]
+        self.assertEqual(session["duration_s"], 3600.0)
+        self.assertIsNone(session["tokens"])
+
+
+class DetailCardsTest(unittest.TestCase):
+    def detail_item(self, tokens: TokenCounts, shares=()) -> IssueItem:
+        stage = StageUsage(tokens, 2.0, ("claude",), shares, 3, False)
+        base = item("a", [issue_run("a", start=at(5), close=at(1))])
+        base.usage = UsageRow(IssueUsage({"implement": stage}, stage), {"claude": 2, "codex": 1}, 2, {}, None)
+        return base
+
+    def test_cards_cache_read_pct(self) -> None:
+        cards = detail_cards(self.detail_item(TokenCounts(100, 50, 100, 800), (("claude", 0.25),)), [], NOW)
+        self.assertEqual(cards["tokens"]["cache_read_pct"], 0.8)
+        self.assertEqual(cards["tokens"]["total"], 1050)
+        self.assertEqual(cards["cost"], {"cost_usd": 2.0, "sessions_by_provider": {"claude": 2, "codex": 1}})
+        self.assertEqual(cards["window_share"], [{"provider": "claude", "share": 0.25}])
+        self.assertEqual(cards["fix_attempts"], 2)
+        self.assertEqual(cards["total_time_s"], 4 * 3600.0)
+
+    def test_cards_window_share_null_sem_amostra(self) -> None:
+        cards = detail_cards(self.detail_item(TokenCounts()), [], NOW)
+        self.assertIsNone(cards["window_share"])
+        self.assertIsNone(cards["tokens"]["cache_read_pct"])
+
+    def test_cards_sem_uso(self) -> None:
+        cards = detail_cards(item("a"), [], NOW)
+        self.assertEqual(cards["fix_attempts"], 0)
+        self.assertIsNone(cards["total_time_s"])
+        self.assertEqual(cards["cost"], {"cost_usd": None, "sessions_by_provider": {}})
+
+    def test_total_time_rodando_vai_ate_agora(self) -> None:
+        running = item("a", [issue_run("a", status="running", start=at(3))])
+        self.assertEqual(detail_cards(running, [node("s", start=at(4))], NOW)["total_time_s"], 4 * 3600.0)
 
 
 if __name__ == "__main__":

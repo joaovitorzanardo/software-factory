@@ -21,6 +21,8 @@ from software_factory.ui.reads import (
     open_questions,
     readonly,
     search_issues,
+    session_nodes,
+    test_nodes,
     tokens_json,
     workspace_counts,
 )
@@ -291,6 +293,56 @@ class EventReadsTest(ReadTestCase):
         with readonly(self.db) as conn:
             self.assertEqual(last_tests(conn)["abc"]["key"], "t2")
             self.assertEqual(activity_times(conn)["abc"], "2026-12-05T11:30:00+00:00")
+
+
+class NodeReadsTest(ReadTestCase):
+    def test_session_nodes_une_tabelas(self) -> None:
+        seed(
+            self.db,
+            sessions=[
+                session_record("antiga", recorded_at="2026-12-05T08:00:00+00:00", kind=None),
+                session_record("ambas", recorded_at="2026-12-05T09:30:00+00:00", cost_usd=0.2),
+                session_record("outra", "zzz"),
+            ],
+            logs=[
+                session_log("ambas", started_at="2026-12-05T09:00:00+00:00", log_path="/l/a.jsonl",
+                            round=2, kind="implement_fix", activity="implement_fix"),
+                session_log("viva", started_at="2026-12-05T10:00:00+00:00", finished_at=None),
+            ],
+        )
+        with readonly(self.db) as conn:
+            nodes = {n["key"]: n for n in session_nodes(conn, "abc")}
+        self.assertEqual(list(nodes), ["antiga", "ambas", "viva"])
+        self.assertEqual((nodes["antiga"]["has_log"], nodes["antiga"]["status"]), (False, "completed"))
+        self.assertEqual(nodes["antiga"]["started_at"], "2026-12-05T08:00:00+00:00")
+        self.assertEqual(nodes["ambas"]["started_at"], "2026-12-05T09:00:00+00:00")
+        self.assertEqual((nodes["ambas"]["kind"], nodes["ambas"]["round"]), ("implement_fix", 2))
+        self.assertEqual(nodes["ambas"]["tokens"], TokenCounts(10, 20, 30, 40))
+        self.assertEqual(nodes["ambas"]["cost_usd"], 0.2)
+        self.assertTrue(nodes["ambas"]["has_log"])
+        self.assertEqual(nodes["viva"]["status"], "running")
+        self.assertIsNone(nodes["viva"]["tokens"])
+        self.assertEqual(nodes["viva"]["workflow_id"], "implement-issue-abc")
+        self.assertNotIn("log_path", nodes["ambas"])
+
+    def test_session_nodes_banco_antigo_sem_logs(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.executescript(OLD_DDL)
+        with readonly(self.db) as conn:
+            (node,) = session_nodes(conn, "abc")
+        self.assertEqual((node["kind"], node["round"], node["provider"]), (None, None, "claude"))
+
+    def test_test_nodes(self) -> None:
+        seed(self.db, tests=[test_run("t1", log_path="/l/t.log"), test_run("t2", "zzz")])
+        with readonly(self.db) as conn:
+            (node,) = test_nodes(conn, "abc")
+        self.assertEqual(node["key"], "t1")
+        self.assertEqual(node["kind"], "run_tests")
+        self.assertEqual((node["exit_code"], node["failing_count"]), (1, 2))
+        self.assertEqual(node["status"], "failed")
+        self.assertTrue(node["has_log"])
+        with readonly(self.db + "x") as conn:
+            self.assertEqual(test_nodes(conn, "abc"), [])
 
 
 OLD_DDL = """
