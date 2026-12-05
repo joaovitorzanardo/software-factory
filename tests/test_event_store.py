@@ -59,6 +59,15 @@ class EventStoreTest(unittest.TestCase):
                     created_at="2026-12-05T13:00:00+00:00",
                 ))
                 self.assertEqual([r["key"] for r in store.open_questions()], ["q3"])
+                closed = [r for r in store.issue_events("issue-1") if r["key"] in ("q1", "q2")]
+                self.assertEqual(
+                    [r["closed_at"] for r in closed], ["2026-12-05T13:00:00+00:00"] * 2)
+
+    def test_same_created_at_keeps_insertion_order(self) -> None:
+        for key in ("b", "a", "c"):
+            self.store.record(event(key=key))
+        self.assertEqual([r["key"] for r in self.store.issue_events("issue-1")], ["b", "a", "c"])
+        self.assertEqual([r["key"] for r in self.store.open_questions()], ["b", "a", "c"])
 
     def test_record_is_idempotent(self) -> None:
         self.store.record(event())

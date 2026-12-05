@@ -570,6 +570,15 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
         )
         self.assertNotIn("token_usage_report:final=True", fake.calls)
 
+    async def test_stopped_records_stopped_event(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Bug.", (finding("fix", "bug"),))], stop_after_checks=1
+        )
+        await self.run_workflow(fake)
+        self.assertEqual(fake.events[-1].kind, "stopped")
+        self.assertEqual(fake.events[-1].level, "INFO")
+        self.assertIn("In Review", fake.events[-1].text)
+
     async def test_publish_failure_does_not_fail_workflow(self) -> None:
         fake = FakeReviewActivities(fail_upsert=True)
         result = await self.run_workflow(fake)

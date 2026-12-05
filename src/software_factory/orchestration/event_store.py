@@ -69,7 +69,7 @@ class EventStore:
         with closing(connect(self._path)) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM events WHERE kind = ? AND closed_at IS NULL ORDER BY created_at",
+                "SELECT * FROM events WHERE kind = ? AND closed_at IS NULL ORDER BY created_at, rowid",
                 (EventKind.QUESTION.value,),
             ).fetchall()
         return [_row(r) for r in rows]
@@ -78,6 +78,6 @@ class EventStore:
         with closing(connect(self._path)) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM events WHERE issue_id = ? ORDER BY created_at", (issue_id,)
+                "SELECT * FROM events WHERE issue_id = ? ORDER BY created_at, rowid", (issue_id,)
             ).fetchall()
         return [_row(r) for r in rows]

@@ -545,6 +545,13 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(fake.calls.count("generate_plan"), 2)
         self.assertEqual(fake.sandboxes_created, 1)
 
+    async def test_plan_stopped_records_stopped_event(self) -> None:
+        fake = FakeActivities(plan_text=BIG_PLAN, target=BIG_TARGET, still_in_planning=False)
+        await self.run_workflow(fake)
+        self.assertEqual(fake.events[-1].kind, "stopped")
+        self.assertEqual(fake.events[-1].level, "INFO")
+        self.assertIn("In Planning", fake.events[-1].text)
+
     async def test_stops_when_issue_leaves_planning_during_wait(self) -> None:
         fake = FakeActivities(
             plan_usage_limit_times=1,
