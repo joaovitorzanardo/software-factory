@@ -7,7 +7,6 @@ FastAPI); a de teste é `async` e leva o banco para `asyncio.to_thread`.
 """
 
 import asyncio
-import hmac
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -16,9 +15,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
 from software_factory.config import PROVIDERS, Settings
+from software_factory.http_auth import bearer_dependency
 from software_factory.orchestration.activities import REPO_DIR
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.providers.config_store import MasterKeyMissing, ProviderConfig, ProviderStore
@@ -222,14 +222,7 @@ def _parse_code(body: Any) -> str:
 
 
 def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
-    expected = f"Bearer {token}".encode()
-
-    def require_token(request: Request) -> None:
-        given = request.headers.get("authorization", "").encode()
-        if not hmac.compare_digest(given, expected):
-            raise HTTPException(401, "token inválido", headers={"WWW-Authenticate": "Bearer"})
-
-    router = APIRouter(prefix=PREFIX, dependencies=[Depends(require_token)])
+    router = APIRouter(prefix=PREFIX, dependencies=[Depends(bearer_dependency(token))])
     registry = backend.registry
 
     def view(provider: str, config: ProviderConfig, now: datetime) -> dict[str, Any]:

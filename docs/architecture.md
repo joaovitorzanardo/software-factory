@@ -164,9 +164,16 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 src/software_factory/
   __init__.py         # __version__
   __main__.py         # entrypoint (script `software-factory`): carrega .env e sobe o uvicorn
-  api.py              # create_app(): FastAPI com /health e routers (+ /api/providers com FACTORY_API_TOKEN)
+  api.py              # create_app(): FastAPI com /health e routers (+ /api/providers e a API de leitura da UI em /api, com FACTORY_API_TOKEN)
   config.py           # Settings (webhook + API de provedores) e FactorySettings (worker) lidas de env
+  http_auth.py        # PER-29: bearer_dependency(token), o Bearer comum de /api/providers e da API da UI
   storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store; connect_readonly(path): mode=ro, DatabaseMissing se o banco não existe
+  ui/                 # PER-29: API de leitura da UI (GET /api/...), só leitura
+    reads.py          # consultas SQL por connect_readonly (issues, uso, eventos, testes, sessões, janela); tolera banco/tabela/coluna ausente
+    temporal_reads.py # visibility: list_issue_runs (duas consultas), runs_for_issue(s), ping; TemporalUnavailable
+    collect.py        # collect(): junta SQLite e visibility (Temporal fora → temporal_available=False)
+    assemble.py       # funções puras: build_items, parse_period, select, paginate, row_json/expanded_json, run_tree, detail_cards, Overview
+    http_api.py       # build_router (/api, Bearer FACTORY_API_TOKEN), UiBackend; rotas header/health/overview/executions/search/sessions
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
@@ -227,7 +234,7 @@ src/software_factory/
     session_log.py    # PER-25: LogLevel/LogEntry, redact_log, JsonLines, SessionTrace (skills e arquivos), finish_line,
                       # SessionLogWriter (JSONL ao vivo + bruto, gzip no fim, nunca levanta) e TestOutputLog (cabeça + cauda)
     log_store.py      # LogStore (SQLite): tabelas `session_logs` e `test_runs`, SessionStatus/TestRunStatus
-    log_reader.py     # PER-28: read_log/LogChunk, leitura do log ao vivo por offset em bytes (troca para o .gz)
+    log_reader.py     # PER-28: read_log/LogChunk, leitura do log ao vivo por offset em bytes (troca para o .gz); `limit` de linhas (PER-29)
     webhook_store.py  # PER-28: WebhookStore (SQLite), tabela `factory_state` (hora do último webhook)
     event_store.py    # PER-18: EventStore (SQLite), tabela `events`; fecha perguntas no `record` (EventKind/EventLevel/QuestionReason ficam em `models.py`)
     event_activities.py   # EventActivities.record_event
@@ -844,6 +851,49 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   **Deploy PER-27:** upserts novos em `plan-`, `implement-` e `review-issue-*` (comandos novos na
   sequência) e signal novo enviado por `pause-`/`cancel-issue-*`: deploy sem nenhum deles rodando.
   Workflows de antes do deploy aparecem como `legacy`.
+- **API de leitura da UI (PER-29, parte 1):** pacote `ui/`, montado em `create_app` com
+  `FACTORY_API_TOKEN` (mesmo Bearer da `/api/providers`, pelo `http_auth.bearer_dependency`; sem token
+  as rotas não existem). Só `GET`, sem efeito colateral: o SQLite é lido por `connect_readonly` (os
+  stores de escrita criam tabela no construtor e não são usados), e banco, tabela ou coluna ausente
+  (banco antigo) viram "sem dados" (listas vazias e zeros; detalhe e sessão respondem 404).
+  - **Rotas:** `/api/header` (janela de 5h do Claude: `utilization`, `resets_at`, `alert` ≥ 0,8),
+    `/api/health` (Temporal `ok`/`unreachable` por `count_workflows` com 3 s, último webhook e se foi
+    nas últimas 24 h, `workspace.new` = sem projetos e sem sessões), `/api/overview`,
+    `/api/executions` (`state` repetível, `type`, `period=today|week|14d|range` com `from`/`to`,
+    `page`, `page_size` ≤ 100; parâmetro inválido → 422), `/api/executions/{identifier ou issue_id}`,
+    `/api/search?q=`, `/api/sessions/{key}`, `/api/sessions/{key}/log?cursor=` e
+    `/api/sessions/{key}/log/download`.
+  - **Abordagem B (lista em memória):** o estado só existe no Temporal, então a lista lê tudo do
+    período e filtra, ordena e pagina em Python (paginação e total certos, nenhum workflow muda; com
+    ~5 projetos são centenas de issues). Duas consultas ao visibility: (1) quem entra:
+    `WorkflowType IN (Plan/Implement/ReviewIssueWorkflow) AND (StartTime >= início OR CloseTime >=
+    início OR ExecutionStatus = 'Running' OR FactoryOutcome = 'blocked')` (o `blocked` traz as issues
+    na fila, cujo run pode ser antigo); (2) o histórico completo dessas issues (e das que o SQLite põe
+    no período), por `WorkflowId IN (...)` em lotes de 50 issues, para o estado e o stepper verem
+    todas as execuções. Teto de 5000 execuções (`truncated: true`) e prazo de 10 s por consulta. O
+    estado sai de `derive_issue_view`; issue só no SQLite (fora da retenção) tem `state: null`.
+  - **Regras:** última atualização = o maior entre início/fechamento dos runs, `sessions.recorded_at`,
+    `session_logs`/`test_runs` e `issues.updated_at` (e a pergunta aberta); a issue entra no período
+    por ela. Overview: semana corrente `[now−7d, now)` contra a anterior `[now−14d, now−7d)` para
+    issues ativas (algum run aberto na janela), merges (`issue_merges`, senão `issues.finished_at` com
+    PR `merged`) e custo; `active` = estados `running`, `waiting` e `queued`. Detalhe: tentativa = um
+    run do workflow (`workflow_id`+`run_id`, numerado por início); sessão sem run no visibility vira um
+    run sintético (`status: null`); `fix_attempts` conta `implement_fix`/`implement_review_fix` pela
+    activity. Sessão `running` com o log sem escrita há mais de 10 min (ou sem arquivo) aparece como
+    `stale` (o banco não muda). `run_tests` fica fora de custo e tokens (só aparece na árvore e como
+    "último teste"). Tokens sempre em quatro partes + `total` e `cost_usd` (`null` sem custo
+    conhecido; a soma usa só os conhecidos).
+  - **Temporal fora:** no meio da requisição, as rotas respondem 200 com o que o SQLite tem,
+    `state: null` e `temporal_available: false` (o aviso é da `/api/health`). Na subida nada muda: o
+    lifespan continua exigindo o Temporal.
+  - **Log:** só o legível (`log_path`) sai, por cursor em bytes (`read_log` com `limit` de 2000
+    linhas); o bruto (`raw_path`) nunca. Caminho fora do `FACTORY_LOG_DIR` → 404; arquivo apagado →
+    `lines: []`, `done: true`. Sessão encerrada ou `stale` cujo `.jsonl` nunca virou `.gz` também
+    termina (`done: true` quando a página não veio cheia), senão o front faria polling para sempre. `.gz`
+    truncado ou corrompido dá `lines: []`, `done: true` (e o download manda o que deu para ler). O download é `application/x-ndjson` (descomprimido se `.gz`) com o
+    mesmo Bearer: até a PER-30 trazer o login com cookie, o front baixa com `fetch` + blob (nada de
+    token na query string). Links do Temporal UI usam `TEMPORAL_UI_URL` e o namespace do client.
+  - **Sem deploy coordenado:** nenhum workflow ou activity mudou.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
