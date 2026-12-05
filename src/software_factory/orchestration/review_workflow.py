@@ -2,12 +2,13 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, FailureError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
+    from software_factory.orchestration.event_reporting import record_event, record_failure
     from software_factory.orchestration.models import (
         OUTCOME_MERGED,
         OUTCOME_NO_PR,
@@ -18,6 +19,8 @@ with workflow.unsafe.imports_passed_through():
         BranchRequest,
         CommentRequest,
         CreateIssueRequest,
+        EventKind,
+        EventLevel,
         FollowUpIssue,
         HumanAnswer,
         MergeRequest,
@@ -181,6 +184,32 @@ class ReviewIssueWorkflow(SessionWorkflow):
 
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> ReviewResult:
+        try:
+            result = await self._run(issue)
+        except FailureError as error:
+            await record_failure(issue.issue_id, error)
+            raise
+        await self._record_outcome(issue, result)
+        return result
+
+    async def _record_outcome(self, issue: PlanIssueInput, result: ReviewResult) -> None:
+        # Parada e merge viram evento; o EventStore fecha junto a pergunta aberta do workflow.
+        if result.outcome == OUTCOME_STOPPED:
+            await record_event(
+                issue.issue_id,
+                EventKind.STOPPED,
+                EventLevel.INFO,
+                f"A issue saiu de {STATE_IN_REVIEW}; a review parou.",
+            )
+        elif result.outcome == OUTCOME_MERGED:
+            await record_event(
+                issue.issue_id,
+                EventKind.MERGED,
+                EventLevel.INFO,
+                f"Squash merge da PR {result.pr_url}",
+            )
+
+    async def _run(self, issue: PlanIssueInput) -> ReviewResult:
         still_in_review = await self._move(
             MoveIssueRequest(
                 issue.issue_id,

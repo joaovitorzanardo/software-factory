@@ -469,6 +469,15 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
     def count(self, fake: FakeReviewActivities, name: str) -> int:
         return fake.calls.count(name)
 
+    async def test_merge_records_merged_event(self) -> None:
+        fake = FakeReviewActivities()
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        merged = fake.events[-1]
+        self.assertEqual(merged.kind, "merged")
+        self.assertEqual(merged.level, "INFO")
+        self.assertIn(PR_URL, merged.text)
+
     async def test_approved_review_merges_and_moves_to_done(self) -> None:
         fake = FakeReviewActivities()
         result = await self.run_workflow(fake)

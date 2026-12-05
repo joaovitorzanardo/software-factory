@@ -725,6 +725,15 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         self.assertIn("generate_plan", fake.calls)
         self.assertNotIn("move_issue:In Progress", fake.calls)
 
+    async def test_plan_failure_records_error_event(self) -> None:
+        fake = FakeActivities(fail_plan=True)
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(fake)
+        failure = fake.events[-1]
+        self.assertEqual(failure.kind, "failure")
+        self.assertEqual(failure.level, "ERROR")
+        self.assertEqual(failure.activity, "generate_plan")
+
     async def test_kills_sandbox_on_commit_failure(self) -> None:
         fake = FakeActivities(fail_commit=True)
         with self.assertRaises(WorkflowFailureError):

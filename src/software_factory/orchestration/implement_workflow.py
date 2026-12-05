@@ -2,11 +2,13 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import FailureError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
+    from software_factory.orchestration.event_reporting import record_event, record_failure
     from software_factory.orchestration.models import (
         OUTCOME_NO_PLAN,
         OUTCOME_PR_OPENED,
@@ -16,6 +18,8 @@ with workflow.unsafe.imports_passed_through():
         STATE_IN_PROGRESS,
         STATE_IN_REVIEW,
         BranchRequest,
+        EventKind,
+        EventLevel,
         HumanAnswer,
         ImplementResult,
         MoveIssueRequest,
@@ -61,6 +65,25 @@ class ImplementIssueWorkflow(SessionWorkflow):
 
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> ImplementResult:
+        try:
+            result = await self._run(issue)
+        except FailureError as error:
+            await record_failure(issue.issue_id, error)
+            raise
+        await self._record_outcome(issue, result)
+        return result
+
+    async def _record_outcome(self, issue: PlanIssueInput, result: ImplementResult) -> None:
+        # Parada vira evento; o EventStore fecha junto a pergunta aberta do workflow.
+        if result.outcome == OUTCOME_STOPPED:
+            await record_event(
+                issue.issue_id,
+                EventKind.STOPPED,
+                EventLevel.INFO,
+                f"A issue saiu de {STATE_IN_PROGRESS}; a implementação parou.",
+            )
+
+    async def _run(self, issue: PlanIssueInput) -> ImplementResult:
         # Não move nada: confirma que segue em In Progress e valida os status usados adiante.
         still_in_progress = await self._move(
             MoveIssueRequest(

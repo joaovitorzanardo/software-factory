@@ -22,6 +22,7 @@ from tests.provider_fakes import ProviderState
 from software_factory.orchestration.models import (
     ExecutionEvent,
     OUTCOME_PR_OPENED,
+    OUTCOME_STOPPED,
     ConflictResolution,
     ResolveConflictsRequest,
     SyncResult,
@@ -1052,6 +1053,38 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
         self.assertIn("commit_implementation", fake.calls)
         self.assertNotIn("open_pull_request", fake.calls)
 
+    async def test_failure_records_error_event(self) -> None:
+        fake = FakeActivities(fail_commit=True)
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(fake)
+        failure = fake.events[-1]
+        self.assertEqual(failure.kind, "failure")
+        self.assertEqual(failure.level, "ERROR")
+        self.assertEqual(failure.activity, "commit_implementation")
+        self.assertIn("push falhou", failure.text)
+
+    async def test_answer_timeout_records_failure(self) -> None:
+        fake = FakeActivities(red_runs=1, analyses=[FixAnalysis("causa", question="?")])
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(fake)
+        failure = fake.events[-1]
+        self.assertEqual(failure.kind, "failure")
+        self.assertIsNone(failure.activity)
+        self.assertIn("sem resposta em 7 dias", failure.text)
+
+    async def test_question_closed_when_issue_leaves_state(self) -> None:
+        fake = FakeActivities(
+            target=BUDGET_TARGET, spends=[StageSpend(3.0)], stop_after_checks=0
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, OUTCOME_STOPPED)
+        question, stopped = fake.events
+        self.assertEqual(question.kind, "question")
+        self.assertEqual(stopped.kind, "stopped")
+        self.assertEqual(stopped.level, "INFO")
+        self.assertEqual(stopped.workflow_id, question.workflow_id)
+        self.assertIn("In Progress", stopped.text)
+
 
     # Sessão bloqueada (negativa de permissão ou correção sem progresso): pergunta no Linear e a
     # resposta dispara uma sessão só.
@@ -1578,6 +1611,23 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(fake.calls[-1], "post_comment")
         self.assertEqual(fake.calls.count("analyze_failure"), 1)
         self.assertNotIn("implement_fix", fake.calls)
+
+    async def test_cancelled_workflow_records_no_failure(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="record_event")
+            async def record_event(self, event: ExecutionEvent) -> None:
+                self.events.append(event)
+                # Cancela só depois de a pergunta estar gravada.
+                if event.kind == "question":
+                    started.set()
+
+        fake = Fake(red_runs=1, analyses=[FixAnalysis("causa", question="Qual banco?")])
+        error = await self.cancel_workflow(fake, started)
+        self.assertIsInstance(error.cause, CancelledError)
+        self.assertEqual([e.kind for e in fake.events if e.kind == "question"], ["question"])
+        self.assertNotIn("failure", [e.kind for e in fake.events])
 
     async def test_cancel_waits_for_commit_to_finish(self) -> None:
         started = asyncio.Event()
