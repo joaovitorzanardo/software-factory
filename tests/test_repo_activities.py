@@ -85,7 +85,7 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(on.target.confirm_sensitive_files)
         off = await self.resolve(project("https://github.com/acme/app"), confirm_sensitive_files=False)
         self.assertEqual(
-            off, RepoResolution(target=RepoTarget("acme/app", "pytest", confirm_sensitive_files=False))
+            off, RepoResolution(target=RepoTarget("acme/app", "pytest", confirm_sensitive_files=False, default_branch="main"))
         )
 
     async def test_split_limits_come_from_worker(self):
@@ -104,8 +104,12 @@ class TestResolveRepo(unittest.IsolatedAsyncioTestCase):
 
     async def test_resolves_from_project_link(self):
         result = await self.resolve(project("https://github.com/acme/app"))
-        self.assertEqual(result, RepoResolution(target=RepoTarget("acme/app", "pytest")))
+        self.assertEqual(result, RepoResolution(target=RepoTarget("acme/app", "pytest", default_branch="main")))
         self.assertEqual(self.requested, ["acme/app"])
+
+    async def test_target_carries_default_branch(self):
+        result = await self.resolve(project("https://github.com/acme/app"))
+        self.assertEqual(result.target.default_branch, "main")
 
     async def test_reads_config_from_default_branch(self):
         await self.resolve(project("https://github.com/acme/app"))

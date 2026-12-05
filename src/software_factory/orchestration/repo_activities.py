@@ -80,6 +80,7 @@ class RepoActivities:
             target=RepoTarget(
                 repo=repo,
                 test_command=test_command,
+                default_branch=default,
                 confirm_sensitive_files=self.confirm_sensitive_files,
                 split_limits=self.split_limits,
                 budget=self.budget,

@@ -35,7 +35,7 @@ class FakeGitHubClient:
         open_pull: dict[str, Any] | None = None,
         branch_error: Exception | None = None,
         pull: dict[str, Any] | None = None,
-        merge_result: tuple[bool, str] = (True, ""),
+        merge_result: tuple[bool, str] = (True, "abc"),
         merged_pull: dict[str, Any] | None = None,
         branch_exists: bool = True,
         merge_branches_result: str | None = "",
@@ -239,6 +239,16 @@ class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.merge(client), MergeResult(True))
         self.assertNotIn("merge_pull", self.names(client))
 
+    async def test_merge_returns_sha(self) -> None:
+        client = FakeGitHubClient(pull=self.merge_pull_data())
+        self.assertEqual(await self.merge(client), MergeResult(True, sha="abc"))
+
+    async def test_already_merged_returns_merge_commit_sha(self) -> None:
+        client = FakeGitHubClient(
+            pull=self.merge_pull_data(merged=True, state="closed", merge_commit_sha="def")
+        )
+        self.assertEqual((await self.merge(client)).sha, "def")
+
     async def test_merge_closed_without_merge(self) -> None:
         client = FakeGitHubClient(pull=self.merge_pull_data(state="closed"))
         self.assertEqual(await self.merge(client), MergeResult(False, reason="PR fechada sem merge"))
@@ -267,7 +277,7 @@ class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
 
     async def test_merge_squash_with_reviewed_sha(self) -> None:
         client = FakeGitHubClient(pull=self.merge_pull_data())
-        self.assertEqual(await self.merge(client), MergeResult(True))
+        self.assertEqual(await self.merge(client), MergeResult(True, sha="abc"))
         self.assertEqual(
             dict(client.calls)["merge_pull"],
             {"number": 7, "sha": "head123", "title": "ENG-12: Adicionar login (#7)"},
@@ -305,7 +315,7 @@ class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
     async def test_merge_records_issue_merge(self) -> None:
         client = FakeGitHubClient(pull=self.merge_pull_data())
         result, store = await self.merge_with_store(client)
-        self.assertEqual(result, MergeResult(True))
+        self.assertEqual(result, MergeResult(True, sha="abc"))
         self.assertEqual(self.merges(store), [("abc", "ENG-12")])
 
     async def test_already_merged_records_issue_merge(self) -> None:
@@ -340,7 +350,7 @@ class TestGitHubActivities(unittest.IsolatedAsyncioTestCase):
         client = FakeGitHubClient(pull=self.merge_pull_data())
         activities = github(client, token_store=store)
         result = await env.run(activities.merge_pull_request, self.merge_request())
-        self.assertEqual(result, MergeResult(True))
+        self.assertEqual(result, MergeResult(True, sha="abc"))
         self.assertEqual(calls, ["abc"])
 
     async def test_client_per_target_repo(self) -> None:

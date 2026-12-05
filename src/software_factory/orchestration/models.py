@@ -610,6 +610,8 @@ class MergeResult:
     merged: bool
     head_changed: bool = False
     reason: str = ""
+    # Sha do commit de squash na branch default (vazio se não mergeou ou não é conhecido).
+    sha: str = ""
 
 
 @dataclass(frozen=True)

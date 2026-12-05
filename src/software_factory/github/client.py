@@ -114,7 +114,9 @@ class GitHubClient:
         return response.json()["merge_base_commit"]["sha"]
 
     async def merge_pull(self, number: int, sha: str, title: str) -> tuple[bool, str]:
-        """Squash merge exigindo que o head seja `sha`. 405/409 → (False, mensagem do GitHub)."""
+        """Squash merge exigindo que o head seja `sha`.
+
+        Sucesso → (True, sha do commit de merge); 405/409 → (False, mensagem do GitHub)."""
         response = await self._send(
             "PUT",
             f"/repos/{self.repo}/pulls/{number}/merge",
@@ -123,7 +125,7 @@ class GitHubClient:
         if response.status_code in (405, 409):
             return False, self._message(response) or f"HTTP {response.status_code}"
         self._check(response)
-        return True, ""
+        return True, response.json()["sha"]
 
     async def merge_branches(self, base: str, head: str, message: str) -> str | None:
         """Merge de `head` em `base` feito no servidor (`POST /merges`).
