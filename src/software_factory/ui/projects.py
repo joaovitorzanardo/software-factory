@@ -5,6 +5,7 @@ As regras de negócio estão em `docs/superpowers/specs/2026-12-05-per-29-api-le
 
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from statistics import median
 
 from software_factory.orchestration.issue_view import (
     STATE_FAILED,
@@ -12,12 +13,13 @@ from software_factory.orchestration.issue_view import (
     STATE_RUNNING,
     STATE_WAITING,
 )
-from software_factory.orchestration.token_usage import TokenCounts
-from software_factory.ui.assemble import IssueItem, iso, select
+from software_factory.orchestration.token_usage import STAGE_LABELS, TokenCounts
+from software_factory.ui.assemble import IssueItem, iso, row_json, select
 from software_factory.ui.projects_reads import ProjectRow, SessionCost
-from software_factory.ui.reads import tokens_json
+from software_factory.ui.reads import parse_iso, tokens_json
 
 SERIES_DAYS = 7
+RECENT_LIMIT = 10
 _RUNNING_STATES = (STATE_RUNNING, STATE_WAITING)
 
 
@@ -180,3 +182,162 @@ def project_cards(
         )  # fmt: skip
     cards.sort(key=lambda card: (-card["tokens"]["total"], card["name"]))
     return cards
+
+
+def _median(values: Iterable[float | None]) -> float | None:
+    known = [value for value in values if value is not None]
+    return median(known) if known else None
+
+
+def _begin(item: IssueItem) -> datetime | None:
+    """Início da issue: `issues.started_at` ou, sem ele, o primeiro run do visibility."""
+    started = parse_iso(item.issue.started_at)
+    if started is not None:
+        return started
+    starts = [run.execution.started_at for run in item.runs]
+    return min(starts) if starts else None
+
+
+def _cycle_s(item: IssueItem, merged_at: datetime) -> float | None:
+    begin = _begin(item)
+    return (merged_at - begin).total_seconds() if begin is not None else None
+
+
+def _first_pass(items: list[IssueItem], first_tests: dict[str, str]) -> float | None:
+    tested = [item for item in items if item.issue_id in first_tests]
+    if not tested:
+        return None
+    return sum(1 for item in tested if first_tests[item.issue_id] == "passed") / len(tested)
+
+
+def _total_cost(item: IssueItem) -> float | None:
+    total = item.usage.usage.total if item.usage else None
+    return total.cost_usd if total else None
+
+
+def _stage_cost(item: IssueItem, stage: str) -> float | None:
+    usage = item.usage.usage.stages.get(stage) if item.usage else None
+    return usage.cost_usd if usage else None
+
+
+def _cost_per_merged(items: list[IssueItem]) -> float | None:
+    known = [cost for cost in (_total_cost(item) for item in items) if cost is not None]
+    return sum(known) / len(known) if known else None
+
+
+def _stage_time_s(item: IssueItem, stage: str, now: datetime) -> float | None:
+    """Soma das durações dos runs da etapa (run aberto conta até `now`); `None` sem run."""
+    runs = [run.execution for run in item.runs if run.execution.stage == stage]
+    if not runs:
+        return None
+    return sum(
+        ((run.closed_at or now) - run.started_at).total_seconds() for run in runs
+    )
+
+
+def _where_time_and_money_go(items: list[IssueItem], now: datetime) -> list[dict]:
+    costs = {
+        stage: [_stage_cost(item, stage) for item in items] for stage in STAGE_LABELS
+    }
+    totals = {stage: _known_sum(values) for stage, values in costs.items()}
+    overall = _known_sum(totals.values())
+    return [
+        {
+            "stage": stage,
+            "time_median_s": _median(_stage_time_s(item, stage, now) for item in items),
+            "cost_median_usd": _median(costs[stage]),
+            "cost_share": (totals[stage] or 0.0) / overall if overall else None,
+        }
+        for stage in STAGE_LABELS
+    ]
+
+
+def _github_url(repo: str | None) -> str | None:
+    return f"https://github.com/{repo}" if repo else None
+
+
+def project_detail(
+    project: ProjectRow,
+    items: list[IssueItem],
+    merges: dict[str, datetime],
+    first_tests: dict[str, str],
+    answers: dict[str, list[datetime]],
+    *,
+    start: datetime,
+    end: datetime,
+    now: datetime,
+) -> dict:
+    """Detalhe do projeto (sem o `up_next`, que a rota acrescenta). `items` são só os do projeto.
+    Sem item, só o cabeçalho vem preenchido."""
+    starts = [parse_iso(item.issue.started_at) for item in items]
+    starts = [value for value in starts if value is not None]
+    result = {
+        "header": {
+            "id": project.project_id,
+            "name": project.name,
+            "prefix": project.prefix,
+            "url": project.url,
+            "repo": project.repo,
+            "default_branch": project.default_branch,
+            "done": {
+                "merged": sum(1 for item in items if item.issue_id in merges),
+                "since": iso(min(starts)) if starts else None,
+            },
+        },
+        "empty": not items,
+        "performance": None,
+        "where_time_and_money_go": None,
+        "about": None,
+        "recent": None,
+    }
+    if not items:
+        return result
+
+    previous_start = start - (end - start)
+
+    def merged_in(low: datetime, high: datetime, inclusive: bool) -> list[IssueItem]:
+        return [
+            item
+            for item in items
+            if item.issue_id in merges
+            and low <= merges[item.issue_id]
+            and (merges[item.issue_id] <= high if inclusive else merges[item.issue_id] < high)
+        ]
+
+    def answered_in(low: datetime, high: datetime, inclusive: bool) -> int:
+        return sum(
+            1
+            for item in items
+            for when in answers.get(item.issue_id, ())
+            if low <= when and (when <= high if inclusive else when < high)
+        )
+
+    current = merged_in(start, end, True)
+    previous = merged_in(previous_start, start, False)
+
+    def pair(compute) -> dict:
+        return {"current": compute(current), "previous": compute(previous)}
+
+    result["performance"] = {
+        "merged": pair(len),
+        "cycle_time_median_s": pair(
+            lambda chosen: _median(_cycle_s(item, merges[item.issue_id]) for item in chosen)
+        ),
+        "first_pass_green": pair(lambda chosen: _first_pass(chosen, first_tests)),
+        "human_interventions": {
+            "current": answered_in(start, end, True),
+            "previous": answered_in(previous_start, start, False),
+        },
+        "cost_per_merged_usd": pair(_cost_per_merged),
+    }
+    result["where_time_and_money_go"] = _where_time_and_money_go(current, now)
+    result["about"] = {
+        "description": project.description,
+        "links": {"linear": project.url, "repo": _github_url(project.repo)},
+        "test_command": project.test_command,
+        "labels": list(project.trigger_labels),
+    }
+    far = datetime.min.replace(tzinfo=UTC)
+    recent = sorted(items, key=lambda item: item.updated_at or far, reverse=True)
+    result["recent"] = [row_json(item, now) for item in recent[:RECENT_LIMIT]]
+    return result

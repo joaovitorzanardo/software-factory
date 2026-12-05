@@ -1,8 +1,10 @@
 import unittest
 from datetime import UTC, datetime, timedelta
 
-from software_factory.orchestration.token_usage import TokenCounts
-from software_factory.ui.projects import cost_series, project_cards
+from software_factory.orchestration.token_usage import IssueUsage, StageUsage, TokenCounts
+from software_factory.ui.assemble import row_json
+from software_factory.ui.projects import cost_series, project_cards, project_detail
+from software_factory.ui.reads import UsageRow
 from software_factory.ui.projects_reads import ProjectRow, SessionCost
 from tests.test_ui_assemble import issue_run, item
 
@@ -172,6 +174,146 @@ class ProjectCardsTest(unittest.TestCase):
         self.assertEqual((card["running"], card["queued"], card["needs_you"]), (0, 0, False))
         self.assertIsNone(card["last_activity"])
         self.assertEqual([p["cost_usd"] for p in card["cost_series"]], [0.0] * 7)
+
+
+def stage_usage(value: float | None) -> StageUsage:
+    return StageUsage(TokenCounts(1, 0, 0, 0), value, ("claude",), (), 1, False)
+
+
+def usage(**stages: float | None) -> UsageRow:
+    by_stage = {stage: stage_usage(value) for stage, value in stages.items()}
+    known = [value for value in stages.values() if value is not None]
+    total = stage_usage(sum(known) if known else None)
+    return UsageRow(IssueUsage(by_stage, total), {"claude": len(stages)}, 0, {}, None)
+
+
+DETAIL_PROJECT = ProjectRow(
+    "p1", "Projeto X", "PER", "Descrição", "https://linear.app/x/project/p1", "o/r", "main",
+    "make test", ("bug", "feature"),
+)  # fmt: skip
+
+
+def detail(items=(), merges=None, first_tests=None, answers=None, project=DETAIL_PROJECT):
+    return project_detail(
+        project, list(items), merges or {}, first_tests or {}, answers or {},
+        start=START, end=END, now=NOW,
+    )  # fmt: skip
+
+
+class ProjectDetailTest(unittest.TestCase):
+    def test_vazio(self) -> None:
+        result = detail()
+        self.assertTrue(result["empty"])
+        self.assertEqual(
+            result["header"],
+            {
+                "id": "p1", "name": "Projeto X", "prefix": "PER",
+                "url": "https://linear.app/x/project/p1", "repo": "o/r", "default_branch": "main",
+                "done": {"merged": 0, "since": None},
+            },
+        )  # fmt: skip
+        for key in ("performance", "where_time_and_money_go", "about", "recent"):
+            self.assertIsNone(result[key], key)
+        self.assertNotIn("up_next", result)
+
+    def test_cabecalho(self) -> None:
+        items = [
+            item("a", started_at="2026-10-01T00:00:00+00:00", project_id="p1"),
+            item("b", started_at="2026-11-01T00:00:00+00:00", project_id="p1"),
+        ]
+        result = detail(items, merges={"a": NOW - timedelta(days=365)})
+        self.assertFalse(result["empty"])
+        self.assertEqual(
+            result["header"]["done"], {"merged": 1, "since": "2026-10-01T00:00:00+00:00"}
+        )
+
+    def test_desempenho(self) -> None:
+        a = item("a", started_at=days_ago(3).isoformat(), project_id="p1")
+        a.usage = usage(implement=2.0)
+        b = item("b", started_at=days_ago(6).isoformat(), project_id="p1")
+        b.usage = usage(implement=None)
+        c = item("c", started_at=days_ago(12).isoformat(), project_id="p1")
+        c.usage = usage(implement=5.0)
+        merges = {"a": days_ago(1), "b": days_ago(2), "c": days_ago(10)}
+        perf = detail([a, b, c], merges, {"a": "passed", "b": "failed", "c": "passed"})["performance"]
+        self.assertEqual(perf["merged"], {"current": 2, "previous": 1})
+        self.assertEqual(perf["cycle_time_median_s"]["current"], 3 * 86400.0)
+        self.assertEqual(perf["cycle_time_median_s"]["previous"], 2 * 86400.0)
+        self.assertEqual(perf["first_pass_green"], {"current": 0.5, "previous": 1.0})
+        self.assertEqual(perf["cost_per_merged_usd"], {"current": 2.0, "previous": 5.0})
+
+    def test_ciclo_sem_started_at_usa_primeiro_run(self) -> None:
+        runs = [
+            issue_run("a", stage="implement", start=days_ago(3)),
+            issue_run("a", stage="plan", start=days_ago(6)),
+        ]
+        a = item("a", runs, project_id="p1")
+        perf = detail([a], {"a": days_ago(1)})["performance"]
+        self.assertEqual(perf["cycle_time_median_s"]["current"], 5 * 86400.0)
+        perf = detail([item("b", project_id="p1")], {"b": days_ago(1)})["performance"]
+        self.assertIsNone(perf["cycle_time_median_s"]["current"])
+        self.assertIsNone(perf["cycle_time_median_s"]["previous"])
+
+    def test_first_pass_sem_teste(self) -> None:
+        perf = detail([item("a", project_id="p1")], {"a": days_ago(1)})["performance"]
+        self.assertIsNone(perf["first_pass_green"]["current"])
+        self.assertIsNone(perf["cost_per_merged_usd"]["current"])
+
+    def test_intervencoes(self) -> None:
+        items = [item("a", project_id="p1"), item("b", project_id="p1")]
+        answers = {"a": [days_ago(1)], "b": [days_ago(9)], "z": [days_ago(1)]}
+        perf = detail(items, answers=answers)["performance"]
+        self.assertEqual(perf["human_interventions"], {"current": 1, "previous": 1})
+        self.assertEqual(perf["merged"], {"current": 0, "previous": 0})
+
+    def test_onde_vai_o_tempo(self) -> None:
+        a = item("a", [issue_run("a", start=days_ago(3), close=days_ago(3) + timedelta(hours=1))],
+                 project_id="p1")  # fmt: skip
+        a.usage = usage(plan=1.0, implement=1.0)
+        b = item("b", [issue_run("b", start=days_ago(4), close=days_ago(4) + timedelta(hours=3))],
+                 project_id="p1")  # fmt: skip
+        b.usage = usage(plan=1.0, implement=3.0)
+        rows = detail([a, b], {"a": days_ago(1), "b": days_ago(1)})["where_time_and_money_go"]
+        self.assertEqual([row["stage"] for row in rows], ["plan", "implement", "review"])
+        by_stage = {row["stage"]: row for row in rows}
+        self.assertEqual(by_stage["implement"]["time_median_s"], 7200.0)
+        self.assertEqual(by_stage["implement"]["cost_median_usd"], 2.0)
+        self.assertAlmostEqual(by_stage["implement"]["cost_share"], 4 / 6)
+        self.assertAlmostEqual(by_stage["plan"]["cost_share"], 2 / 6)
+        self.assertIsNone(by_stage["plan"]["time_median_s"])
+        self.assertEqual(
+            by_stage["review"],
+            {"stage": "review", "time_median_s": None, "cost_median_usd": None, "cost_share": 0.0},
+        )
+
+    def test_onde_vai_o_tempo_run_aberto(self) -> None:
+        a = item("a", [issue_run("a", status="running", start=NOW - timedelta(hours=2))],
+                 project_id="p1")  # fmt: skip
+        rows = detail([a], {"a": days_ago(1)})["where_time_and_money_go"]
+        self.assertEqual(rows[1]["time_median_s"], 7200.0)
+        self.assertIsNone(rows[1]["cost_share"])
+
+    def test_about(self) -> None:
+        about = detail([item("a", project_id="p1")])["about"]
+        self.assertEqual(
+            about,
+            {
+                "description": "Descrição",
+                "links": {"linear": "https://linear.app/x/project/p1", "repo": "https://github.com/o/r"},
+                "test_command": "make test",
+                "labels": ["bug", "feature"],
+            },
+        )
+        bare = detail([item("a", project_id="p1")], project=ProjectRow("p1", "P"))["about"]
+        self.assertEqual(bare["links"], {"linear": None, "repo": None})
+        self.assertEqual(bare["labels"], [])
+
+    def test_recentes(self) -> None:
+        items = [item(f"i{n}", updated_at=days_ago(n), project_id="p1") for n in range(12)]
+        recent = detail(items)["recent"]
+        self.assertEqual(len(recent), 10)
+        self.assertEqual(recent[0], row_json(items[0], NOW))
+        self.assertEqual([r["issue_id"] for r in recent], [f"i{n}" for n in range(10)])
 
 
 if __name__ == "__main__":
