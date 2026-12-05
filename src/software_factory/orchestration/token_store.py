@@ -77,7 +77,9 @@ class ReviewRoundRecord:
 
 
 @dataclass
-class _Row:
+class SessionRow:
+    """Uma sessão já lida do banco; `aggregate_sessions` soma uma lista delas (também usado pela UI)."""
+
     tokens: TokenCounts
     cost_usd: float | None
     complete: bool
@@ -85,7 +87,7 @@ class _Row:
     provider: str
 
 
-def _aggregate(rows: list[_Row]) -> StageUsage:
+def aggregate_sessions(rows: list[SessionRow]) -> StageUsage:
     tokens = sum((row.tokens for row in rows), TokenCounts())
     costs = [row.cost_usd for row in rows if row.cost_usd is not None]
     by_provider: dict[str, list[WindowSample]] = {}
@@ -178,7 +180,7 @@ class TokenStore:
                 (issue_id, identifier, recorded_at),
             )
 
-    def _rows(self, where: str, params: tuple) -> dict[str, list[_Row]]:
+    def _rows(self, where: str, params: tuple) -> dict[str, list[SessionRow]]:
         """Sessões (com as janelas) que casam `where` (sobre `sessions s`), agrupadas por etapa."""
         with closing(connect(self._path)) as conn:
             sessions = conn.execute(
@@ -196,9 +198,9 @@ class TokenStore:
         by_key: dict[str, list[WindowSample]] = {}
         for key, resets_at, first, last in windows:
             by_key.setdefault(key, []).append(WindowSample(resets_at, first, last))
-        by_stage: dict[str, list[_Row]] = {}
+        by_stage: dict[str, list[SessionRow]] = {}
         for key, stage, complete, inp, out, cache_creation, cache_read, cost, provider in sessions:
-            row = _Row(
+            row = SessionRow(
                 TokenCounts(inp, out, cache_creation, cache_read),
                 cost,
                 bool(complete),
@@ -211,10 +213,10 @@ class TokenStore:
     def issue_usage(self, issue_id: str) -> IssueUsage:
         by_stage = self._rows("s.issue_id = ?", (issue_id,))
         stages = {
-            stage: _aggregate(by_stage[stage]) for stage in STAGE_LABELS if stage in by_stage
+            stage: aggregate_sessions(by_stage[stage]) for stage in STAGE_LABELS if stage in by_stage
         }
         everything = [row for rows in by_stage.values() for row in rows]
-        return IssueUsage(stages, _aggregate(everything) if everything else None)
+        return IssueUsage(stages, aggregate_sessions(everything) if everything else None)
 
     def run_usage(self, workflow_id: str, run_id: str) -> StageUsage | None:
         """Uso de uma execução de workflow (orçamento da PER-49); None sem sessões. A fatia da
@@ -231,7 +233,7 @@ class TokenStore:
             if share is not None:
                 by_provider[row.provider] = by_provider.get(row.provider, 0.0) + share
         shares = tuple((p, by_provider[p]) for p in order_providers(by_provider))
-        return dataclasses.replace(_aggregate(everything), shares=shares)
+        return dataclasses.replace(aggregate_sessions(everything), shares=shares)
 
     def latest_window(self, provider: str, now: datetime) -> WindowSample | None:
         """Última amostra da janela de 5h do provedor (maior `resets_at`, depois maior utilização);

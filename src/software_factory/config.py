@@ -108,6 +108,8 @@ class Settings:
     token_usage_db: str = "token_usage.db"
     # FACTORY_LOG_DIR: logs das sessões que a UI lê (`orchestration/log_reader.py`).
     log_dir: str = "session-logs"
+    # TEMPORAL_UI_URL: base dos links para o Temporal UI na API de leitura da UI (PER-29).
+    temporal_ui_url: str = "http://localhost:8233"
     codex_model: str = "gpt-6.2-sol"
     # Modelo por tipo de sessão (CLAUDE_MODELS/CODEX_MODELS); tipo fora do mapa = padrão.
     claude_models: dict[SessionKind, str] = field(default_factory=dict)
@@ -133,6 +135,7 @@ class Settings:
             credentials_key=os.environ.get("FACTORY_CREDENTIALS_KEY") or None,
             token_usage_db=token_usage_db,
             log_dir=os.environ.get("FACTORY_LOG_DIR") or default_log_dir(token_usage_db),
+            temporal_ui_url=os.environ.get("TEMPORAL_UI_URL") or "http://localhost:8233",
             codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
             claude_models=parse_model_map("CLAUDE_MODELS", os.environ.get("CLAUDE_MODELS")),
             codex_models=parse_model_map("CODEX_MODELS", os.environ.get("CODEX_MODELS")),

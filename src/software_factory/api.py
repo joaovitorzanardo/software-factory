@@ -13,6 +13,8 @@ from software_factory.linear.webhook import router as linear_router
 from software_factory.orchestration.models import ReconcileInput
 from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.providers.http_api import ProvidersBackend, build_router
+from software_factory.ui.http_api import UiBackend
+from software_factory.ui.http_api import build_router as build_ui_router
 from software_factory.orchestration.reconcile_workflow import (
     RECONCILE_WORKFLOW_ID,
     ReconcileIssuesWorkflow,
@@ -43,6 +45,7 @@ def create_app(
     temporal_client: Any = None,
     providers_backend: ProvidersBackend | None = None,
     webhook_store: WebhookStore | None = None,
+    ui_backend: UiBackend | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     # Montado já aqui: credencial do ambiente inválida (CODEX_AUTH_FILE) falha na subida.
@@ -63,6 +66,14 @@ def create_app(
     app.include_router(linear_router)
     if settings.api_token and providers_backend is not None:
         app.include_router(build_router(settings.api_token, providers_backend))
+    if settings.api_token:
+        ui_backend = ui_backend or UiBackend(
+            db_path=settings.token_usage_db,
+            log_dir=settings.log_dir,
+            temporal_ui_url=settings.temporal_ui_url,
+            webhook_store=app.state.webhook_store,
+        )
+        app.include_router(build_ui_router(settings.api_token, ui_backend))
 
     @app.get("/health")
     def health() -> dict[str, str]:

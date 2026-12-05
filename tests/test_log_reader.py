@@ -40,6 +40,39 @@ class ReadLogTest(unittest.TestCase):
         with open(self.path, "a", encoding="utf-8") as fh:
             fh.write(text)
 
+    def test_limit_corta_e_continua(self):
+        self.write("".join(line(i) for i in range(5)))
+        first = read_log(self.log_dir, self.path, limit=2)
+        self.assertEqual(texts(first), ["0", "1"])
+        self.assertEqual(first.next_offset, len((line(0) + line(1)).encode()))
+        second = read_log(self.log_dir, self.path, first.next_offset, limit=2)
+        self.assertEqual(texts(second), ["2", "3"])
+        third = read_log(self.log_dir, self.path, second.next_offset, limit=2)
+        self.assertEqual(texts(third), ["4"])
+        self.assertFalse(third.done)
+
+    def test_limit_conta_so_linhas_validas(self):
+        self.write(line(0) + "lixo\n" + line(1) + line(2))
+        chunk = read_log(self.log_dir, self.path, limit=2)
+        self.assertEqual(texts(chunk), ["0", "1"])
+        rest = read_log(self.log_dir, self.path, chunk.next_offset, limit=2)
+        self.assertEqual(texts(rest), ["2"])
+
+    def test_limit_no_gz_done_so_no_fim(self):
+        self.write("".join(line(i) for i in range(3)))
+        gzip_and_unlink(self.path)
+        first = read_log(self.log_dir, self.path, limit=2)
+        self.assertEqual(texts(first), ["0", "1"])
+        self.assertFalse(first.done)
+        second = read_log(self.log_dir, self.path, first.next_offset, limit=2)
+        self.assertEqual(texts(second), ["2"])
+        self.assertTrue(second.done)
+
+    def test_limit_no_gz_exato_fecha(self):
+        self.write("".join(line(i) for i in range(2)))
+        gzip_and_unlink(self.path)
+        self.assertTrue(read_log(self.log_dir, self.path, limit=2).done)
+
     def test_partial_last_line_is_held_back(self):
         self.write(line(1) + '{"ts": "t", "lev')
         chunk = read_log(self.log_dir, self.path)

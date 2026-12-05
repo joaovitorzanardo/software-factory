@@ -36,23 +36,33 @@ def _skip(fh: BinaryIO, offset: int) -> None:
         remaining -= len(data)
 
 
-def _parse(data: bytes, offset: int) -> tuple[list[dict[str, Any]], int]:
-    end = data.rfind(b"\n")
-    if end < 0:
-        return [], offset
+def _parse(
+    data: bytes, offset: int, limit: int | None = None
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Linhas completas de `data` (no máximo `limit` válidas), o offset logo depois da última linha
+    consumida e se sobrou linha completa sem ler."""
     lines: list[dict[str, Any]] = []
-    for raw in data[: end + 1].decode("utf-8", errors="replace").splitlines():
+    position = 0
+    while limit is None or len(lines) < limit:
+        end = data.find(b"\n", position)
+        if end < 0:
+            break
+        raw = data[position:end].decode("utf-8", errors="replace")
+        position = end + 1
         try:
             entry = json.loads(raw)
         except ValueError:
             continue
         if isinstance(entry, dict):
             lines.append(entry)
-    return lines, offset + end + 1
+    return lines, offset + position, data.find(b"\n", position) >= 0
 
 
-def read_log(log_dir: str, path: str, offset: int = 0) -> LogChunk:
-    """Linhas completas do log a partir de `offset` (bytes). Caminho fora de `log_dir` levanta `ValueError`."""
+def read_log(log_dir: str, path: str, offset: int = 0, limit: int | None = None) -> LogChunk:
+    """Linhas completas do log a partir de `offset` (bytes). Caminho fora de `log_dir` levanta `ValueError`.
+
+    Com `limit`, devolve no máximo `limit` linhas; `next_offset` fica logo depois da última e, no
+    `.gz`, `done` só é `True` quando não sobrou linha completa."""
     if offset < 0:
         raise ValueError(f"offset negativo: {offset}")
     root = Path(log_dir).resolve()
@@ -65,14 +75,14 @@ def read_log(log_dir: str, path: str, offset: int = 0) -> LogChunk:
         try:
             with open(base, "rb") as fh:
                 fh.seek(offset)
-                lines, next_offset = _parse(fh.read(), offset)
+                lines, next_offset, _ = _parse(fh.read(), offset, limit)
             return LogChunk(lines, next_offset, False)
         except FileNotFoundError:
             pass  # o worker já trocou pelo `.gz` (ou o log não existe)
     try:
         with gzip.open(gz, "rb") as fh:
             _skip(fh, offset)
-            lines, next_offset = _parse(fh.read(), offset)
+            lines, next_offset, more = _parse(fh.read(), offset, limit)
     except FileNotFoundError:
         return LogChunk([], offset, True)
-    return LogChunk(lines, next_offset, True)
+    return LogChunk(lines, next_offset, not more)
