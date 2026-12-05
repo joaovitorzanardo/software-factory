@@ -1,0 +1,267 @@
+"""Montagem pura das respostas da API da UI (PER-29): junta as issues do SQLite com o estado
+derivado do visibility, filtra, ordena, pagina e monta o JSON. Sem I/O."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+
+from software_factory.orchestration.issue_view import (
+    STAGE_ORDER,
+    STATE_RUNNING,
+    STATE_WAITING,
+    STEP_NOT_STARTED,
+    IssueView,
+    derive_issue_view,
+)
+from software_factory.orchestration.review_workflow import MAX_REVIEW_ROUNDS
+from software_factory.orchestration.sessions import MAX_FIX_ATTEMPTS
+from software_factory.orchestration.token_usage import (
+    STAGE_IMPLEMENT,
+    STAGE_LABELS,
+    STAGE_REVIEW,
+    TokenCounts,
+)
+from software_factory.ui.reads import IssueRow, UsageRow, parse_iso, tokens_json
+from software_factory.ui.temporal_reads import IssueRun
+
+PERIODS = ("today", "week", "14d", "range")
+_ATTEMPT_LIMITS = {STAGE_IMPLEMENT: MAX_FIX_ATTEMPTS, STAGE_REVIEW: MAX_REVIEW_ROUNDS}
+_ACTIVE_STATES = (STATE_RUNNING, STATE_WAITING)
+
+
+def iso(value: datetime | None) -> str | None:
+    return value.astimezone(UTC).isoformat() if value is not None else None
+
+
+@dataclass
+class IssueItem:
+    issue_id: str
+    issue: IssueRow
+    view: IssueView | None
+    usage: UsageRow | None
+    runs: list[IssueRun]
+    updated_at: datetime | None
+    question: dict | None
+    failure: dict | None
+    last_test: dict | None
+
+
+def _latest(values: Iterable[datetime | None]) -> datetime | None:
+    present = [value for value in values if value is not None]
+    return max(present) if present else None
+
+
+def build_items(
+    issues: dict[str, IssueRow],
+    usage: dict[str, UsageRow],
+    runs: dict[str, list[IssueRun]],
+    activity: dict[str, str],
+    questions: list[dict],
+    failures: dict[str, dict],
+    tests: dict[str, dict],
+    now: datetime,
+) -> list[IssueItem]:
+    """Uma entrada por issue que aparece em qualquer fonte; o estado sai dos runs."""
+    question_by_issue: dict[str, dict] = {}
+    for question in questions:  # mais antigas primeiro: fica a mais recente
+        question_by_issue[question["issue_id"]] = question
+    ids = dict.fromkeys(
+        [*issues, *usage, *runs, *activity, *question_by_issue, *failures, *tests]
+    )
+    items: list[IssueItem] = []
+    for issue_id in ids:
+        issue_runs = runs.get(issue_id, [])
+        row = usage.get(issue_id)
+        issue = issues.get(issue_id) or IssueRow(issue_id, issue_id)
+        question = question_by_issue.get(issue_id)
+        times: list[datetime | None] = []
+        for run in issue_runs:
+            times += [run.execution.started_at, run.execution.closed_at]
+        times += [
+            parse_iso(row.last_at if row else None),
+            parse_iso(activity.get(issue_id)),
+            parse_iso(issue.updated_at),
+            parse_iso(question["created_at"] if question else None),
+        ]
+        view = derive_issue_view([run.execution for run in issue_runs], now) if issue_runs else None
+        items.append(
+            IssueItem(
+                issue_id=issue_id,
+                issue=issue,
+                view=view,
+                usage=row,
+                runs=issue_runs,
+                updated_at=_latest(times),
+                question=question,
+                failure=failures.get(issue_id),
+                last_test=tests.get(issue_id),
+            )
+        )
+    return items
+
+
+def _date(value: str | None, name: str) -> date:
+    if not value:
+        raise ValueError(f"period=range exige {name}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{name} deve ser uma data YYYY-MM-DD") from None
+
+
+def parse_period(
+    period: str, from_: str | None, to: str | None, now: datetime
+) -> tuple[datetime, datetime]:
+    """Início e fim do período (UTC). `range` vai de `from` 00:00 a `to` 23:59:59.999."""
+    if period == "today":
+        return datetime.combine(now.astimezone(UTC).date(), time(), UTC), now
+    if period == "week":
+        return now - timedelta(days=7), now
+    if period == "14d":
+        return now - timedelta(days=14), now
+    if period == "range":
+        start = datetime.combine(_date(from_, "from"), time(), UTC)
+        end = datetime.combine(_date(to, "to"), time(23, 59, 59, 999000), UTC)
+        if end < start:
+            raise ValueError("to anterior a from")
+        return start, end
+    raise ValueError(f"period deve ser um de {', '.join(PERIODS)}")
+
+
+def select(
+    items: Iterable[IssueItem],
+    start: datetime,
+    end: datetime,
+    states: frozenset[str] | None,
+    type_: str | None,
+) -> list[IssueItem]:
+    """Itens com a última atualização no período, no estado e no tipo pedidos; os atualizados
+    mais recentemente primeiro."""
+    chosen = [
+        item
+        for item in items
+        if item.updated_at is not None
+        and start <= item.updated_at <= end
+        and (states is None or (item.view is not None and item.view.state in states))
+        and (type_ is None or (item.issue.type or "").casefold() == type_.casefold())
+    ]
+    chosen.sort(key=lambda item: item.updated_at, reverse=True)
+    return chosen
+
+
+def paginate(items: list[IssueItem], page: int, page_size: int) -> list[IssueItem]:
+    start = (page - 1) * page_size
+    return items[start : start + page_size]
+
+
+def _usage_tokens(row: UsageRow | None) -> dict:
+    total = row.usage.total if row else None
+    if total is None:
+        return tokens_json(TokenCounts(), None)
+    return tokens_json(total.tokens, total.cost_usd)
+
+
+def _steps(view: IssueView | None) -> list[dict]:
+    if view is None:
+        return [
+            {
+                "stage": stage,
+                "status": STEP_NOT_STARTED,
+                "duration_s": None,
+                "attempt": None,
+                "attempt_limit": _ATTEMPT_LIMITS.get(stage),
+            }
+            for stage in STAGE_ORDER
+        ]
+    return [
+        {
+            "stage": step.stage,
+            "status": step.status,
+            "duration_s": step.duration.total_seconds() if step.duration is not None else None,
+            "attempt": step.attempt,
+            "attempt_limit": step.attempt_limit,
+        }
+        for step in view.steps
+    ]
+
+
+def project_json(issue: IssueRow) -> dict | None:
+    return {"id": issue.project_id, "name": issue.project_name} if issue.project_id else None
+
+
+def row_json(item: IssueItem, now: datetime) -> dict:
+    """Linha da lista de Executions."""
+    issue = item.issue
+    return {
+        "identifier": issue.identifier,
+        "issue_id": item.issue_id,
+        "title": issue.title,
+        "url": issue.url,
+        "project": project_json(issue),
+        "type": issue.type,
+        "state": item.view.state if item.view else None,
+        "stage": item.view.stage if item.view else None,
+        "steps": _steps(item.view),
+        "tokens": _usage_tokens(item.usage),
+        "updated_at": iso(item.updated_at),
+    }
+
+
+def _status_block(view: IssueView | None) -> dict | None:
+    if view is None:
+        return None
+    return {
+        "hint": {"action": view.hint.action, "move_to": view.hint.move_to},
+        "waiting_reason": view.waiting_reason or None,
+        "outcome": view.outcome or None,
+        "activity": (view.activity or None) if view.state in _ACTIVE_STATES else None,
+        "temporal_status": view.temporal_status,
+    }
+
+
+def _stages(row: UsageRow | None) -> dict:
+    result = {}
+    for stage in STAGE_LABELS:
+        usage = row.usage.stages.get(stage) if row else None
+        result[stage] = {
+            "tokens": tokens_json(usage.tokens, usage.cost_usd) if usage else tokens_json(TokenCounts(), None),
+            "round": row.rounds.get(stage) if row else None,
+        }
+    return result
+
+
+def _links(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict:
+    issue = item.issue
+    compare = None
+    if issue.repo and issue.default_branch and issue.branch:
+        compare = f"https://github.com/{issue.repo}/compare/{issue.default_branch}...{issue.branch}"
+    temporal = None
+    if item.runs:
+        latest = max(item.runs, key=lambda run: run.execution.started_at)
+        temporal = f"{temporal_ui_url.rstrip('/')}/namespaces/{namespace}/workflows/{latest.workflow_id}"
+    return {"linear": issue.url, "pr": issue.pr_url, "compare": compare, "temporal": temporal}
+
+
+def expanded_json(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict:
+    """Campos da linha expandida (vão junto da linha, sem uma segunda chamada)."""
+    issue = item.issue
+    question = item.question
+    failure = item.failure
+    test = item.last_test
+    return {
+        "stages": _stages(item.usage),
+        "status_block": _status_block(item.view),
+        "question": {
+            key: question.get(key)
+            for key in ("text", "reason", "created_at", "expires_at", "comment_id")
+        } if question else None,
+        "failure": {"text": failure.get("text"), "created_at": failure.get("created_at")}
+        if failure else None,
+        "branch": issue.branch,
+        "last_test": {
+            key: test.get(key) for key in ("status", "failing_count", "failure_summary", "finished_at")
+        } if test else None,
+        "pr": {"number": issue.pr_number, "url": issue.pr_url, "state": issue.pr_state}
+        if issue.pr_url or issue.pr_number else None,
+        "links": _links(item, temporal_ui_url, namespace),
+    }  # fmt: skip

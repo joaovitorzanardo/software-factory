@@ -13,7 +13,23 @@ from software_factory.orchestration.metadata_store import MetadataStore
 from software_factory.orchestration.token_usage import WindowSample
 from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.ui.http_api import UiBackend
-from tests.ui_fixtures import FakeVisibilityClient, record_sessions, session_record
+from temporalio.client import WorkflowExecutionStatus
+
+from tests.ui_fixtures import (
+    FakeVisibilityClient,
+    fake_execution,
+    issue_snapshot,
+    record_sessions,
+    seed,
+    session_record,
+)
+
+RUNNING = WorkflowExecutionStatus.RUNNING
+COMPLETED = WorkflowExecutionStatus.COMPLETED
+
+
+def ago(**delta) -> datetime:
+    return NOW - timedelta(**delta)
 
 TOKEN = "t" * 32
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -133,6 +149,130 @@ class HealthTest(UiApiTestCase):
     def test_health_temporal_fora(self) -> None:
         self.temporal = FakeVisibilityClient(error=rpc_error())
         self.assertEqual(self.get("/api/health")["temporal"], "unreachable")
+
+
+class ExecutionsTest(UiApiTestCase):
+    def seed_two(self) -> None:
+        seed(
+            self.db,
+            issues=[
+                issue_snapshot("a", "PER-1", "Primeira", now=ago(days=3).isoformat()),
+                issue_snapshot("b", "PER-2", "Segunda", type="bug", now=ago(days=3).isoformat()),
+            ],
+            sessions=[
+                session_record("s1", "a", recorded_at=ago(hours=1).isoformat(), cost_usd=0.5),
+                session_record("s2", "b", recorded_at=ago(hours=5).isoformat(), cost_usd=None),
+            ],
+        )
+        self.temporal = FakeVisibilityClient(
+            [
+                fake_execution("implement-issue-a", "r1", RUNNING, ago(hours=2), stage="implement",
+                               activity="implement_issue"),
+                fake_execution("review-issue-b", "r2", COMPLETED, ago(hours=6), ago(hours=4),
+                               stage="review", outcome="failed"),
+            ]
+        )
+
+    def test_lista(self) -> None:
+        self.seed_two()
+        data = self.get("/api/executions")
+        self.assertEqual((data["total"], data["page"], data["page_size"]), (2, 1, 25))
+        self.assertTrue(data["temporal_available"])
+        self.assertFalse(data["truncated"])
+        first, second = data["items"]
+        self.assertEqual((first["identifier"], first["state"]), ("PER-1", "running"))
+        self.assertEqual(first["tokens"]["cost_usd"], 0.5)
+        self.assertIsNone(second["tokens"]["cost_usd"])
+        self.assertEqual(second["state"], "failed")
+        self.assertEqual(first["links"]["temporal"], "http://ui:8233/namespaces/default/workflows/implement-issue-a")
+        self.assertEqual(first["status_block"]["activity"], "implement_issue")
+
+    def test_filtro_failed(self) -> None:
+        self.seed_two()
+        data = self.get("/api/executions", state="failed")
+        self.assertEqual([i["identifier"] for i in data["items"]], ["PER-2"])
+        data = self.client().get("/api/executions?state=failed&state=running", headers=AUTH).json()
+        self.assertEqual(data["total"], 2)
+
+    def test_filtro_tipo(self) -> None:
+        self.seed_two()
+        self.assertEqual([i["identifier"] for i in self.get("/api/executions", type="BUG")["items"]], ["PER-2"])
+
+    def test_paginacao(self) -> None:
+        self.seed_two()
+        data = self.get("/api/executions", page=2, page_size=1)
+        self.assertEqual([i["identifier"] for i in data["items"]], ["PER-2"])
+        self.assertEqual(data["total"], 2)
+
+    def test_periodo(self) -> None:
+        seed(self.db, sessions=[session_record("s1", "a", recorded_at=ago(days=10).isoformat())])
+        self.assertEqual(self.get("/api/executions")["total"], 0)
+        self.assertEqual(self.get("/api/executions", period="14d")["total"], 1)
+        self.assertEqual(
+            self.get("/api/executions", period="range", **{"from": "2026-11-25", "to": "2026-11-25"})["total"], 1
+        )
+
+    def test_temporal_fora(self) -> None:
+        self.seed_two()
+        self.temporal = FakeVisibilityClient(error=rpc_error())
+        data = self.get("/api/executions")
+        self.assertFalse(data["temporal_available"])
+        self.assertEqual(data["total"], 2)
+        self.assertEqual({i["state"] for i in data["items"]}, {None})
+
+    def test_issue_sem_metadado_aparece(self) -> None:
+        seed(self.db, sessions=[session_record("s1", "orfa", recorded_at=ago(hours=1).isoformat())])
+        (row,) = self.get("/api/executions")["items"]
+        self.assertEqual((row["identifier"], row["issue_id"], row["title"]), ("orfa", "orfa", None))
+
+    def test_issue_fora_da_retencao(self) -> None:
+        seed(self.db, issues=[issue_snapshot("a", "PER-1", now=ago(hours=1).isoformat())])
+        (row,) = self.get("/api/executions")["items"]
+        self.assertIsNone(row["state"])
+        self.assertTrue(any("'plan-issue-a'" in q for q in self.temporal.queries))
+
+    def test_parametros_invalidos(self) -> None:
+        client = self.client()
+        for query in ("page=0", "page_size=101", "period=range", "period=range&from=2026-11-01",
+                      "state=xyz", "period=mes"):
+            with self.subTest(query):
+                self.assertEqual(client.get(f"/api/executions?{query}", headers=AUTH).status_code, 422)
+
+    def test_sem_banco(self) -> None:
+        data = self.get("/api/executions")
+        self.assertEqual((data["items"], data["total"]), ([], 0))
+        self.assertFalse(os.path.exists(self.db))
+
+
+class SearchTest(UiApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        seed(self.db, issues=[issue_snapshot("a", "PER-1", "Login"), issue_snapshot("b", "PER-2", "Outra")])
+        self.temporal = FakeVisibilityClient(
+            [fake_execution("plan-issue-a", "r1", RUNNING, ago(hours=1), stage="plan")]
+        )
+
+    def test_search(self) -> None:
+        self.assertEqual(
+            self.get("/api/search", q="login"),
+            {"items": [{"identifier": "PER-1", "title": "Login", "project": {"id": "p1", "name": "Proj"},
+                        "state": "running"}]},
+        )
+        self.assertIsNone(self.get("/api/search", q="PER-2")["items"][0]["state"])
+
+    def test_search_temporal_fora(self) -> None:
+        self.temporal = FakeVisibilityClient(error=rpc_error())
+        self.assertIsNone(self.get("/api/search", q="login")["items"][0]["state"])
+
+    def test_search_q_obrigatorio(self) -> None:
+        self.assertEqual(self.client().get("/api/search?q=", headers=AUTH).status_code, 422)
+
+    def test_search_sem_banco(self) -> None:
+        os.remove(self.db)
+        for suffix in ("-wal", "-shm"):
+            if os.path.exists(self.db + suffix):
+                os.remove(self.db + suffix)
+        self.assertEqual(self.get("/api/search", q="x"), {"items": []})
 
 
 if __name__ == "__main__":

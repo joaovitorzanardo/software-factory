@@ -10,6 +10,7 @@ from software_factory.ui.temporal_reads import (
     TemporalUnavailable,
     list_issue_runs,
     runs_for_issue,
+    runs_for_issues,
 )
 from tests.ui_fixtures import FakeVisibilityClient, fake_execution
 
@@ -106,6 +107,22 @@ class ListIssueRunsTest(unittest.TestCase):
         listing = run(list_issue_runs(client, SINCE))
         self.assertIn("'plan-issue-o''x'", client.queries[1])
         self.assertEqual(list(listing.runs), ["o'x"])
+
+
+class ExtraIdsTest(unittest.TestCase):
+    def test_extra_ids_entram_no_historico(self) -> None:
+        old = fake_execution("plan-issue-old", start=NOW - timedelta(days=60), close=NOW - timedelta(days=60))
+        client = FakeVisibilityClient([old], selection=[])
+        listing = run(list_issue_runs(client, SINCE, extra_ids=["old"]))
+        self.assertEqual(len(listing.runs["old"]), 1)
+
+    def test_runs_for_issues(self) -> None:
+        client = FakeVisibilityClient(
+            [fake_execution("plan-issue-a", start=NOW), fake_execution("review-issue-b", start=NOW)]
+        )
+        runs = run(runs_for_issues(client, ["a", "b"]))
+        self.assertEqual(set(runs), {"a", "b"})
+        self.assertEqual(len(client.queries), 1)
 
 
 class RunsForIssueTest(unittest.TestCase):

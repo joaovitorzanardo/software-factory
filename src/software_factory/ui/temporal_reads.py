@@ -112,36 +112,52 @@ def _group(runs: Iterable[IssueRun]) -> dict[str, list[IssueRun]]:
     return grouped
 
 
+async def _history(
+    client: Any, issue_ids: list[str], cap: int, batch: int, timeout_s: float
+) -> tuple[list[IssueRun], bool]:
+    """Todos os runs de etapa das issues, por `WorkflowId IN (...)` em lotes de `batch` issues."""
+    history: list[IssueRun] = []
+    truncated = False
+    for start in range(0, len(issue_ids), batch):
+        remaining = cap - len(history)
+        if remaining <= 0:
+            return history, True
+        query = _history_query(issue_ids[start : start + batch])
+        runs, more = await _iterate(client, query, remaining, timeout_s)
+        history.extend(runs)
+        truncated = truncated or more
+    return history, truncated
+
+
 async def list_issue_runs(
     client: Any,
     since: datetime,
     cap: int = 5000,
     batch: int = 50,
     timeout_s: float = QUERY_TIMEOUT_S,
+    extra_ids: Iterable[str] = (),
 ) -> RunListing:
-    """Runs de etapa das issues com atividade desde `since` (ou rodando, ou na fila), com o
-    histórico completo de cada uma."""
+    """Runs de etapa das issues com atividade desde `since` (ou rodando, ou na fila), mais as
+    `extra_ids` (issues que o SQLite põe no período), com o histórico completo de cada uma."""
     selected, truncated = await _iterate(client, _selection_query(since), cap, timeout_s)
-    issue_ids = list(dict.fromkeys(run.issue_id for run in selected))
-    history: list[IssueRun] = []
-    for start in range(0, len(issue_ids), batch):
-        remaining = cap - len(history)
-        if remaining <= 0:
-            truncated = True
-            break
-        query = _history_query(issue_ids[start : start + batch])
-        runs, more = await _iterate(client, query, remaining, timeout_s)
-        history.extend(runs)
-        truncated = truncated or more
-    return RunListing(_group(history), truncated)
+    issue_ids = list(dict.fromkeys([*(run.issue_id for run in selected), *extra_ids]))
+    history, more = await _history(client, issue_ids, cap, batch, timeout_s)
+    return RunListing(_group(history), truncated or more)
+
+
+async def runs_for_issues(
+    client: Any, issue_ids: Iterable[str], timeout_s: float = QUERY_TIMEOUT_S
+) -> dict[str, list[IssueRun]]:
+    """Todos os runs de etapa de cada issue, em ordem de início."""
+    history, _ = await _history(client, list(dict.fromkeys(issue_ids)), 5000, 50, timeout_s)
+    return _group(history)
 
 
 async def runs_for_issue(
     client: Any, issue_id: str, timeout_s: float = QUERY_TIMEOUT_S
 ) -> list[IssueRun]:
     """Todos os runs de etapa de uma issue, em ordem de início."""
-    runs, _ = await _iterate(client, _history_query([issue_id]), 5000, timeout_s)
-    return _group(runs).get(issue_id, [])
+    return (await runs_for_issues(client, [issue_id], timeout_s)).get(issue_id, [])
 
 
 async def ping(client: Any, timeout_s: float = 3.0) -> bool:
