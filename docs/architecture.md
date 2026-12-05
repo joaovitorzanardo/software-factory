@@ -220,6 +220,9 @@ src/software_factory/
     session_log.py    # PER-25: LogLevel/LogEntry, redact_log, JsonLines, SessionTrace (skills e arquivos), finish_line,
                       # SessionLogWriter (JSONL ao vivo + bruto, gzip no fim, nunca levanta) e TestOutputLog (cabeça + cauda)
     log_store.py      # LogStore (SQLite): tabelas `session_logs` e `test_runs`, SessionStatus/TestRunStatus
+    event_store.py    # PER-18: EventStore (SQLite), tabela `events`; EventKind/EventLevel/QuestionReason; fecha perguntas no `record`
+    event_activities.py   # EventActivities.record_event (30 s, 3 tentativas)
+    event_reporting.py    # helper dos workflows: record_event/record_failure (gravar nunca derruba o workflow)
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
@@ -667,6 +670,24 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   **Deploy PER-45:** `FixRequest.attempt` entra com default (`0` grava rodada nula) e nenhuma sequência
   de workflow muda; `GitHubActivities` recebe o `token_store` só no construtor. Deploy livre, mesmo
   com `plan-`, `implement-` ou `review-issue-*` rodando.
+- **Eventos da execução (PER-18):** no mesmo SQLite, `events` (`CREATE TABLE IF NOT EXISTS`, sem mexer no
+  `user_version`; índices `events_issue` e `events_open`). Colunas: `key` (PK, idempotência), `issue_id`,
+  `workflow_id`, `run_id`, `activity`, `level`, `kind`, `text` (até 2000), `detail` (até 8000), `reason`,
+  `comment_id`, `files` (JSON, `NULL` se vazio), `sha`, `question_key`, `created_at`/`expires_at`/`closed_at`
+  (ISO 8601 UTC, `workflow.now()`). Tipos e níveis: `question` (WARNING), `answer` (INFO), `failure` (ERROR),
+  `stopped` (INFO), `merged` (INFO). Motivos da pergunta (`QuestionReason`, um por chamada de `_ask`):
+  `decision` (análise e asks da review), `fix_limit` (`MAX_FIX_ATTEMPTS`, estagnação, `MAX_REVIEW_ROUNDS`),
+  `sensitive_merge` (com `files` e `sha`), `merge_conflict`, `merge_blocked`, `blocked`, `budget`,
+  `interrupted`, `split`. `text` é o rótulo curto, `detail` a pergunta inteira sem o rodapé, `comment_id` o
+  id devolvido pelo `post_comment`, `expires_at` o deadline do `_ask`. **Fechamento** (`EventStore.record`,
+  na mesma transação do insert): `answer` fecha a pergunta de `question_key`; `failure`, `stopped` e `merged`
+  fecham toda `question` aberta do mesmo `workflow_id` (qualquer `run_id`); repetir o evento não duplica e
+  reaplica o fechamento. **Quem grava:** `_ask` (pergunta e resposta), os wrappers `run` de plan, implement e
+  review (`failure` só para `FailureError` que não seja cancelamento, relançando a original; `stopped`;
+  `merged`) e pause/cancel (um `stopped` por workflow parado, `run_id` nulo). Falha na gravação só loga
+  (`workflow.logger.warning`); cancelamento propaga. Avisos de limite de uso ficam fora (a PER-25 guarda o
+  detalhe). **Deploy PER-18:** activity nova muda a sequência de `plan-`, `implement-`, `review-issue-*`,
+  `pause-` e `cancel-issue-*`: deploy sem nenhum deles rodando.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
