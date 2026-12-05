@@ -228,6 +228,8 @@ src/software_factory/
     metadata_activities.py  # MetadataActivities.record_issue/record_pull
     metadata_reporting.py   # helper dos workflows: record_issue/record_pull (gravar nunca derruba o workflow)
     metadata_backfill.py    # CLI `software-factory-backfill` (main, backfill, BackfillReport)
+    issue_state.py        # PER-27: chaves dos search attributes `Factory*`, publish_* (upsert), plan_outcome, register_search_attributes
+    issue_view.py         # PER-27: derive_issue_view/stage_execution (função pura), IssueView, StepView, STATE_*
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
@@ -337,7 +339,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   "canceled"` (`should_cancel`), em issue com label de gatilho (inclusive se a label foi adicionada no
   mesmo evento: o cancelamento vence). Inicia o `CancelIssueWorkflow` com id `cancel-issue-<issue.id>`
   (rodando → `duplicate`; Temporal fora → 503). Sequência: `stop_issue_workflows` (cancela
-  `plan-/implement-/review-issue-<id>` rodando e espera todos fecharem, com heartbeat) →
+  `plan-/implement-/review-issue-<id>` rodando, antes mandando o signal `stop_requested` (PER-27), e espera todos fecharem, com heartbeat) →
   `resolve_repo` (chamado direto, não `resolve_target`: sem repo resolvido não comenta "não sabe em
   qual repo trabalhar" nem falha, só relata que não limpou o repo) → `rollback_branch` (fecha a PR
   aberta de `factory/<ID>` e apaga a branch; sem force; branch inexistente = 404 ou 422 com
@@ -372,7 +374,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   "Paused"` (case-insensitive, `STATE_PAUSED`; `should_pause`), em issue com label de gatilho
   (vence o planejamento no mesmo evento). Inicia o `PauseIssueWorkflow` com id
   `pause-issue-<issue.id>` (rodando → `duplicate`; Temporal fora → 503): `stop_issue_workflows`
-  (o mesmo do cancelamento) → se parou algo, `post_comment` (`render_pause_comment`: etapas
+  (o mesmo do cancelamento; manda `stop_requested(paused)` em vez de `canceled`) → se parou algo, `post_comment` (`render_pause_comment`: etapas
   interrompidas, `factory/<ID>` e PR mantidas, pergunta pendente descartada, mover para `To Do`
   para retomar) e `publish_token_usage`. Não resolve repo nem toca no GitHub; nada fica rodando
   durante a pausa (sem estado guardado: contador de tentativas, clarificações e pergunta pendente
@@ -744,6 +746,82 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `review-issue-*` e `cancel-issue-*`; deploy só sem nenhum deles rodando. Depois do deploy, rode
   `software-factory-backfill` uma vez (no compose: `docker compose run --rm -T worker
   software-factory-backfill`).
+- **Estado das issues (PER-27):** cada `plan-`, `implement-` e `review-issue-*` publica o que está
+  fazendo em search attributes do Temporal (`workflow.upsert_search_attributes`, síncrono, sem I/O),
+  para a UI listar e derivar o estado da issue sem abrir o histórico. Texto da pergunta, prazo e
+  mensagem de erro ficam nos eventos da PER-18; tokens por etapa no SQLite (PER-29); o bloqueador da
+  fila em `issues.blocked_by` (PER-26).
+
+  | Atributo | Tipo | Valor |
+  |---|---|---|
+  | `FactoryIssueIdentifier` | Keyword | `issue.identifier`, no início do run |
+  | `FactoryStage` | Keyword | `plan`/`implement`/`review` (`STAGE_*` de `token_usage.py`), no início do run |
+  | `FactoryAttempt` | Int | implement: correções desde a última resposta (0 = implementação inicial, 1..5 contra `MAX_FIX_ATTEMPTS`); review: rodada contra a trava (`fix_rounds + 1`, 1..3 contra `MAX_REVIEW_ROUNDS`); plan: não publica |
+  | `FactoryActivity` | Keyword | activity de sessão em `execute_session` (`generate_plan`, `implement_plan`, `analyze_failure`, `implement_fix`, `run_tests`, `review_pull`, `implement_review_fix`, `resolve_conflicts`); `interruption_wait` durante o `_sleep_in_state` |
+  | `FactoryWaiting` | Bool | `True` no `_ask` depois do `post_comment`; `False` no início, na resposta, ao sair do status e no outcome |
+  | `FactoryWaitingReason` | Keyword | o `QuestionReason` do `_ask` (`decision`, `fix_limit`, `sensitive_merge`, `merge_conflict`, `merge_blocked`, `blocked`, `budget`, `interrupted`, `split`); removido quando `FactoryWaiting` volta a `False` |
+  | `FactoryOutcome` | Keyword | no fim do run, ver abaixo |
+
+  **Outcomes** (`FactoryOutcome`): `pr_opened`, `no_plan`, `skipped`, `stopped`, `merged`, `no_pr` (já
+  existiam) e `planned`, `blocked`, `resumed`, `delivered`, `split`, `failed`, `paused`, `canceled`
+  (novos em `models.py`). Plan: `plan_outcome(PlanResult)`, com prioridade `blocked` > `stopped` >
+  `split` > `delivered` > `resumed` > `planned`. Implement e review: `result.outcome`.
+  **Quem publica:** o run das três workflows fica num helper só, `SessionWorkflow._run_tracked`
+  (`sessions.py`): publica identificador e etapa no início e o outcome no fim. `FailureError` que não
+  é cancelamento → `failed` (e o `record_failure` de antes); `asyncio.CancelledError` ou `FailureError`
+  de cancelamento → o outcome recebido pelo signal `stop_requested`, ou `canceled` sem signal
+  (cancelamento pela UI do Temporal); nos dois a exceção original é relançada (o upsert feito no
+  `except CancelledError` chega ao histórico). O resto: `_ask` (`FactoryWaiting`/`FactoryWaitingReason`
+  ao perguntar, limpos ao receber a resposta), `execute_session` e `_sleep_in_state`
+  (`FactoryActivity`), `FactoryAttempt` em `_fix_until_green` (via `_publish_fix_attempt`, que
+  `ReviewIssueWorkflow` sobrescreve com um no-op para o loop de correção não trocar a rodada) e, no
+  review, no início de cada rodada. No review a rodada é publicada depois do `_sync_branch`: uma
+  pergunta `merge_conflict`/`resolve_conflicts` na sincronização da rodada N ainda mostra a rodada
+  N-1 (ou nada na rodada 1).
+  **Signal `stop_requested(outcome)`:** declarado em cada subclasse (como `human_answer`), delega a
+  `SessionWorkflow._receive_stop`, que guarda o outcome. `CancelActivities.stop_issue_workflows` o
+  envia antes do `cancel`: `paused` se o `workflow_id` da activity começa com `pause-issue`,
+  `canceled` nos outros casos; `NOT_FOUND` no signal = fechou sozinho, pula o workflow. A assinatura
+  da activity não muda.
+  **Registro:** `run_worker` chama `register_search_attributes` na subida, antes de ouvir a fila: uma
+  chamada `AddSearchAttributes` por atributo no namespace do client; `ALREADY_EXISTS` é ignorado, outro
+  erro derruba a subida. Uma chamada por atributo porque, num lote, um atributo já existente faz o lote
+  todo falhar e os novos não entrariam. Upsert de atributo não registrado faz a workflow task falhar
+  para sempre (`BadSearchAttributes`), por isso `tests/temporal_env.py` também registra. Temporal Cloud
+  não aceita isso pelo operator service: lá o registro é manual (README).
+
+  **Derivação** (`issue_view.derive_issue_view`, função pura; a PER-29 só lista e chama): a execução
+  mais recente (maior `started_at`) entre todas decide estado, etapa e dica. Estados `STATE_*`:
+  `waiting`, `running`, `merged`, `stopped`, `failed`, `queued`, `idle` (a última execução fechou
+  passando a vez: `planned`, `resumed`, `pr_opened`, `no_plan`, `skipped`, `split`, `no_pr`; a UI usa
+  o `outcome`) e `legacy` (execução sem `FactoryStage`, iniciada antes do deploy; a UI mostra o
+  `temporal_status`). A ordem da tabela é a ordem de avaliação.
+
+  | Última execução | Estado | Dica (`action`, `move_to`) |
+  |---|---|---|
+  | sem `FactoryStage` (qualquer status) | `legacy` | `none` |
+  | rodando, `waiting` | `waiting` | `answer` |
+  | rodando | `running` | `auto` |
+  | outcome `merged` ou `delivered` | `merged` (etapa `done`) | `none` |
+  | outcome `blocked` | `queued` | `auto` |
+  | outcome `failed`, ou status `failed`/`timed_out` | `failed` | `retry`, gatilho da etapa |
+  | outcome `paused` | `stopped` | `resume`, `To Do` |
+  | outcome `canceled`, ou status `canceled` | `stopped` | `restart`, `To Do` (branch e PR desfeitas: replaneja) |
+  | outcome `stopped`, ou status `terminated` | `stopped` | `resume`, gatilho da etapa |
+  | outro outcome | `idle` | `none` |
+
+  Gatilho da etapa (`TRIGGER_STATES`): `plan` → `To Do`, `implement` → `In Progress`, `review` → `In
+  Review`. **Stepper** (`IssueView.steps`, sempre 4: `plan`, `implement`, `review`, `done`): cada
+  etapa usa a sua execução mais recente. Rodando → `waiting` ou `running`; fechada com
+  `failed`/status `failed`/`timed_out` → `failed`; `paused`/`canceled`/`stopped`/status
+  `canceled`/`terminated` → `stopped`; `blocked` → `not_started`; outra fechada → `done`. Sem
+  execução: `done` se alguma etapa posterior tem execução (retenção de 30 dias, ou issue movida à
+  mão), senão `not_started`. `done` é `done` só com estado `merged`. `duration` = `closed_at −
+  started_at` (ou `now − started_at` rodando); `None` sem execução. `attempt` vem da execução;
+  `attempt_limit` = `MAX_FIX_ATTEMPTS` no implement e `MAX_REVIEW_ROUNDS` no review, `None` nas outras.
+  **Deploy PER-27:** upserts novos em `plan-`, `implement-` e `review-issue-*` (comandos novos na
+  sequência) e signal novo enviado por `pause-`/`cancel-issue-*`: deploy sem nenhum deles rodando.
+  Workflows de antes do deploy aparecem como `legacy`.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
