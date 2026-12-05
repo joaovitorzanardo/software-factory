@@ -695,6 +695,16 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`workflow.logger.warning`); cancelamento propaga. Avisos de limite de uso ficam fora (a PER-25 guarda o
   detalhe). **Deploy PER-18:** activity nova muda a sequência de `plan-`, `implement-`, `review-issue-*`,
   `pause-` e `cancel-issue-*`: deploy sem nenhum deles rodando.
+- **Último webhook (PER-28):** no mesmo SQLite, `factory_state(key, value, updated_at)` (`CREATE TABLE IF
+  NOT EXISTS`, sem mexer no `user_version`), chave `last_webhook_at` (ISO 8601 UTC), gravada por
+  `orchestration/webhook_store.py` (`WebhookStore.touch`, UPSERT). Uma das poucas escritas da `api`: o
+  handler do Linear grava a hora (`asyncio.to_thread`) depois de validar a assinatura e o
+  `webhookTimestamp`, antes de decidir o tipo do evento, então o webhook ignorado também conta; assinatura
+  inválida ou timestamp vencido não grava. Falha na gravação só gera warning e não muda a resposta. O store
+  fica em `app.state.webhook_store` (`create_app(..., webhook_store=...)`, default a partir de
+  `settings.token_usage_db`; o construtor não toca no disco). `WebhookStore.last_received()` lê por
+  `connect_readonly` e devolve `None` sem banco, sem tabela ou sem linha; serve ao aviso "No events from
+  Linear" da Overview (PER-29).
 - **Metadados de projetos e issues (PER-26):** no mesmo SQLite (`MetadataStore`, `CREATE TABLE IF NOT
   EXISTS`, sem mexer no `user_version`), duas tabelas.
   `projects`: `project_id` (PK, projeto do Linear), `name`, `prefix` (`team.key` da issue; o Linear não
