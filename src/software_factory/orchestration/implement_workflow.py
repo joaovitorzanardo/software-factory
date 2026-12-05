@@ -2,13 +2,12 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import FailureError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
-    from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.event_reporting import record_event
     from software_factory.orchestration.metadata_reporting import record_issue, record_pull
     from software_factory.orchestration.models import (
         OUTCOME_NO_PLAN,
@@ -30,6 +29,8 @@ with workflow.unsafe.imports_passed_through():
         PullRequestRequest,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
+    from software_factory.orchestration.issue_state import publish_attempt
+    from software_factory.orchestration.token_usage import STAGE_IMPLEMENT
     from software_factory.orchestration.token_reporting import publish_token_usage
     from software_factory.orchestration.sessions import (  # noqa: F401 (reexportados)
         ANALYSIS_CAP,
@@ -67,13 +68,13 @@ class ImplementIssueWorkflow(SessionWorkflow):
     def human_answer(self, answer: HumanAnswer) -> None:
         self._receive_answer(answer)
 
+    @workflow.signal
+    def stop_requested(self, outcome: str) -> None:
+        self._receive_stop(outcome)
+
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> ImplementResult:
-        try:
-            result = await self._run(issue)
-        except FailureError as error:
-            await record_failure(issue.issue_id, error)
-            raise
+        result = await self._run_tracked(issue, STAGE_IMPLEMENT, lambda result: result.outcome)
         await self._record_outcome(issue, result)
         return result
 
@@ -125,6 +126,7 @@ class ImplementIssueWorkflow(SessionWorkflow):
             await publish_token_usage(issue.issue_id)
             return ImplementResult(issue.identifier, OUTCOME_STOPPED)
 
+        publish_attempt(0)
         outcome = await self._implement_session(issue, STATE_IN_PROGRESS, attempt=0)
         green = (
             None

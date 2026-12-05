@@ -2,13 +2,14 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, FailureError
+from temporalio.exceptions import ActivityError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import is_cancellation, raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
-    from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.event_reporting import record_event
+    from software_factory.orchestration.issue_state import plan_outcome
     from software_factory.orchestration.metadata_reporting import record_issue
     from software_factory.orchestration.models import (
         STATE_IN_PLANNING,
@@ -53,6 +54,7 @@ with workflow.unsafe.imports_passed_through():
         sub_issue_id,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
+    from software_factory.orchestration.token_usage import STAGE_PLAN
     from software_factory.orchestration.repos import pin_url
     from software_factory.orchestration.token_reporting import publish_token_usage
     from software_factory.orchestration.interruptions import execute_session
@@ -121,13 +123,13 @@ class PlanIssueWorkflow(SessionWorkflow):
     def human_answer(self, answer: HumanAnswer) -> None:
         self._receive_answer(answer)
 
+    @workflow.signal
+    def stop_requested(self, outcome: str) -> None:
+        self._receive_stop(outcome)
+
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> PlanResult:
-        try:
-            result = await self._run(issue)
-        except FailureError as error:
-            await record_failure(issue.issue_id, error)
-            raise
+        result = await self._run_tracked(issue, STAGE_PLAN, plan_outcome)
         await self._record_outcome(issue, result)
         return result
 

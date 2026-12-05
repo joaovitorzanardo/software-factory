@@ -5,9 +5,11 @@ from datetime import timedelta
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
+from temporalio.common import TypedSearchAttributes
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.worker import Worker
 
+from software_factory.orchestration import issue_state
 from software_factory.orchestration.models import (
     ExecutionEvent,
     AttachLinkRequest,
@@ -339,12 +341,43 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
             workflows=[PlanIssueWorkflow],
             activities=activities(fake),
         ):
+            self.workflow_id = f"plan-issue-{uuid.uuid4()}"
             return await self.client.execute_workflow(
                 PlanIssueWorkflow.run,
                 ISSUE,
-                id=f"plan-issue-{uuid.uuid4()}",
+                id=self.workflow_id,
                 task_queue=task_queue,
             )
+
+    async def search_attributes(self) -> TypedSearchAttributes:
+        handle = self.client.get_workflow_handle(self.workflow_id)
+        return (await handle.describe()).typed_search_attributes
+
+    async def test_publishes_stage_and_planned_outcome(self) -> None:
+        await self.run_workflow(FakeActivities())
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.IDENTIFIER), ISSUE.identifier)
+        self.assertEqual(attrs.get(issue_state.STAGE), "plan")
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "planned")
+
+    async def test_blocked_outcome(self) -> None:
+        fake = FakeActivities(blockers=[Blocker("ENG-1", "Login", "In Progress", None)])
+        await self.run_workflow(fake)
+        self.assertEqual((await self.search_attributes()).get(issue_state.OUTCOME), "blocked")
+
+    async def test_resumed_outcome(self) -> None:
+        fake = FakeActivities()
+        fake.open_pull = PullInfo(1, "https://github.com/acme/app/pull/1", "h", "main", "b")
+        fake.has_plan = True
+        await self.run_workflow(fake)
+        self.assertEqual((await self.search_attributes()).get(issue_state.OUTCOME), "resumed")
+
+    async def test_failure_outcome(self) -> None:
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(FakeActivities(fail_plan=True))
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "failed")
+        self.assertIs(attrs.get(issue_state.WAITING), False)
 
     async def test_happy_path(self) -> None:
         fake = FakeActivities()
@@ -414,6 +447,35 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(question.reason, "split")
         [answer] = [e for e in fake.events if e.kind == "answer"]
         self.assertEqual(answer.text, "Dividir")
+
+    async def test_split_question_publishes_waiting_reason(self) -> None:
+        waiting: list[TypedSearchAttributes] = []
+
+        class Fake(FakeActivities):
+            @activity.defn(name="move_issue")
+            async def move_issue(self, request: MoveIssueRequest) -> bool:
+                questions = [c for c in self.comments if "precisa de uma decisão" in c.body]
+                if questions and not waiting:
+                    # Primeiro poll da espera: lê o estado e responde.
+                    assert self.client is not None
+                    handle = self.client.get_workflow_handle(activity.info().workflow_id)
+                    waiting.append((await handle.describe()).typed_search_attributes)
+                    await handle.signal(
+                        PlanIssueWorkflow.human_answer,
+                        HumanAnswer(questions[-1].comment_id, "reply-1", "seguir"),
+                    )
+                return await super().move_issue(request)
+
+        fake = Fake(plan_text=BIG_PLAN, target=BIG_TARGET)
+        await self.run_workflow(fake)
+        (attrs,) = waiting
+        self.assertIs(attrs.get(issue_state.WAITING), True)
+        self.assertEqual(attrs.get(issue_state.WAITING_REASON), "split")
+        self.assertEqual(attrs.get(issue_state.ACTIVITY), "generate_plan")
+        self.assertIsNone(attrs.get(issue_state.ATTEMPT))
+        final = await self.search_attributes()
+        self.assertIs(final.get(issue_state.WAITING), False)
+        self.assertIsNone(final.get(issue_state.WAITING_REASON))
 
     async def test_divide_creates_chained_sub_issues_then_moves_to_todo(self) -> None:
         fake = FakeActivities(plan_text=BIG_PLAN, target=BIG_TARGET, answers=["Dividir"])
@@ -857,9 +919,11 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
 
 
     async def cancel_workflow(
-        self, fake: FakeActivities, started: asyncio.Event
+        self, fake: FakeActivities, started: asyncio.Event, stop_signal: str | None = None
     ) -> WorkflowFailureError:
+        """Cancela depois de `started`; guarda os search attributes finais em `cancel_attrs`."""
         task_queue = f"test-{uuid.uuid4()}"
+        workflow_id = f"plan-issue-{uuid.uuid4()}"
         async with self.isolated_client() as client:
             async with Worker(
                 client,
@@ -867,14 +931,25 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
                 workflows=[PlanIssueWorkflow],
                 activities=activities(fake),
             ):
-                return await cancel_after(
-                    client,
-                    PlanIssueWorkflow.run,
-                    ISSUE,
-                    f"plan-issue-{uuid.uuid4()}",
-                    task_queue,
-                    started,
+                error = await cancel_after(
+                    client, PlanIssueWorkflow.run, ISSUE, workflow_id, task_queue, started, stop_signal
                 )
+                description = await client.get_workflow_handle(workflow_id).describe()
+                self.cancel_attrs = description.typed_search_attributes
+                return error
+
+    async def test_pause_during_plan_publishes_paused(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="generate_plan")
+            async def generate_plan(self, request: PlanRequest) -> str:
+                await heartbeat_until_cancelled(started)
+                raise AssertionError("não chega aqui")
+
+        await self.cancel_workflow(Fake(), started, stop_signal="paused")
+        self.assertEqual(self.cancel_attrs.get(issue_state.OUTCOME), "paused")
+        self.assertIs(self.cancel_attrs.get(issue_state.WAITING), False)
 
     async def test_cancel_during_plan_kills_sandbox(self) -> None:
         started = asyncio.Event()

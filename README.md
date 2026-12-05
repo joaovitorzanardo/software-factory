@@ -263,6 +263,18 @@ temporal operator namespace update --namespace default --retention 30d
 - Temporal Service: `localhost:7233`
 - Web UI: http://localhost:8233
 
+### Search attributes do estado das issues
+
+O worker registra os sete atributos `Factory*` (`FactoryIssueIdentifier`, `FactoryStage`,
+`FactoryAttempt`, `FactoryActivity`, `FactoryWaiting`, `FactoryWaitingReason`, `FactoryOutcome`) no
+namespace ao subir, antes de ouvir a fila; não há passo manual no servidor local nem no compose.
+O Temporal Cloud não aceita o registro pelo operator service: lá, registre os sete à mão antes de
+subir o worker. Exemplo de busca:
+
+```bash
+temporal workflow list --query 'FactoryWaiting = true'
+```
+
 ## Variáveis de ambiente
 
 | Variável | Usada por | Descrição |

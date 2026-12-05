@@ -6,10 +6,11 @@ from unittest import mock
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
+from temporalio.common import TypedSearchAttributes
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.worker import Worker
 
-from software_factory.orchestration import interruptions
+from software_factory.orchestration import interruptions, issue_state
 from software_factory.orchestration.models import (
     ExecutionEvent,
     ConflictResolution,
@@ -96,6 +97,13 @@ def finding(decision: str, title: str = "achado", line: int | None = 3) -> Revie
 
 
 APPROVED = ReviewReport("Tudo certo.", (finding("note"), finding("reject", "falso")))
+
+
+async def workflow_attributes(client: Client | None) -> TypedSearchAttributes:
+    """Search attributes da workflow da activity em curso."""
+    assert client is not None
+    handle = client.get_workflow_handle(activity.info().workflow_id)
+    return (await handle.describe()).typed_search_attributes
 
 
 class FakeReviewActivities(ProviderState):
@@ -480,15 +488,91 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
             workflows=[ReviewIssueWorkflow],
             activities=activities(fake),
         ):
+            self.workflow_id = f"review-issue-{uuid.uuid4()}"
             return await self.client.execute_workflow(
                 ReviewIssueWorkflow.run,
                 ISSUE,
-                id=f"review-issue-{uuid.uuid4()}",
+                id=self.workflow_id,
                 task_queue=task_queue,
             )
 
+    async def search_attributes(self) -> TypedSearchAttributes:
+        handle = self.client.get_workflow_handle(self.workflow_id)
+        return (await handle.describe()).typed_search_attributes
+
+    async def test_publishes_stage_and_merged_outcome(self) -> None:
+        await self.run_workflow(FakeReviewActivities())
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.STAGE), "review")
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "merged")
+
+    async def test_stopped_outcome(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Bug.", (finding("fix", "bug"),))], stop_after_checks=1
+        )
+        await self.run_workflow(fake)
+        self.assertEqual((await self.search_attributes()).get(issue_state.OUTCOME), "stopped")
+
     def count(self, fake: FakeReviewActivities, name: str) -> int:
         return fake.calls.count(name)
+
+    async def test_review_round_is_the_attempt_during_fix_loop(self) -> None:
+        # Rodada 1: correção da review (verde). Rodada 2: head vermelho (teste 3) corrigido em
+        # duas tentativas (testes 4 e 5). A sync da rodada 3 roda antes de publicar a rodada 3.
+        seen: dict[str, int | None] = {}
+
+        class Fake(FakeReviewActivities):
+            @activity.defn(name="run_tests")
+            async def run_tests(self, request: RunTestsRequest) -> TestRunResult:
+                attrs = await workflow_attributes(self.client)
+                seen[f"tests-{self.test_runs + 1}"] = attrs.get(issue_state.ATTEMPT)
+                return await super().run_tests(request)
+
+            @activity.defn(name="sync_branch")
+            async def sync_branch(self, request: BranchRequest) -> SyncResult:
+                attrs = await workflow_attributes(self.client)
+                seen[f"sync-{self.calls.count('sync_branch') + 1}"] = attrs.get(
+                    issue_state.ATTEMPT
+                )
+                return await super().sync_branch(request)
+
+        fake = Fake(
+            reports=[ReviewReport("Um bug.", (finding("fix", "bug"),))], red_test_runs=(3, 4)
+        )
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "implement_fix"), 2)
+        self.assertEqual(seen["tests-1"], 1)
+        self.assertEqual(
+            [seen["tests-3"], seen["tests-4"], seen["tests-5"], seen["sync-3"]], [2, 2, 2, 2]
+        )
+
+    async def test_sensitive_merge_question_publishes_waiting_reason(self) -> None:
+        waiting: list[TypedSearchAttributes] = []
+
+        class Fake(FakeReviewActivities):
+            @activity.defn(name="move_issue")
+            async def move_issue(self, request: MoveIssueRequest) -> bool:
+                if self.questions and not waiting:
+                    # Primeiro poll da espera: lê o estado e responde.
+                    waiting.append(await workflow_attributes(self.client))
+                    assert self.client is not None
+                    handle = self.client.get_workflow_handle(activity.info().workflow_id)
+                    await handle.signal(
+                        ReviewIssueWorkflow.human_answer,
+                        HumanAnswer(self.questions[-1].comment_id, "reply-1", "pode mergear"),
+                    )
+                return await super().move_issue(request)
+
+        fake = Fake(reports=[ReviewReport("Tudo certo.", (), sensitive_files=("CLAUDE.md",))])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        (attrs,) = waiting
+        self.assertIs(attrs.get(issue_state.WAITING), True)
+        self.assertEqual(attrs.get(issue_state.WAITING_REASON), "sensitive_merge")
+        final = await self.search_attributes()
+        self.assertIs(final.get(issue_state.WAITING), False)
+        self.assertIsNone(final.get(issue_state.WAITING_REASON))
 
     async def test_merge_records_merged_event(self) -> None:
         fake = FakeReviewActivities()
@@ -1148,9 +1232,11 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
 
 
     async def cancel_workflow(
-        self, fake: FakeReviewActivities, started: asyncio.Event
+        self, fake: FakeReviewActivities, started: asyncio.Event, stop_signal: str | None = None
     ) -> WorkflowFailureError:
+        """Cancela depois de `started`; guarda os search attributes finais em `cancel_attrs`."""
         task_queue = f"test-{uuid.uuid4()}"
+        workflow_id = f"review-issue-{uuid.uuid4()}"
         async with self.isolated_client() as client:
             fake.client = client
             async with Worker(
@@ -1159,14 +1245,25 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
                 workflows=[ReviewIssueWorkflow],
                 activities=activities(fake),
             ):
-                return await cancel_after(
-                    client,
-                    ReviewIssueWorkflow.run,
-                    ISSUE,
-                    f"review-issue-{uuid.uuid4()}",
-                    task_queue,
-                    started,
+                error = await cancel_after(
+                    client, ReviewIssueWorkflow.run, ISSUE, workflow_id, task_queue, started, stop_signal
                 )
+                description = await client.get_workflow_handle(workflow_id).describe()
+                self.cancel_attrs = description.typed_search_attributes
+                return error
+
+    async def test_cancel_during_review_publishes_canceled(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeReviewActivities):
+            @activity.defn(name="review_pull")
+            async def review_pull(self, request: ReviewRequest) -> ReviewReport:
+                await heartbeat_until_cancelled(started)
+                raise AssertionError("não chega aqui")
+
+        await self.cancel_workflow(Fake(), started, stop_signal=None)
+        self.assertEqual(self.cancel_attrs.get(issue_state.OUTCOME), "canceled")
+        self.assertIs(self.cancel_attrs.get(issue_state.WAITING), False)
 
     async def test_cancel_during_review_kills_sandbox(self) -> None:
         started = asyncio.Event()

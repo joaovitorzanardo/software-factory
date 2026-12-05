@@ -6,7 +6,7 @@ from typing import TypeVar
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, FailureError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import (  # noqa: F401 (reexportado)
@@ -16,6 +16,8 @@ from software_factory.orchestration.cancellation import (  # noqa: F401 (reexpor
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
+        OUTCOME_CANCELED,
+        OUTCOME_FAILED,
         SYNC_CONFLICT,
         SYNC_MERGED,
         AnalyzeRequest,
@@ -63,7 +65,16 @@ with workflow.unsafe.imports_passed_through():
     from software_factory.providers.base import parse_usage_limit
     from software_factory.orchestration.budget import budget_label, budget_question, over_budget
     from software_factory.orchestration.token_usage import stage_for_workflow
-    from software_factory.orchestration.event_reporting import record_event
+    from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.issue_state import (
+        ACTIVITY_INTERRUPTION_WAIT,
+        publish_activity,
+        publish_answered,
+        publish_attempt,
+        publish_outcome,
+        publish_start,
+        publish_waiting,
+    )
 
 T = TypeVar("T")
 
@@ -241,7 +252,8 @@ def conflict_question(issue: PlanIssueInput, base: str, problem: str) -> str:
 class SessionWorkflow:
     """Base das workflows que rodam sessões do Claude num sandbox por sessão, perguntam ao humano
     no Linear e corrigem testes vermelhos. Não é uma workflow (sem @workflow.defn): as subclasses
-    declaram o signal `human_answer` e delegam a `_receive_answer`."""
+    declaram os signals `human_answer` e `stop_requested` e delegam a `_receive_answer` e
+    `_receive_stop`."""
 
     def __init__(self) -> None:
         self._plan_sha: str | None = None
@@ -252,6 +264,8 @@ class SessionWorkflow:
         self._target: RepoTarget | None = None
         # Blocos de orçamento liberados (PER-49): cada resposta à pergunta de orçamento soma um.
         self._budget_blocks = 1
+        # Outcome pedido pelo signal `stop_requested` (paused/canceled) antes do cancelamento.
+        self._stop_outcome: str | None = None
 
     @property
     def target(self) -> RepoTarget:
@@ -263,6 +277,33 @@ class SessionWorkflow:
         # Só vale reply à pergunta pendente, e só o primeiro.
         if answer.question_id == self._pending_question and self._answer is None:
             self._answer = answer.body
+
+    def _receive_stop(self, outcome: str) -> None:
+        self._stop_outcome = outcome
+
+    async def _run_tracked(
+        self, issue: PlanIssueInput, stage: str, outcome_of: Callable[[T], str]
+    ) -> T:
+        """Roda `self._run(issue)` publicando etapa e outcome nos search attributes (PER-27).
+
+        Cancelamento publica o motivo do signal `stop_requested` (paused/canceled), ou
+        `canceled` sem signal; outra falha publica `failed` e grava o evento `failure`. Em
+        sucesso publica `outcome_of(result)`; o `_record_outcome` fica com a subclasse."""
+        publish_start(issue.identifier, stage)
+        try:
+            result = await self._run(issue)  # type: ignore[attr-defined]
+        except asyncio.CancelledError:
+            publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
+            raise
+        except FailureError as error:
+            if is_cancellation(error):
+                publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
+            else:
+                publish_outcome(OUTCOME_FAILED)
+                await record_failure(issue.issue_id, error)
+            raise
+        publish_outcome(outcome_of(result))
+        return result
 
     async def _move(self, request: MoveIssueRequest) -> bool:
         return await workflow.execute_activity(
@@ -694,9 +735,11 @@ class SessionWorkflow:
     ) -> bool:
         """Dorme `wait` em fatias de no máximo `ANSWER_POLL_INTERVAL`, conferindo depois de cada
         fatia (também a última, antes do sandbox novo) se a issue segue em `state`. False = saiu
-        (parar). Sem `state`, um timer só; espera zero não cria timer."""
+        (parar). Sem `state`, um timer só; espera zero não cria timer. Durante a espera,
+        FactoryActivity fica em `interruption_wait`."""
         if wait <= timedelta(0):
             return True
+        publish_activity(ACTIVITY_INTERRUPTION_WAIT)
         if state is None:
             await workflow.sleep(wait)
             return True
@@ -907,7 +950,8 @@ class SessionWorkflow:
         """Pergunta no Linear e espera o reply na thread. False = issue saiu de `state`.
         `label` (padrão: a própria pergunta) é o que fica nas clarificações dos prompts.
         Grava a pergunta e a resposta como eventos (PER-18); `reason`, `files` e `sha` vão no
-        evento da pergunta."""
+        evento da pergunta. Publica a espera (FactoryWaiting e o motivo) depois do evento e a
+        tira antes de voltar."""
         comment_id = str(workflow.uuid4())
         # Antes do post: um reply rápido já encontra a pergunta pendente.
         self._pending_question = comment_id
@@ -935,6 +979,7 @@ class SessionWorkflow:
             files=files,
             sha=sha,
         )
+        publish_waiting(str(reason))
         while self._answer is None:
             remaining = deadline - workflow.now()
             if remaining <= timedelta(0):
@@ -950,6 +995,7 @@ class SessionWorkflow:
             except asyncio.TimeoutError:
                 if not await self._still_in(issue, state):
                     self._pending_question = None
+                    publish_answered()
                     return False
         await record_event(
             issue.issue_id,
@@ -960,7 +1006,12 @@ class SessionWorkflow:
         )
         self._clarifications.append(Clarification(label or question, self._answer))
         self._pending_question = None
+        publish_answered()
         return True
+
+    def _publish_fix_attempt(self, n: int) -> None:
+        """Publica a tentativa de correção do loop de testes vermelhos (FactoryAttempt)."""
+        publish_attempt(n)
 
     async def _fix_until_green(
         self, issue: PlanIssueInput, outcome: SessionOutcome, state: str
@@ -988,6 +1039,8 @@ class SessionWorkflow:
                 round_start = len(attempts)
                 fix = outcome.fix
                 attempt = 0 if fix is None else len(attempts) + 1
+                if fix is not None:
+                    self._publish_fix_attempt(len(attempts) + 1 - round_start)
                 repeated = await self._implement_session(issue, state, attempt=attempt, fix=fix)
                 if repeated is None:
                     return None
@@ -1044,6 +1097,7 @@ class SessionWorkflow:
                 # Reanalisa com a resposta; pergunta não conta tentativa.
                 continue
             attempt = len(attempts) + 1
+            self._publish_fix_attempt(len(attempts) + 1 - round_start)
             fixed = await self._implement_session(issue, state, attempt=attempt, fix=analysis)
             if fixed is None:
                 return None

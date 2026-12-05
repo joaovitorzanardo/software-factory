@@ -2,13 +2,13 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, FailureError
+from temporalio.exceptions import ActivityError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
-    from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.event_reporting import record_event
     from software_factory.orchestration.metadata_reporting import record_issue, record_pull
     from software_factory.orchestration.models import (
         OUTCOME_MERGED,
@@ -45,6 +45,8 @@ with workflow.unsafe.imports_passed_through():
         finding_key,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
+    from software_factory.orchestration.issue_state import publish_attempt
+    from software_factory.orchestration.token_usage import STAGE_REVIEW
     from software_factory.orchestration.token_reporting import publish_token_usage
     from software_factory.orchestration.interruptions import SessionInterruption, execute_session
     from software_factory.orchestration.sessions import (
@@ -189,13 +191,16 @@ class ReviewIssueWorkflow(SessionWorkflow):
     def human_answer(self, answer: HumanAnswer) -> None:
         self._receive_answer(answer)
 
+    @workflow.signal
+    def stop_requested(self, outcome: str) -> None:
+        self._receive_stop(outcome)
+
+    def _publish_fix_attempt(self, n: int) -> None:
+        """Na review, FactoryAttempt é a rodada: a tentativa do loop de correção não vai."""
+
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> ReviewResult:
-        try:
-            result = await self._run(issue)
-        except FailureError as error:
-            await record_failure(issue.issue_id, error)
-            raise
+        result = await self._run_tracked(issue, STAGE_REVIEW, lambda result: result.outcome)
         await self._record_outcome(issue, result)
         return result
 
@@ -269,6 +274,8 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 if pull is None:
                     return await self._no_pr(issue, follow_ups)
 
+            # FactoryAttempt na review é a rodada (as correções dentro dela não mudam).
+            publish_attempt(fix_rounds + 1)
             number = len(rounds) + 1
             reviewed = await self._review_session(issue, pull, rounds)
             if reviewed is None:

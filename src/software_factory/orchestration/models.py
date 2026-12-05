@@ -453,6 +453,15 @@ OUTCOME_SKIPPED = "skipped"
 OUTCOME_STOPPED = "stopped"
 OUTCOME_MERGED = "merged"
 OUTCOME_NO_PR = "no_pr"
+# Outcomes de PER-27 (search attribute FactoryOutcome).
+OUTCOME_PLANNED = "planned"
+OUTCOME_BLOCKED = "blocked"
+OUTCOME_RESUMED = "resumed"
+OUTCOME_DELIVERED = "delivered"
+OUTCOME_SPLIT = "split"
+OUTCOME_FAILED = "failed"
+OUTCOME_PAUSED = "paused"
+OUTCOME_CANCELED = "canceled"
 
 
 @dataclass(frozen=True)

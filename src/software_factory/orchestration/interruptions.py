@@ -27,6 +27,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError,
 
 from software_factory.notify.email import DEFAULT_ALERT_TIMEZONE
 from software_factory.orchestration.cancellation import is_cancellation
+from software_factory.orchestration.issue_state import publish_activity
 from software_factory.orchestration.models import ProviderAvailability
 from software_factory.orchestration.token_usage import provider_label
 from software_factory.providers.base import (
@@ -260,7 +261,8 @@ async def execute_session(
 ) -> T:
     """`workflow.execute_activity` de uma sessão (sem retry por padrão; o limite de uso é
     `non_retryable`); interrupção vira `SessionInterruption`, qualquer outra falha re-levanta o
-    `ActivityError`."""
+    `ActivityError`. Publica `activity` em FactoryActivity antes de agendar (PER-27)."""
+    publish_activity(activity)
     try:
         return await workflow.execute_activity(
             activity,
