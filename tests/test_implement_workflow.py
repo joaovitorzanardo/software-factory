@@ -6,10 +6,11 @@ from unittest import mock
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
+from temporalio.common import TypedSearchAttributes
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.worker import Worker
 
-from software_factory.orchestration import interruptions
+from software_factory.orchestration import interruptions, issue_state
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.interruptions import (
     INTERRUPTION_POLICIES,
@@ -480,12 +481,27 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
             workflows=[ImplementIssueWorkflow],
             activities=activities(fake),
         ):
+            self.workflow_id = f"implement-issue-{uuid.uuid4()}"
             return await self.client.execute_workflow(
                 ImplementIssueWorkflow.run,
                 ISSUE,
-                id=f"implement-issue-{uuid.uuid4()}",
+                id=self.workflow_id,
                 task_queue=task_queue,
             )
+
+    async def search_attributes(self) -> TypedSearchAttributes:
+        handle = self.client.get_workflow_handle(self.workflow_id)
+        return (await handle.describe()).typed_search_attributes
+
+    async def test_publishes_stage_and_pr_opened_outcome(self) -> None:
+        await self.run_workflow(FakeActivities())
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.STAGE), "implement")
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "pr_opened")
+
+    async def test_skipped_outcome(self) -> None:
+        await self.run_workflow(FakeActivities(not_in_progress=True))
+        self.assertEqual((await self.search_attributes()).get(issue_state.OUTCOME), "skipped")
 
     async def test_happy_path(self) -> None:
         fake = FakeActivities()
@@ -1618,6 +1634,51 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
                     task_queue,
                     started,
                 )
+
+    async def stop_while_waiting(self, signal: str | None) -> TypedSearchAttributes:
+        """Workflow esperando resposta: sinaliza `stop_requested` (se houver) e cancela."""
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="post_comment")
+            async def post_comment(self, request: CommentRequest) -> str:
+                self.calls.append("post_comment")
+                started.set()
+                return request.comment_id
+
+        fake = Fake(red_runs=1, analyses=[FixAnalysis("causa", question="Qual banco?")])
+        task_queue = f"test-{uuid.uuid4()}"
+        async with self.isolated_client() as client:
+            fake.client = client
+            async with Worker(
+                client,
+                task_queue=task_queue,
+                workflows=[ImplementIssueWorkflow],
+                activities=activities(fake),
+            ):
+                handle = await client.start_workflow(
+                    ImplementIssueWorkflow.run,
+                    ISSUE,
+                    id=f"implement-issue-{uuid.uuid4()}",
+                    task_queue=task_queue,
+                )
+                await asyncio.wait_for(started.wait(), timeout=30)
+                if signal is not None:
+                    await handle.signal("stop_requested", signal)
+                await handle.cancel()
+                with self.assertRaises(WorkflowFailureError):
+                    await handle.result()
+                return (await handle.describe()).typed_search_attributes
+
+    async def test_pause_signal_before_cancel_publishes_paused(self) -> None:
+        attrs = await self.stop_while_waiting("paused")
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "paused")
+        self.assertIs(attrs.get(issue_state.WAITING), False)
+        self.assertIsNone(attrs.get(issue_state.WAITING_REASON))
+
+    async def test_cancel_without_signal_publishes_canceled(self) -> None:
+        attrs = await self.stop_while_waiting(None)
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "canceled")
 
     async def test_cancel_during_session_kills_sandbox(self) -> None:
         started = asyncio.Event()

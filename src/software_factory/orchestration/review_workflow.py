@@ -1,3 +1,4 @@
+import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
@@ -5,12 +6,15 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, FailureError
 from temporalio.workflow import ActivityCancellationType
 
-from software_factory.orchestration.cancellation import raise_if_cancelled
+from software_factory.orchestration.cancellation import is_cancellation, raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.issue_state import publish_outcome, publish_start
     from software_factory.orchestration.metadata_reporting import record_issue, record_pull
     from software_factory.orchestration.models import (
+        OUTCOME_CANCELED,
+        OUTCOME_FAILED,
         OUTCOME_MERGED,
         OUTCOME_NO_PR,
         OUTCOME_SKIPPED,
@@ -45,6 +49,7 @@ with workflow.unsafe.imports_passed_through():
         finding_key,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
+    from software_factory.orchestration.token_usage import STAGE_REVIEW
     from software_factory.orchestration.token_reporting import publish_token_usage
     from software_factory.orchestration.interruptions import SessionInterruption, execute_session
     from software_factory.orchestration.sessions import (
@@ -189,13 +194,26 @@ class ReviewIssueWorkflow(SessionWorkflow):
     def human_answer(self, answer: HumanAnswer) -> None:
         self._receive_answer(answer)
 
+    @workflow.signal
+    def stop_requested(self, outcome: str) -> None:
+        self._receive_stop(outcome)
+
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> ReviewResult:
+        publish_start(issue.identifier, STAGE_REVIEW)
         try:
             result = await self._run(issue)
-        except FailureError as error:
-            await record_failure(issue.issue_id, error)
+        except asyncio.CancelledError:
+            publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
             raise
+        except FailureError as error:
+            if is_cancellation(error):
+                publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
+            else:
+                publish_outcome(OUTCOME_FAILED)
+                await record_failure(issue.issue_id, error)
+            raise
+        publish_outcome(result.outcome)
         await self._record_outcome(issue, result)
         return result
 

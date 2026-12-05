@@ -241,7 +241,8 @@ def conflict_question(issue: PlanIssueInput, base: str, problem: str) -> str:
 class SessionWorkflow:
     """Base das workflows que rodam sessões do Claude num sandbox por sessão, perguntam ao humano
     no Linear e corrigem testes vermelhos. Não é uma workflow (sem @workflow.defn): as subclasses
-    declaram o signal `human_answer` e delegam a `_receive_answer`."""
+    declaram os signals `human_answer` e `stop_requested` e delegam a `_receive_answer` e
+    `_receive_stop`."""
 
     def __init__(self) -> None:
         self._plan_sha: str | None = None
@@ -252,6 +253,8 @@ class SessionWorkflow:
         self._target: RepoTarget | None = None
         # Blocos de orçamento liberados (PER-49): cada resposta à pergunta de orçamento soma um.
         self._budget_blocks = 1
+        # Outcome pedido pelo signal `stop_requested` (paused/canceled) antes do cancelamento.
+        self._stop_outcome: str | None = None
 
     @property
     def target(self) -> RepoTarget:
@@ -263,6 +266,9 @@ class SessionWorkflow:
         # Só vale reply à pergunta pendente, e só o primeiro.
         if answer.question_id == self._pending_question and self._answer is None:
             self._answer = answer.body
+
+    def _receive_stop(self, outcome: str) -> None:
+        self._stop_outcome = outcome
 
     async def _move(self, request: MoveIssueRequest) -> bool:
         return await workflow.execute_activity(

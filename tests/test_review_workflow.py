@@ -6,10 +6,11 @@ from unittest import mock
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
+from temporalio.common import TypedSearchAttributes
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.worker import Worker
 
-from software_factory.orchestration import interruptions
+from software_factory.orchestration import interruptions, issue_state
 from software_factory.orchestration.models import (
     ExecutionEvent,
     ConflictResolution,
@@ -480,12 +481,30 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
             workflows=[ReviewIssueWorkflow],
             activities=activities(fake),
         ):
+            self.workflow_id = f"review-issue-{uuid.uuid4()}"
             return await self.client.execute_workflow(
                 ReviewIssueWorkflow.run,
                 ISSUE,
-                id=f"review-issue-{uuid.uuid4()}",
+                id=self.workflow_id,
                 task_queue=task_queue,
             )
+
+    async def search_attributes(self) -> TypedSearchAttributes:
+        handle = self.client.get_workflow_handle(self.workflow_id)
+        return (await handle.describe()).typed_search_attributes
+
+    async def test_publishes_stage_and_merged_outcome(self) -> None:
+        await self.run_workflow(FakeReviewActivities())
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.STAGE), "review")
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "merged")
+
+    async def test_stopped_outcome(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Bug.", (finding("fix", "bug"),))], stop_after_checks=1
+        )
+        await self.run_workflow(fake)
+        self.assertEqual((await self.search_attributes()).get(issue_state.OUTCOME), "stopped")
 
     def count(self, fake: FakeReviewActivities, name: str) -> int:
         return fake.calls.count(name)

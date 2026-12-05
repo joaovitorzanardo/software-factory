@@ -1,3 +1,4 @@
+import dataclasses
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -24,6 +25,9 @@ class FakeHandle:
         self.statuses = list(statuses)
         self.describes = 0
         self.cancels = 0
+        # Ordem das chamadas de signal e cancel.
+        self.log: list[tuple] = []
+        self.signal_error: Exception | None = None
 
     async def describe(self):
         self.describes += 1
@@ -34,8 +38,14 @@ class FakeHandle:
             raise status
         return SimpleNamespace(status=status)
 
+    async def signal(self, name, arg):
+        if self.signal_error is not None:
+            raise self.signal_error
+        self.log.append(("signal", name, arg))
+
     async def cancel(self):
         self.cancels += 1
+        self.log.append(("cancel",))
 
 
 class FakeClient:
@@ -47,8 +57,9 @@ class FakeClient:
 
 
 class StopIssueWorkflowsTest(unittest.IsolatedAsyncioTestCase):
-    async def _run(self, handles):
+    async def _run(self, handles, caller="cancel-issue-issue-1"):
         env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, workflow_id=caller)
         beats = []
         env.on_heartbeat = lambda *a: beats.append(a)
         activities = CancelActivities(FakeClient(handles))
@@ -91,6 +102,26 @@ class StopIssueWorkflowsTest(unittest.IsolatedAsyncioTestCase):
             result, _ = await self._run({"implement-issue-issue-1": implement})
         # Fechou sozinho entre o describe e o cancel: não foi interrompido pelo cancelamento.
         self.assertEqual(result, [])
+
+    async def test_pause_signals_paused_before_cancel(self):
+        implement = FakeHandle([RUNNING, CANCELED])
+        with mock.patch.object(cancel_activities, "STOP_POLL_INTERVAL_S", 0):
+            await self._run({"implement-issue-issue-1": implement}, caller="pause-issue-issue-1")
+        self.assertEqual(implement.log, [("signal", "stop_requested", "paused"), ("cancel",)])
+
+    async def test_cancel_signals_canceled_before_cancel(self):
+        implement = FakeHandle([RUNNING, CANCELED])
+        with mock.patch.object(cancel_activities, "STOP_POLL_INTERVAL_S", 0):
+            await self._run({"implement-issue-issue-1": implement})
+        self.assertEqual(implement.log, [("signal", "stop_requested", "canceled"), ("cancel",)])
+
+    async def test_signal_of_closed_workflow_skips_cancel(self):
+        implement = FakeHandle([RUNNING, COMPLETED])
+        implement.signal_error = _rpc(RPCStatusCode.NOT_FOUND)
+        result, _ = await self._run({"implement-issue-issue-1": implement})
+        # Fechou sozinho entre o describe e o signal: não é cancelado nem conta como interrompido.
+        self.assertEqual(result, [])
+        self.assertEqual(implement.cancels, 0)
 
     async def test_other_rpc_error_propagates(self):
         plan = FakeHandle([_rpc(RPCStatusCode.UNAVAILABLE)])

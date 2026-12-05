@@ -5,9 +5,11 @@ from datetime import timedelta
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
+from temporalio.common import TypedSearchAttributes
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.worker import Worker
 
+from software_factory.orchestration import issue_state
 from software_factory.orchestration.models import (
     ExecutionEvent,
     AttachLinkRequest,
@@ -339,12 +341,43 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
             workflows=[PlanIssueWorkflow],
             activities=activities(fake),
         ):
+            self.workflow_id = f"plan-issue-{uuid.uuid4()}"
             return await self.client.execute_workflow(
                 PlanIssueWorkflow.run,
                 ISSUE,
-                id=f"plan-issue-{uuid.uuid4()}",
+                id=self.workflow_id,
                 task_queue=task_queue,
             )
+
+    async def search_attributes(self) -> TypedSearchAttributes:
+        handle = self.client.get_workflow_handle(self.workflow_id)
+        return (await handle.describe()).typed_search_attributes
+
+    async def test_publishes_stage_and_planned_outcome(self) -> None:
+        await self.run_workflow(FakeActivities())
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.IDENTIFIER), ISSUE.identifier)
+        self.assertEqual(attrs.get(issue_state.STAGE), "plan")
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "planned")
+
+    async def test_blocked_outcome(self) -> None:
+        fake = FakeActivities(blockers=[Blocker("ENG-1", "Login", "In Progress", None)])
+        await self.run_workflow(fake)
+        self.assertEqual((await self.search_attributes()).get(issue_state.OUTCOME), "blocked")
+
+    async def test_resumed_outcome(self) -> None:
+        fake = FakeActivities()
+        fake.open_pull = PullInfo(1, "https://github.com/acme/app/pull/1", "h", "main", "b")
+        fake.has_plan = True
+        await self.run_workflow(fake)
+        self.assertEqual((await self.search_attributes()).get(issue_state.OUTCOME), "resumed")
+
+    async def test_failure_outcome(self) -> None:
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(FakeActivities(fail_plan=True))
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "failed")
+        self.assertIs(attrs.get(issue_state.WAITING), False)
 
     async def test_happy_path(self) -> None:
         fake = FakeActivities()
