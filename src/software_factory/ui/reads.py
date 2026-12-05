@@ -4,13 +4,25 @@ Tudo passa por `storage.connect_readonly`: nenhum `GET` cria arquivo, tabela ou 
 ausente, tabela ausente ou coluna ausente (banco antigo) viram "sem dados", nunca exceção.
 """
 
+import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
-from software_factory.orchestration.token_usage import TokenCounts, WindowSample
+from software_factory.orchestration.token_store import SessionRow, aggregate_sessions
+from software_factory.orchestration.token_usage import (
+    STAGE_LABELS,
+    IssueUsage,
+    TokenCounts,
+    WindowSample,
+)
 from software_factory.storage import DatabaseMissing, connect_readonly
+
+FIX_ACTIVITIES = ("implement_fix", "implement_review_fix")
+# Tabelas onde um issue_id aparece mesmo sem linha em `issues` (issue sem backfill).
+_ISSUE_SOURCES = ("sessions", "events", "session_logs", "test_runs")
 
 
 @contextmanager
@@ -78,3 +90,307 @@ def workspace_counts(conn: sqlite3.Connection | None) -> tuple[int, int]:
     projects = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] if "projects" in present else 0
     sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] if "sessions" in present else 0
     return projects, sessions
+
+
+def parse_iso(value: str | None) -> datetime | None:
+    """ISO 8601 com fuso (sem fuso = UTC); `None` para vazio ou inválido."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _latest(values: Iterable[str | None]) -> str | None:
+    """O valor ISO mais recente (comparado como data, não como texto)."""
+    best: tuple[datetime, str] | None = None
+    for value in values:
+        parsed = parse_iso(value)
+        if parsed is not None and (best is None or parsed > best[0]):
+            best = (parsed, value)
+    return best[1] if best else None
+
+
+def _between(value: str | None, start: datetime | None, end: datetime | None) -> bool:
+    parsed = parse_iso(value)
+    return parsed is not None and start is not None and end is not None and start <= parsed < end
+
+
+def _id_filter(issue_ids: Iterable[str] | None, column: str = "issue_id") -> tuple[str, tuple]:
+    if issue_ids is None:
+        return "", ()
+    ids = tuple(dict.fromkeys(issue_ids))
+    if not ids:
+        return " AND 0", ()
+    return f" AND {column} IN ({', '.join('?' * len(ids))})", ids
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@dataclass(frozen=True)
+class IssueRow:
+    issue_id: str
+    identifier: str
+    title: str | None = None
+    url: str | None = None
+    project_id: str | None = None
+    project_name: str | None = None
+    type: str | None = None
+    epic_identifier: str | None = None
+    epic_title: str | None = None
+    repo: str | None = None
+    default_branch: str | None = None
+    branch: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    pr_number: int | None = None
+    pr_url: str | None = None
+    pr_state: str | None = None
+    updated_at: str | None = None
+
+
+_ISSUE_COLUMNS = (
+    "issue_id", "identifier", "title", "url", "project_id", "type", "epic_identifier",
+    "epic_title", "repo", "branch", "started_at", "finished_at", "pr_number", "pr_url",
+    "pr_state", "updated_at",
+)  # fmt: skip
+
+
+def _issue_select(conn: sqlite3.Connection) -> str:
+    present = columns(conn, "issues")
+    fields = [f"i.{c}" if c in present else f"NULL AS {c}" for c in _ISSUE_COLUMNS]
+    if "projects" in tables(conn):
+        fields += ["p.name AS project_name", "p.default_branch AS default_branch"]
+        join = " LEFT JOIN projects p ON p.project_id = i.project_id"
+    else:
+        fields += ["NULL AS project_name", "NULL AS default_branch"]
+        join = ""
+    return f"SELECT {', '.join(fields)} FROM issues i{join} WHERE 1"
+
+
+def _issue_row(row: sqlite3.Row) -> IssueRow:
+    return IssueRow(**{key: row[key] for key in row.keys()})
+
+
+def _orphan_ids(conn: sqlite3.Connection) -> set[str]:
+    """`issue_id`s das tabelas de execução (sem olhar se têm linha em `issues`)."""
+    present = tables(conn)
+    found: set[str] = set()
+    for table in _ISSUE_SOURCES:
+        if table in present and "issue_id" in columns(conn, table):
+            found |= {
+                r[0] for r in conn.execute(f"SELECT DISTINCT issue_id FROM {table}") if r[0]
+            }
+    return found
+
+
+def load_issues(
+    conn: sqlite3.Connection | None, issue_ids: Iterable[str] | None = None
+) -> dict[str, IssueRow]:
+    """Issues por `issue_id`: as de `issues` e, sem linha lá, as que só aparecem na execução
+    (`identifier = issue_id`, título `None`)."""
+    if conn is None:
+        return {}
+    wanted = None if issue_ids is None else set(issue_ids)
+    result: dict[str, IssueRow] = {}
+    if "issues" in tables(conn):
+        clause, params = _id_filter(wanted, "i.issue_id")
+        for row in conn.execute(_issue_select(conn) + clause, params):
+            result[row["issue_id"]] = _issue_row(row)
+    for issue_id in _orphan_ids(conn):
+        if issue_id not in result and (wanted is None or issue_id in wanted):
+            result[issue_id] = IssueRow(issue_id, issue_id)
+    return result
+
+
+def find_issue(conn: sqlite3.Connection | None, ref: str) -> IssueRow | None:
+    """Pelo `identifier` (sem diferenciar maiúsculas), senão pelo `issue_id`, senão por um id que
+    só aparece nas tabelas de execução."""
+    if conn is None:
+        return None
+    if "issues" in tables(conn):
+        select = _issue_select(conn)
+        row = conn.execute(select + " AND i.identifier = ? COLLATE NOCASE", (ref,)).fetchone()
+        row = row or conn.execute(select + " AND i.issue_id = ?", (ref,)).fetchone()
+        if row is not None:
+            return _issue_row(row)
+    return IssueRow(ref, ref) if ref in _orphan_ids(conn) else None
+
+
+def search_issues(conn: sqlite3.Connection | None, q: str, limit: int = 10) -> list[IssueRow]:
+    """`identifier` por prefixo ou `title` por trecho, sem diferenciar maiúsculas; os atualizados
+    mais recentemente primeiro."""
+    if conn is None or "issues" not in tables(conn):
+        return []
+    term = _escape_like(q)
+    rows = conn.execute(
+        _issue_select(conn)
+        + " AND (i.identifier LIKE ? ESCAPE '\\' OR i.title LIKE ? ESCAPE '\\')"
+        " ORDER BY i.updated_at DESC LIMIT ?",
+        (f"{term}%", f"%{term}%", limit),
+    ).fetchall()
+    return [_issue_row(row) for row in rows]
+
+
+@dataclass(frozen=True)
+class UsageRow:
+    usage: IssueUsage
+    sessions_by_provider: dict[str, int]
+    fix_attempts: int
+    rounds: dict[str, int]  # maior `round` por etapa (só etapas com rodada)
+    last_at: str | None  # maior `recorded_at`
+
+
+def _optional(present: set[str], column: str, default: str = "NULL") -> str:
+    return column if column in present else f"{default} AS {column}"
+
+
+def load_usage(
+    conn: sqlite3.Connection | None, issue_ids: Iterable[str] | None = None
+) -> dict[str, UsageRow]:
+    """Uso por issue: tokens e custo por etapa e no total (com as fatias da janela de 5h)."""
+    if conn is None or "sessions" not in tables(conn):
+        return {}
+    present = columns(conn, "sessions")
+    clause, params = _id_filter(issue_ids)
+    sessions = conn.execute(
+        "SELECT key, issue_id, stage, activity, recorded_at, complete, input_tokens,"
+        " output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd,"
+        f" {_optional(present, 'provider', repr('claude'))}, {_optional(present, 'round')}"
+        f" FROM sessions WHERE 1{clause}",
+        params,
+    ).fetchall()
+    windows: dict[str, list[WindowSample]] = {}
+    if "session_windows" in tables(conn):
+        for key, resets_at, first, last in conn.execute(
+            "SELECT session_key, resets_at, util_first, util_last FROM session_windows"
+        ):
+            windows.setdefault(key, []).append(WindowSample(resets_at, first, last))
+    grouped: dict[str, list[sqlite3.Row]] = {}
+    for row in sessions:
+        grouped.setdefault(row["issue_id"], []).append(row)
+    result: dict[str, UsageRow] = {}
+    for issue_id, rows in grouped.items():
+        by_stage: dict[str, list[SessionRow]] = {}
+        providers: dict[str, int] = {}
+        rounds: dict[str, int] = {}
+        for row in rows:
+            tokens = TokenCounts(
+                row["input_tokens"] or 0,
+                row["output_tokens"] or 0,
+                row["cache_creation_tokens"] or 0,
+                row["cache_read_tokens"] or 0,
+            )
+            by_stage.setdefault(row["stage"], []).append(
+                SessionRow(
+                    tokens, row["cost_usd"], bool(row["complete"]),
+                    windows.get(row["key"], []), row["provider"],
+                )
+            )  # fmt: skip
+            providers[row["provider"]] = providers.get(row["provider"], 0) + 1
+            if row["round"] is not None:
+                rounds[row["stage"]] = max(rounds.get(row["stage"], 0), row["round"])
+        everything = [item for items in by_stage.values() for item in items]
+        stages = {s: aggregate_sessions(by_stage[s]) for s in STAGE_LABELS if s in by_stage}
+        result[issue_id] = UsageRow(
+            usage=IssueUsage(stages, aggregate_sessions(everything)),
+            sessions_by_provider=providers,
+            fix_attempts=sum(1 for row in rows if row["activity"] in FIX_ACTIVITIES),
+            rounds=rounds,
+            last_at=_latest(row["recorded_at"] for row in rows),
+        )
+    return result
+
+
+def _event(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    data["files"] = json.loads(data["files"]) if data.get("files") else []
+    return data
+
+
+def open_questions(conn: sqlite3.Connection | None) -> list[dict]:
+    """Perguntas sem fechamento, as mais antigas primeiro."""
+    if "events" not in tables(conn):
+        return []
+    rows = conn.execute(
+        "SELECT * FROM events WHERE kind = 'question' AND closed_at IS NULL"
+        " ORDER BY created_at, rowid"
+    ).fetchall()
+    return [_event(row) for row in rows]
+
+
+def last_event(conn: sqlite3.Connection | None, kind: str) -> dict[str, dict]:
+    """O evento mais recente do tipo, por `issue_id`."""
+    if "events" not in tables(conn):
+        return {}
+    result: dict[str, dict] = {}
+    for row in conn.execute("SELECT * FROM events WHERE kind = ? ORDER BY created_at, rowid", (kind,)):
+        result[row["issue_id"]] = _event(row)
+    return result
+
+
+def last_tests(conn: sqlite3.Connection | None) -> dict[str, dict]:
+    """A execução de testes mais recente (por `started_at`), por `issue_id`."""
+    if "test_runs" not in tables(conn):
+        return {}
+    result: dict[str, dict] = {}
+    for row in conn.execute("SELECT * FROM test_runs WHERE issue_id IS NOT NULL ORDER BY started_at, rowid"):
+        result[row["issue_id"]] = dict(row)
+    return result
+
+
+def activity_times(conn: sqlite3.Connection | None) -> dict[str, str]:
+    """O maior início/fim de sessão com log e de execução de testes, por issue."""
+    times: dict[str, list[str | None]] = {}
+    for table in ("session_logs", "test_runs"):
+        if table not in tables(conn):
+            continue
+        for issue_id, started, finished in conn.execute(
+            f"SELECT issue_id, started_at, finished_at FROM {table} WHERE issue_id IS NOT NULL"
+        ):
+            times.setdefault(issue_id, []).extend((started, finished))
+    result = {issue_id: _latest(values) for issue_id, values in times.items()}
+    return {issue_id: value for issue_id, value in result.items() if value is not None}
+
+
+def merges_between(conn: sqlite3.Connection | None, start: str, end: str) -> int:
+    """Merges em `[start, end)`: `issue_merges.recorded_at`; sem linha lá, `issues.finished_at` da
+    issue com `pr_state = 'merged'`."""
+    present = tables(conn)
+    low, high = parse_iso(start), parse_iso(end)
+    when: dict[str, str | None] = {}
+    if "issues" in present and {"finished_at", "pr_state"} <= columns(conn, "issues"):
+        for issue_id, finished in conn.execute(
+            "SELECT issue_id, finished_at FROM issues WHERE pr_state = 'merged'"
+        ):
+            when[issue_id] = finished
+    if "issue_merges" in present:
+        for issue_id, recorded in conn.execute("SELECT issue_id, recorded_at FROM issue_merges"):
+            when[issue_id] = recorded
+    return sum(1 for value in when.values() if _between(value, low, high))
+
+
+def cost_between(
+    conn: sqlite3.Connection | None, start: str, end: str
+) -> tuple[TokenCounts, float | None]:
+    """Tokens e custo das sessões com `recorded_at` em `[start, end)`; custo `None` sem custo
+    conhecido."""
+    if "sessions" not in tables(conn):
+        return TokenCounts(), None
+    low, high = parse_iso(start), parse_iso(end)
+    tokens = TokenCounts()
+    costs: list[float] = []
+    for recorded, inp, out, creation, read, cost in conn.execute(
+        "SELECT recorded_at, input_tokens, output_tokens, cache_creation_tokens,"
+        " cache_read_tokens, cost_usd FROM sessions"
+    ):
+        if not _between(recorded, low, high):
+            continue
+        tokens = tokens + TokenCounts(inp or 0, out or 0, creation or 0, read or 0)
+        if cost is not None:
+            costs.append(cost)
+    return tokens, (sum(costs) if costs else None)
