@@ -147,8 +147,15 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   padrões. **Para a PER-29 (reaproveita `redact_log`):** o bruto guarda JSON dentro de string JSON, com aspas
   escapadas (`\"refresh_token\": \"...\"`), então todo padrão de redação novo precisa tratar a forma
   escapada; e uma linha `running` cujo arquivo não recebe escrita há tempo (mtime velho) deve ser tratada como
-  sessão morta (worker caiu sem fechar o log), não como sessão ao vivo. A leitura/API fica para a PER-29;
-  retenção não existe (sem limpeza).
+  sessão morta (worker caiu sem fechar o log), não como sessão ao vivo. **Leitura ao vivo (PER-28):**
+  `orchestration/log_reader.read_log(log_dir, path, offset) -> LogChunk(lines, next_offset, done)` lê a partir
+  de um offset em bytes e devolve só as linhas completas (até o último `\n`), já como `dict` (linha inválida é
+  pulada, mas conta no offset). Quando o `.jsonl` some (o worker trocou pelo `.gz`, inclusive entre a checagem
+  e a abertura), cai no `.jsonl.gz` com o mesmo offset (bytes descomprimidos) e `done=True`; sem nenhum dos
+  dois, chunk vazio e `done=True`. Recusa com `ValueError` offset negativo e caminho (ou symlink) fora do
+  `log_dir`. Serve também ao `.raw.jsonl`. Na `api`, `Settings.log_dir` vem de `FACTORY_LOG_DIR` com o mesmo
+  default do worker (`config.default_log_dir`). A API dos logs fica para a PER-29; retenção não existe (sem
+  limpeza).
 
 
 ## Estrutura
@@ -220,6 +227,8 @@ src/software_factory/
     session_log.py    # PER-25: LogLevel/LogEntry, redact_log, JsonLines, SessionTrace (skills e arquivos), finish_line,
                       # SessionLogWriter (JSONL ao vivo + bruto, gzip no fim, nunca levanta) e TestOutputLog (cabeça + cauda)
     log_store.py      # LogStore (SQLite): tabelas `session_logs` e `test_runs`, SessionStatus/TestRunStatus
+    log_reader.py     # PER-28: read_log/LogChunk, leitura do log ao vivo por offset em bytes (troca para o .gz)
+    webhook_store.py  # PER-28: WebhookStore (SQLite), tabela `factory_state` (hora do último webhook)
     event_store.py    # PER-18: EventStore (SQLite), tabela `events`; fecha perguntas no `record` (EventKind/EventLevel/QuestionReason ficam em `models.py`)
     event_activities.py   # EventActivities.record_event
     event_reporting.py    # helper dos workflows: record_event/record_failure (30 s, 3 tentativas; gravar nunca derruba o workflow)

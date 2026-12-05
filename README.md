@@ -312,7 +312,7 @@ temporal workflow list --query 'FactoryWaiting = true'
 | `FACTORY_BUDGET_REVIEW_USD` | worker | opcional: o mesmo para a review (default `5`). `0` desliga |
 | `FACTORY_BUDGET_WINDOW_PERCENT` | worker | opcional: % da janela de 5h do provedor que uma etapa pode gastar (default `50`). `0` desliga. Valor fora de 0–100 impede o worker de subir |
 | `TOKEN_USAGE_DB` | worker, webhook, CLI | opcional: arquivo SQLite do uso de tokens, da config/credenciais e do limite atual de cada provedor (WAL; o worker grava a execução; a `api` grava a config/credenciais de provedores e a hora do último webhook (`factory_state`); a CLI grava a config; todos precisam apontar para o mesmo arquivo, no mesmo host e volume local) (default `token_usage.db`); no WSL com o repo em `/mnt/c` ou OneDrive, prefira um caminho no lado Linux (ex.: `~/.local/share/software-factory/token_usage.db`): o lock do SQLite em drvfs não é confiável, a sincronização pode travar ou reverter o arquivo, e erro de escrita só vira warning no log |
-| `FACTORY_LOG_DIR` | worker | opcional: diretório dos logs das sessões de IA e dos testes (PER-25; ver "Log das sessões"). Default `session-logs/` ao lado do `TOKEN_USAGE_DB`; precisa estar no mesmo volume que a `api` lê (no compose, `/data/session-logs`). Sem limpeza automática |
+| `FACTORY_LOG_DIR` | worker, webhook | opcional: diretório dos logs das sessões de IA e dos testes (PER-25; ver "Log das sessões"). Default `session-logs/` ao lado do `TOKEN_USAGE_DB`; precisa estar no mesmo volume que a `api` lê (no compose, `/data/session-logs`). A `api` lê os logs pelo `log_reader`, que recusa caminho fora desse diretório. Sem limpeza automática |
 
 ### GitHub App
 
@@ -531,6 +531,10 @@ O que o log cobre e o caminho vão para o SQLite (`TOKEN_USAGE_DB`): `session_lo
 `raw_path`, skills usadas e arquivos escritos) e `test_runs` (comando, status, `exit_code`, resumo da falha e o
 `log_path`; a saída fica no arquivo do `log_path`, não no banco). Com o log desligado (`log_dir` vazio, só nos
 testes unitários) nenhuma das duas tabelas ganha linha.
+
+O `.jsonl` pode ser lido enquanto a sessão roda (`orchestration/log_reader.py`, PER-28): a leitura parte de
+um offset em bytes e devolve só as linhas completas, junto com o próximo offset. Quando a sessão acaba e o
+arquivo vira `.jsonl.gz`, o mesmo offset continua valendo, porque o gzip guarda os mesmos bytes.
 
 **Redação:** toda linha e todo bruto passam pela redação antes de ir para o disco: valores das credenciais do
 provedor no sandbox (só os segredos: o `CODEX_HOME` é caminho e fica legível), tokens (GitHub, Anthropic, Linear, E2B, JWT), URLs com credencial e valores de chaves
