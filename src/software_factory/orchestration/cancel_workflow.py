@@ -7,13 +7,16 @@ from temporalio.exceptions import ActivityError
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.cancellation import is_cancellation, render_cancel_comment
     from software_factory.orchestration.event_reporting import record_event
+    from software_factory.orchestration.metadata_reporting import record_pull
     from software_factory.orchestration.models import (
+        PR_CLOSED,
         BranchRequest,
         CancelResult,
         CommentRequest,
         EventKind,
         EventLevel,
         PlanIssueInput,
+        PullRecord,
         RepoResolution,
         RollbackResult,
     )
@@ -40,7 +43,8 @@ def _cause(error: ActivityError) -> str:
 @workflow.defn
 class CancelIssueWorkflow:
     """Issue cancelada: interrompe as etapas rodando, desfaz `factory/<ID>` (fecha a PR e apaga a
-    branch) e comenta o resultado na issue.
+    branch) e comenta o resultado na issue. Metadados (PER-26): a PR fechada é gravada como
+    `closed`.
 
     Chama `resolve_repo` direto, e não `resolve_target`: sem repo, o cancelamento não comenta
     "não sabe em qual repo trabalhar" nem falha; só relata que não limpou o repo."""
@@ -95,6 +99,8 @@ class CancelIssueWorkflow:
                     problem = f"falha ao desfazer `factory/{issue.identifier}` ({_cause(error)})"
             else:
                 problem = resolution.problem or "o repo da issue não foi resolvido"
+        if rollback is not None and rollback.closed_pull:
+            await record_pull(PullRecord(issue.issue_id, rollback.closed_pull, PR_CLOSED))
         body = render_cancel_comment(issue.identifier, stopped, rollback, problem)
         if body is not None:
             await workflow.execute_activity(

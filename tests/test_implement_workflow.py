@@ -38,8 +38,11 @@ from software_factory.orchestration.models import (
     HumanAnswer,
     ImplementRequest,
     ImplementResult,
+    IssueRecordRequest,
     MoveIssueRequest,
     PlanIssueInput,
+    PR_OPEN,
+    PullRecord,
     PullRequestRequest,
     RepoResolution,
     RepoTarget,
@@ -181,6 +184,9 @@ class FakeActivities(ProviderState):
         # Eventos da execução (PER-18), fora de `calls`: não mudam as sequências.
         self.events: list[ExecutionEvent] = []
         self.fail_record_event = False
+        # Metadados (PER-26), fora de `calls` pelo mesmo motivo.
+        self.metadata: list = []
+        self.fail_record_metadata = False
         self.moves: list[MoveIssueRequest] = []
         self.commits: list[CommitImplementationRequest] = []
         self.pulls: list[PullRequestRequest] = []
@@ -419,10 +425,24 @@ class FakeActivities(ProviderState):
             raise ApplicationError("db travado", non_retryable=True)
         self.events.append(event)
 
+    @activity.defn(name="record_issue")
+    async def record_issue(self, request: IssueRecordRequest) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(request)
+
+    @activity.defn(name="record_pull")
+    async def record_pull(self, record: PullRecord) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(record)
+
 
 def activities(fake: FakeActivities) -> list:
     return [
         fake.record_event,
+        fake.record_issue,
+        fake.record_pull,
         fake.resolve_repo,
         fake.move_issue,
         fake.plan_exists,
@@ -744,6 +764,28 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(result.outcome, OUTCOME_PR_OPENED)
         self.assertEqual(fake.calls, baseline.calls)
         self.assertEqual(fake.events, [])
+
+    async def test_records_issue_and_open_pull(self) -> None:
+        fake = FakeActivities()
+        await self.run_workflow(fake)
+        self.assertEqual(
+            fake.metadata,
+            [
+                IssueRecordRequest(ISSUE.issue_id, target=TARGET, started=True),
+                PullRecord(ISSUE.issue_id, PR_URL, PR_OPEN),
+            ],
+        )
+
+    async def test_record_metadata_failure_does_not_break_workflow(self) -> None:
+        baseline = FakeActivities()
+        await self.run_workflow(baseline)
+        fake = FakeActivities()
+        fake.fail_record_metadata = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, OUTCOME_PR_OPENED)
+        self.assertEqual(result.pr_url, PR_URL)
+        self.assertEqual(fake.calls, baseline.calls)
+        self.assertEqual(fake.metadata, [])
 
     def _questions(self, fake: FakeActivities) -> list[int]:
         """Índices, em `fake.calls`, dos post_comment que são perguntas."""

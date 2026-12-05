@@ -9,11 +9,15 @@ from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.metadata_reporting import record_issue, record_pull
     from software_factory.orchestration.models import (
         OUTCOME_MERGED,
         OUTCOME_NO_PR,
         OUTCOME_SKIPPED,
         OUTCOME_STOPPED,
+        MERGE_METHOD_SQUASH,
+        PR_MERGED,
+        PR_OPEN,
         STATE_DONE,
         STATE_IN_REVIEW,
         BranchRequest,
@@ -28,6 +32,7 @@ with workflow.unsafe.imports_passed_through():
         MoveIssueRequest,
         PlanIssueInput,
         PullInfo,
+        PullRecord,
         QuestionReason,
         ReviewFinding,
         ReviewFixRequest,
@@ -171,7 +176,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
     move a issue para Done. Cada rodada começa com o merge da branch default em factory/<issue>
     (conflito: sessão de resolução). MAX_REVIEW_ROUNDS rodadas seguidas sem aprovação viram pergunta.
     Issue fora de In Review: para (OUTCOME_STOPPED), sem merge. Antes de cada sessão confere o
-    orçamento da etapa (PER-49), como a implementação. Em falha, sem compensação."""
+    orçamento da etapa (PER-49), como a implementação. Metadados (PER-26): grava projeto e issue
+    depois de resolver o repo, a PR aberta (uma vez por run) e a PR mergeada com o sha.
+    Em falha, sem compensação."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -222,7 +229,10 @@ class ReviewIssueWorkflow(SessionWorkflow):
             workflow.logger.info("%s saiu de %s; não revisa", issue.identifier, STATE_IN_REVIEW)
             return ReviewResult(issue.identifier, OUTCOME_SKIPPED)
         self._target = await resolve_target(issue)
+        await record_issue(issue.issue_id, target=self.target, started=True)
 
+        # A PR aberta é gravada uma vez por run (a primeira encontrada).
+        pull_recorded = False
         rounds: list[ReviewRound] = []
         # Rodadas que não terminaram em merge (ver MAX_REVIEW_ROUNDS); a resposta à pergunta de
         # travamento zera.
@@ -238,6 +248,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
             pull = await self._pull_info(issue)
             if pull is None:
                 return await self._no_pr(issue, follow_ups)
+            if not pull_recorded:
+                await record_pull(PullRecord(issue.issue_id, pull.url, PR_OPEN))
+                pull_recorded = True
             if fix_rounds >= MAX_REVIEW_ROUNDS:
                 question = review_stuck_question(fix_rounds, rounds[-1])
                 label = REVIEW_STUCK_QUESTION.format(n=fix_rounds)
@@ -390,6 +403,11 @@ class ReviewIssueWorkflow(SessionWorkflow):
             finally:
                 raise_if_cancelled()
             if merge.merged:
+                await record_pull(
+                    PullRecord(
+                        issue.issue_id, pull.url, PR_MERGED, merge.sha, MERGE_METHOD_SQUASH
+                    )
+                )
                 await self._move(
                     MoveIssueRequest(
                         issue.issue_id, to_state=STATE_DONE, from_state=STATE_IN_REVIEW

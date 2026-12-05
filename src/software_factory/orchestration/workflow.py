@@ -9,6 +9,7 @@ from software_factory.orchestration.cancellation import is_cancellation, raise_i
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.metadata_reporting import record_issue
     from software_factory.orchestration.models import (
         STATE_IN_PLANNING,
         STATE_IN_PROGRESS,
@@ -108,6 +109,9 @@ class PlanIssueWorkflow(SessionWorkflow):
     Divisão (PER-50): plano acima de `target.split_limits` pergunta antes de In Progress; com
     `dividir` cria sub-issues encadeadas por `blocks` e a mãe fica em In Planning.
 
+    Metadados (PER-26): grava os bloqueadores da issue e, depois de resolver o repo, o projeto e a
+    issue (com o início).
+
     Em falha a issue fica no status em que estava (sem compensação)."""
 
     def __init__(self) -> None:
@@ -162,11 +166,16 @@ class PlanIssueWorkflow(SessionWorkflow):
                 issue.identifier,
                 ", ".join(b.identifier for b in blockers),
             )
+            await record_issue(
+                issue.issue_id, blocked_by=tuple(b.identifier for b in blockers)
+            )
             return PlanResult(
                 identifier=issue.identifier, blocked=tuple(b.identifier for b in blockers)
             )
         # Antes de mover: issue sem repo resolvido não sai de To Do.
         target = await resolve_target(issue)
+        # Antes da retomada: issue retomada também grava projeto, repo e início; limpa o bloqueio.
+        await record_issue(issue.issue_id, target=target, blocked_by=(), started=True)
         resumed = await self._resume(issue, target)
         if resumed is not None:
             return resumed

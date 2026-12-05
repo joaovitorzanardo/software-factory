@@ -26,11 +26,15 @@ from software_factory.orchestration.models import (
     FixRequest,
     FollowUpIssue,
     HumanAnswer,
+    IssueRecordRequest,
     MergeRequest,
     MergeResult,
     MoveIssueRequest,
     PlanIssueInput,
+    PR_MERGED,
+    PR_OPEN,
     PullInfo,
+    PullRecord,
     ReviewFinding,
     ReviewFixRequest,
     ReviewReport,
@@ -170,6 +174,9 @@ class FakeReviewActivities(ProviderState):
         # Eventos da execução (PER-18), fora de `calls`: não mudam as sequências.
         self.events: list[ExecutionEvent] = []
         self.fail_record_event = False
+        # Metadados (PER-26), fora de `calls` pelo mesmo motivo.
+        self.metadata: list = []
+        self.fail_record_metadata = False
         self.moves: list[MoveIssueRequest] = []
         self.commits: list[CommitImplementationRequest] = []
         self.review_requests: list[ReviewRequest] = []
@@ -368,10 +375,24 @@ class FakeReviewActivities(ProviderState):
             raise ApplicationError("db travado", non_retryable=True)
         self.events.append(event)
 
+    @activity.defn(name="record_issue")
+    async def record_issue(self, request: IssueRecordRequest) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(request)
+
+    @activity.defn(name="record_pull")
+    async def record_pull(self, record: PullRecord) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(record)
+
 
 def activities(fake: FakeReviewActivities) -> list:
     return [
         fake.record_event,
+        fake.record_issue,
+        fake.record_pull,
         fake.resolve_repo,
         fake.move_issue,
         fake.pull_request_info,
@@ -477,6 +498,36 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(merged.kind, "merged")
         self.assertEqual(merged.level, "INFO")
         self.assertIn(PR_URL, merged.text)
+
+    async def test_records_open_pull_once_per_run(self) -> None:
+        fake = FakeReviewActivities(merges=[MergeResult(False, head_changed=True)])
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "merged")
+        self.assertEqual(self.count(fake, "review_pull"), 2)
+        opened = [m for m in fake.metadata if isinstance(m, PullRecord) and m.state == PR_OPEN]
+        self.assertEqual(opened, [PullRecord(ISSUE.issue_id, PR_URL, PR_OPEN)])
+        self.assertEqual(
+            fake.metadata[0], IssueRecordRequest(ISSUE.issue_id, target=TARGET, started=True)
+        )
+
+    async def test_merge_records_merged_pull(self) -> None:
+        fake = FakeReviewActivities(merges=[MergeResult(True, sha="abc")])
+        await self.run_workflow(fake)
+        self.assertEqual(
+            fake.metadata,
+            [
+                IssueRecordRequest(ISSUE.issue_id, target=TARGET, started=True),
+                PullRecord(ISSUE.issue_id, PR_URL, PR_OPEN),
+                PullRecord(ISSUE.issue_id, PR_URL, PR_MERGED, "abc", "squash"),
+            ],
+        )
+
+    async def test_record_metadata_failure_does_not_break_workflow(self) -> None:
+        fake = FakeReviewActivities()
+        fake.fail_record_metadata = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, ReviewResult("ENG-12", "merged", PR_URL))
+        self.assertEqual(fake.metadata, [])
 
     async def test_approved_review_merges_and_moves_to_done(self) -> None:
         fake = FakeReviewActivities()
