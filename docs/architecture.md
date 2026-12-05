@@ -737,6 +737,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `não encontradas`; erro numa issue é logado e vai para `falhas`, sem parar as demais. Imprime
   `gravadas: N, não encontradas: N, falhas: N` e sai com 1 se houver falha. Idempotente: issues já em
   `issues` não vão ao Linear. Exige `LINEAR_API_KEY`; usa `TOKEN_USAGE_DB`.
+  Se o workflow é cancelado logo após um merge bem-sucedido, ou `record_pull(merged)` falha após os
+  retries, a issue fica com `pr_state = open` e `finished_at` NULL; nada reconcilia depois (a
+  gravação só loga).
   **Deploy PER-26:** activities `record_issue`/`record_pull` novas em `plan-`, `implement-`,
   `review-issue-*` e `cancel-issue-*`; deploy só sem nenhum deles rodando. Depois do deploy, rode
   `software-factory-backfill` uma vez (no compose: `docker compose run --rm -T worker
