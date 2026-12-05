@@ -890,9 +890,11 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
 
 
     async def cancel_workflow(
-        self, fake: FakeActivities, started: asyncio.Event
+        self, fake: FakeActivities, started: asyncio.Event, stop_signal: str | None = None
     ) -> WorkflowFailureError:
+        """Cancela depois de `started`; guarda os search attributes finais em `cancel_attrs`."""
         task_queue = f"test-{uuid.uuid4()}"
+        workflow_id = f"plan-issue-{uuid.uuid4()}"
         async with self.isolated_client() as client:
             async with Worker(
                 client,
@@ -900,14 +902,25 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
                 workflows=[PlanIssueWorkflow],
                 activities=activities(fake),
             ):
-                return await cancel_after(
-                    client,
-                    PlanIssueWorkflow.run,
-                    ISSUE,
-                    f"plan-issue-{uuid.uuid4()}",
-                    task_queue,
-                    started,
+                error = await cancel_after(
+                    client, PlanIssueWorkflow.run, ISSUE, workflow_id, task_queue, started, stop_signal
                 )
+                description = await client.get_workflow_handle(workflow_id).describe()
+                self.cancel_attrs = description.typed_search_attributes
+                return error
+
+    async def test_pause_during_plan_publishes_paused(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeActivities):
+            @activity.defn(name="generate_plan")
+            async def generate_plan(self, request: PlanRequest) -> str:
+                await heartbeat_until_cancelled(started)
+                raise AssertionError("não chega aqui")
+
+        await self.cancel_workflow(Fake(), started, stop_signal="paused")
+        self.assertEqual(self.cancel_attrs.get(issue_state.OUTCOME), "paused")
+        self.assertIs(self.cancel_attrs.get(issue_state.WAITING), False)
 
     async def test_cancel_during_plan_kills_sandbox(self) -> None:
         started = asyncio.Event()

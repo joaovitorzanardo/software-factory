@@ -6,7 +6,7 @@ from typing import TypeVar
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, FailureError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import (  # noqa: F401 (reexportado)
@@ -16,6 +16,8 @@ from software_factory.orchestration.cancellation import (  # noqa: F401 (reexpor
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.models import (
+        OUTCOME_CANCELED,
+        OUTCOME_FAILED,
         SYNC_CONFLICT,
         SYNC_MERGED,
         AnalyzeRequest,
@@ -63,7 +65,8 @@ with workflow.unsafe.imports_passed_through():
     from software_factory.providers.base import parse_usage_limit
     from software_factory.orchestration.budget import budget_label, budget_question, over_budget
     from software_factory.orchestration.token_usage import stage_for_workflow
-    from software_factory.orchestration.event_reporting import record_event
+    from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.issue_state import publish_outcome, publish_start
 
 T = TypeVar("T")
 
@@ -269,6 +272,30 @@ class SessionWorkflow:
 
     def _receive_stop(self, outcome: str) -> None:
         self._stop_outcome = outcome
+
+    async def _run_tracked(
+        self, issue: PlanIssueInput, stage: str, outcome_of: Callable[[T], str]
+    ) -> T:
+        """Roda `self._run(issue)` publicando etapa e outcome nos search attributes (PER-27).
+
+        Cancelamento publica o motivo do signal `stop_requested` (paused/canceled), ou
+        `canceled` sem signal; outra falha publica `failed` e grava o evento `failure`. Em
+        sucesso publica `outcome_of(result)`; o `_record_outcome` fica com a subclasse."""
+        publish_start(issue.identifier, stage)
+        try:
+            result = await self._run(issue)  # type: ignore[attr-defined]
+        except asyncio.CancelledError:
+            publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
+            raise
+        except FailureError as error:
+            if is_cancellation(error):
+                publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
+            else:
+                publish_outcome(OUTCOME_FAILED)
+                await record_failure(issue.issue_id, error)
+            raise
+        publish_outcome(outcome_of(result))
+        return result
 
     async def _move(self, request: MoveIssueRequest) -> bool:
         return await workflow.execute_activity(

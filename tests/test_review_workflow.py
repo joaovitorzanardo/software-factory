@@ -1167,9 +1167,11 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
 
 
     async def cancel_workflow(
-        self, fake: FakeReviewActivities, started: asyncio.Event
+        self, fake: FakeReviewActivities, started: asyncio.Event, stop_signal: str | None = None
     ) -> WorkflowFailureError:
+        """Cancela depois de `started`; guarda os search attributes finais em `cancel_attrs`."""
         task_queue = f"test-{uuid.uuid4()}"
+        workflow_id = f"review-issue-{uuid.uuid4()}"
         async with self.isolated_client() as client:
             fake.client = client
             async with Worker(
@@ -1178,14 +1180,25 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
                 workflows=[ReviewIssueWorkflow],
                 activities=activities(fake),
             ):
-                return await cancel_after(
-                    client,
-                    ReviewIssueWorkflow.run,
-                    ISSUE,
-                    f"review-issue-{uuid.uuid4()}",
-                    task_queue,
-                    started,
+                error = await cancel_after(
+                    client, ReviewIssueWorkflow.run, ISSUE, workflow_id, task_queue, started, stop_signal
                 )
+                description = await client.get_workflow_handle(workflow_id).describe()
+                self.cancel_attrs = description.typed_search_attributes
+                return error
+
+    async def test_cancel_during_review_publishes_canceled(self) -> None:
+        started = asyncio.Event()
+
+        class Fake(FakeReviewActivities):
+            @activity.defn(name="review_pull")
+            async def review_pull(self, request: ReviewRequest) -> ReviewReport:
+                await heartbeat_until_cancelled(started)
+                raise AssertionError("não chega aqui")
+
+        await self.cancel_workflow(Fake(), started, stop_signal=None)
+        self.assertEqual(self.cancel_attrs.get(issue_state.OUTCOME), "canceled")
+        self.assertIs(self.cancel_attrs.get(issue_state.WAITING), False)
 
     async def test_cancel_during_review_kills_sandbox(self) -> None:
         started = asyncio.Event()

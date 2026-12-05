@@ -1,24 +1,17 @@
-import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, FailureError
+from temporalio.exceptions import ActivityError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import is_cancellation, raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
-    from software_factory.orchestration.event_reporting import record_event, record_failure
-    from software_factory.orchestration.issue_state import (
-        plan_outcome,
-        publish_outcome,
-        publish_start,
-    )
+    from software_factory.orchestration.event_reporting import record_event
+    from software_factory.orchestration.issue_state import plan_outcome
     from software_factory.orchestration.metadata_reporting import record_issue
     from software_factory.orchestration.models import (
-        OUTCOME_CANCELED,
-        OUTCOME_FAILED,
         STATE_IN_PLANNING,
         STATE_IN_PROGRESS,
         STATE_IN_REVIEW,
@@ -136,20 +129,7 @@ class PlanIssueWorkflow(SessionWorkflow):
 
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> PlanResult:
-        publish_start(issue.identifier, STAGE_PLAN)
-        try:
-            result = await self._run(issue)
-        except asyncio.CancelledError:
-            publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
-            raise
-        except FailureError as error:
-            if is_cancellation(error):
-                publish_outcome(self._stop_outcome or OUTCOME_CANCELED)
-            else:
-                publish_outcome(OUTCOME_FAILED)
-                await record_failure(issue.issue_id, error)
-            raise
-        publish_outcome(plan_outcome(result))
+        result = await self._run_tracked(issue, STAGE_PLAN, plan_outcome)
         await self._record_outcome(issue, result)
         return result
 

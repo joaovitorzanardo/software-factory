@@ -22,11 +22,20 @@ async def heartbeat_until_cancelled(started: asyncio.Event) -> None:
 
 
 async def cancel_after(
-    client: Client, run: Any, arg: Any, workflow_id: str, task_queue: str, started: asyncio.Event
+    client: Client,
+    run: Any,
+    arg: Any,
+    workflow_id: str,
+    task_queue: str,
+    started: asyncio.Event,
+    stop_signal: str | None = None,
 ) -> WorkflowFailureError:
-    """Inicia o workflow, espera `started`, cancela e devolve o erro do resultado."""
+    """Inicia o workflow, espera `started`, cancela e devolve o erro do resultado. Com
+    `stop_signal`, manda antes o signal `stop_requested`, como a pausa e o cancelamento."""
     handle = await client.start_workflow(run, arg, id=workflow_id, task_queue=task_queue)
     await asyncio.wait_for(started.wait(), timeout=30)
+    if stop_signal is not None:
+        await handle.signal("stop_requested", stop_signal)
     await handle.cancel()
     try:
         await handle.result()
