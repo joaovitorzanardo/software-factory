@@ -16,6 +16,9 @@ fecha (cancelamento com ``TRY_CANCEL``): a trava que ela segura vaza no
 servidor. Esses testes usam ``isolated_client()``, um servidor só deles.
 
 Worker e task queue continuam sendo criados por teste.
+
+Os search attributes da PER-27 (``issue_state``) são registrados em cada
+servidor; sem isso, o upsert numa workflow falha a workflow task para sempre.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ from temporalio.client import (
 )
 from temporalio.service import RPCError
 from temporalio.testing import WorkflowEnvironment
+
+from software_factory.orchestration.issue_state import register_search_attributes
 
 
 class _StartedWorkflows(Interceptor):
@@ -72,6 +77,7 @@ class SharedTemporalTestCase(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls) -> None:
         super().setUpClass()
         env = asyncio.run(WorkflowEnvironment.start_time_skipping())
+        asyncio.run(register_search_attributes(env.client))
         cls.env = env
         cls.addClassCleanup(lambda: asyncio.run(env.shutdown()))
 
@@ -95,6 +101,7 @@ class SharedTemporalTestCase(unittest.IsolatedAsyncioTestCase):
         servidor compartilhado, isso pararia o relógio para o resto da classe.
         """
         async with await WorkflowEnvironment.start_time_skipping() as env:
+            await register_search_attributes(env.client)
             yield env.client
 
     async def _terminate_started(self, started: _StartedWorkflows) -> None:

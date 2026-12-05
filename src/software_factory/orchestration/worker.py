@@ -24,6 +24,7 @@ from software_factory.orchestration.cancel_activities import CancelActivities
 from software_factory.orchestration.cancel_workflow import CancelIssueWorkflow
 from software_factory.orchestration.github_activities import GitHubActivities
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
+from software_factory.orchestration.issue_state import register_search_attributes
 from software_factory.orchestration.linear_activities import LinearActivities
 from software_factory.orchestration.pause_workflow import PauseIssueWorkflow
 from software_factory.orchestration.notify_activities import NotifyActivities, UsageAlertNotifier
@@ -93,6 +94,7 @@ def log_session_models(registry: ProviderRegistry, logger: logging.Logger) -> No
 async def run_worker(settings: FactorySettings) -> None:
     logger = logging.getLogger(__name__)
     client = await Client.connect(settings.temporal_address)
+    await register_search_attributes(client)
     workflows: list[type] = [
         PlanIssueWorkflow,
         ImplementIssueWorkflow,

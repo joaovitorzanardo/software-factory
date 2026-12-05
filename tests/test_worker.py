@@ -102,6 +102,7 @@ class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
             )
             with (
                 mock.patch.object(worker_module.Client, "connect", mock.AsyncMock()),
+                mock.patch.object(worker_module, "register_search_attributes", mock.AsyncMock()),
                 mock.patch.object(worker_module, "Worker", CapturingWorker),
                 mock.patch.object(worker_module, "install_shutdown_handlers"),
             ):
