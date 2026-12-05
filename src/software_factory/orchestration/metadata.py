@@ -8,6 +8,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from temporalio.exceptions import ApplicationError
+
 from software_factory.linear.client import LinearClient
 
 ISSUE_METADATA_QUERY = """
@@ -93,8 +95,16 @@ def parse_issue_snapshot(issue: dict, trigger_labels: Iterable[str]) -> IssueSna
 async def fetch_issue_snapshot(
     linear: LinearClient, issue_id: str, trigger_labels: Iterable[str]
 ) -> IssueSnapshot | None:
-    """Busca a issue no Linear; `None` se ela não existir."""
-    data = await linear.execute(ISSUE_METADATA_QUERY, {"id": issue_id})
+    """Busca a issue no Linear; `None` se ela não existir.
+
+    `issue(id:)` é não nulo: id apagado/desconhecido vem como erro GraphQL "Entity not found".
+    """
+    try:
+        data = await linear.execute(ISSUE_METADATA_QUERY, {"id": issue_id})
+    except ApplicationError as error:
+        if "Entity not found" in str(error):
+            return None
+        raise
     issue = data.get("issue")
     if not issue:
         return None

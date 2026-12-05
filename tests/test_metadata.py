@@ -1,6 +1,8 @@
 import unittest
 from typing import Any
 
+from temporalio.exceptions import ApplicationError
+
 from software_factory.orchestration.metadata import (
     ISSUE_METADATA_QUERY,
     IssueSnapshot,
@@ -36,6 +38,8 @@ class FakeLinear:
 
     async def execute(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((query, variables))
+        if isinstance(self.data, Exception):
+            raise self.data
         return self.data
 
 
@@ -75,6 +79,16 @@ class FetchIssueSnapshotTest(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_returns_none_for_missing_issue(self):
         linear = FakeLinear({"issue": None})
         self.assertIsNone(await fetch_issue_snapshot(linear, "x", ["feature"]))  # type: ignore[arg-type]
+
+    async def test_fetch_returns_none_when_linear_says_entity_not_found(self):
+        error = ApplicationError("Linear respondeu com erro: Entity not found: Issue", non_retryable=True)
+        linear = FakeLinear(error)  # type: ignore[arg-type]
+        self.assertIsNone(await fetch_issue_snapshot(linear, "x", ["feature"]))  # type: ignore[arg-type]
+
+    async def test_fetch_reraises_other_application_errors(self):
+        linear = FakeLinear(ApplicationError("Linear respondeu com erro: boom"))  # type: ignore[arg-type]
+        with self.assertRaises(ApplicationError):
+            await fetch_issue_snapshot(linear, "x", ["feature"])  # type: ignore[arg-type]
 
 
 class PullNumberTest(unittest.TestCase):

@@ -125,7 +125,7 @@ class GitHubClient:
         if response.status_code in (405, 409):
             return False, self._message(response) or f"HTTP {response.status_code}"
         self._check(response)
-        return True, response.json()["sha"]
+        return True, response.json().get("sha", "")
 
     async def merge_branches(self, base: str, head: str, message: str) -> str | None:
         """Merge de `head` em `base` feito no servidor (`POST /merges`).

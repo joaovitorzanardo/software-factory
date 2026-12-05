@@ -66,6 +66,13 @@ class BackfillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.missing, ["i1"])
         self.assertEqual(report.failed, ["i2"])
 
+    async def test_backfill_counts_entity_not_found_as_missing(self) -> None:
+        self._sessions("i1")
+        error = ApplicationError("Linear respondeu com erro: Entity not found: Issue", non_retryable=True)
+        report = await backfill(self.store, FakeLinear({"i1": error}), LABELS)  # type: ignore[arg-type]
+        self.assertEqual(report.missing, ["i1"])
+        self.assertEqual(report.failed, [])
+
     async def test_backfill_skips_known_issues(self) -> None:
         self._sessions("i1")
         linear = FakeLinear({"i1": issue("i1")})
