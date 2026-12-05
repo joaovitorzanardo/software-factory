@@ -10,6 +10,7 @@ from unittest import mock
 import software_factory.orchestration.worker as worker_module
 from software_factory.config import FactorySettings
 from software_factory.orchestration.activities import SandboxActivities
+from software_factory.orchestration.event_activities import EventActivities
 from software_factory.orchestration.log_store import LogStore
 from software_factory.providers.credentials import EnvCredentials
 from software_factory.orchestration.worker import (
@@ -63,6 +64,13 @@ class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
         }  # fmt: skip
         self.assertIsInstance(sandbox.log_store, LogStore)
         self.assertEqual(sandbox.log_store._path, sandbox.settings.token_usage_db)
+
+    async def test_worker_registers_record_event(self) -> None:
+        functions = [fn for fn in await self.registered_functions() if fn.__name__ == "record_event"]
+        self.assertEqual(len(functions), 1)
+        events = functions[0].__self__
+        self.assertIsInstance(events, EventActivities)
+        self.assertTrue(events.store._path.endswith("t.db"))
 
     async def registered_activities(self) -> list[str]:
         return [getattr(fn, "__name__", "") for fn in await self.registered_functions()]

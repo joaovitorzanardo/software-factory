@@ -14,6 +14,8 @@ from software_factory.github.client import github_clients
 from software_factory.linear.client import LinearClient
 from software_factory.orchestration.activities import REPO_DIR, SandboxActivities
 from software_factory.orchestration.token_activities import TokenUsageActivities
+from software_factory.orchestration.event_activities import EventActivities
+from software_factory.orchestration.event_store import EventStore
 from software_factory.orchestration.log_store import LogStore
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.cancel_activities import CancelActivities
@@ -131,6 +133,7 @@ async def run_worker(settings: FactorySettings) -> None:
         log_store=LogStore(settings.token_usage_db),
     )
     tokens = TokenUsageActivities(token_store)
+    events = EventActivities(EventStore(settings.token_usage_db))
     review = ReviewActivities(activities)
     linear_client = LinearClient(settings.linear_api_key)
     linear = LinearActivities(linear_client)
@@ -175,6 +178,7 @@ async def run_worker(settings: FactorySettings) -> None:
             linear.unfinished_blockers,
             tokens.token_usage_report,
             tokens.stage_spend,
+            events.record_event,
             github.plan_exists,
             github.open_pull_request,
             github.pull_request_info,
