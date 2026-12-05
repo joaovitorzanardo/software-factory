@@ -114,7 +114,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   limiar de 80%.
 - **Persistência:** SQLite (`sqlite3`, stdlib) para o uso de tokens das sessões de IA (Claude ou Codex) **e** a
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
-  `.gitignore`, o nome não mudou). O worker e a CLI gravam hoje (`storage.connect`: WAL, `timeout=30`); a API passa a gravar na PER-42. Tudo
+  `.gitignore`, o nome não mudou). Premissa de escrita (PER-28): o worker (e a CLI) grava a execução; a `api` grava só a config/credenciais de provedores (PER-40/PER-42) e `factory_state` (hora do último webhook). Escritas por `storage.connect` (WAL, `timeout=30`); as leituras da UI usam `storage.connect_readonly` (`mode=ro`, não cria o arquivo, banco ausente levanta `DatabaseMissing`). Tudo
   no mesmo host e volume local (no compose, o volume `token-data` já é compartilhado com o serviço `api`).
   Schema v4 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
   `session_windows` (v2), `failover_from` em `sessions` (v3, PER-41: o primário pulado por limite,
@@ -147,8 +147,15 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   padrões. **Para a PER-29 (reaproveita `redact_log`):** o bruto guarda JSON dentro de string JSON, com aspas
   escapadas (`\"refresh_token\": \"...\"`), então todo padrão de redação novo precisa tratar a forma
   escapada; e uma linha `running` cujo arquivo não recebe escrita há tempo (mtime velho) deve ser tratada como
-  sessão morta (worker caiu sem fechar o log), não como sessão ao vivo. A leitura/API fica para a PER-29;
-  retenção não existe (sem limpeza).
+  sessão morta (worker caiu sem fechar o log), não como sessão ao vivo. **Leitura ao vivo (PER-28):**
+  `orchestration/log_reader.read_log(log_dir, path, offset) -> LogChunk(lines, next_offset, done)` lê a partir
+  de um offset em bytes e devolve só as linhas completas (até o último `\n`), já como `dict` (linha inválida é
+  pulada, mas conta no offset). Quando o `.jsonl` some (o worker trocou pelo `.gz`, inclusive entre a checagem
+  e a abertura), cai no `.jsonl.gz` com o mesmo offset (bytes descomprimidos) e `done=True`; sem nenhum dos
+  dois, chunk vazio e `done=True`. Recusa com `ValueError` offset negativo e caminho (ou symlink) fora do
+  `log_dir`. Serve também ao `.raw.jsonl`. Na `api`, `Settings.log_dir` vem de `FACTORY_LOG_DIR` com o mesmo
+  default do worker (`config.default_log_dir`). A API dos logs fica para a PER-29; retenção não existe (sem
+  limpeza).
 
 
 ## Estrutura
@@ -159,7 +166,7 @@ src/software_factory/
   __main__.py         # entrypoint (script `software-factory`): carrega .env e sobe o uvicorn
   api.py              # create_app(): FastAPI com /health e routers (+ /api/providers com FACTORY_API_TOKEN)
   config.py           # Settings (webhook + API de provedores) e FactorySettings (worker) lidas de env
-  storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store
+  storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store; connect_readonly(path): mode=ro, DatabaseMissing se o banco não existe
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
@@ -220,6 +227,8 @@ src/software_factory/
     session_log.py    # PER-25: LogLevel/LogEntry, redact_log, JsonLines, SessionTrace (skills e arquivos), finish_line,
                       # SessionLogWriter (JSONL ao vivo + bruto, gzip no fim, nunca levanta) e TestOutputLog (cabeça + cauda)
     log_store.py      # LogStore (SQLite): tabelas `session_logs` e `test_runs`, SessionStatus/TestRunStatus
+    log_reader.py     # PER-28: read_log/LogChunk, leitura do log ao vivo por offset em bytes (troca para o .gz)
+    webhook_store.py  # PER-28: WebhookStore (SQLite), tabela `factory_state` (hora do último webhook)
     event_store.py    # PER-18: EventStore (SQLite), tabela `events`; fecha perguntas no `record` (EventKind/EventLevel/QuestionReason ficam em `models.py`)
     event_activities.py   # EventActivities.record_event
     event_reporting.py    # helper dos workflows: record_event/record_failure (30 s, 3 tentativas; gravar nunca derruba o workflow)
@@ -695,6 +704,16 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`workflow.logger.warning`); cancelamento propaga. Avisos de limite de uso ficam fora (a PER-25 guarda o
   detalhe). **Deploy PER-18:** activity nova muda a sequência de `plan-`, `implement-`, `review-issue-*`,
   `pause-` e `cancel-issue-*`: deploy sem nenhum deles rodando.
+- **Último webhook (PER-28):** no mesmo SQLite, `factory_state(key, value, updated_at)` (`CREATE TABLE IF
+  NOT EXISTS`, sem mexer no `user_version`), chave `last_webhook_at` (ISO 8601 UTC), gravada por
+  `orchestration/webhook_store.py` (`WebhookStore.touch`, UPSERT). Uma das poucas escritas da `api`: o
+  handler do Linear grava a hora (`asyncio.to_thread`) depois de validar a assinatura e o
+  `webhookTimestamp`, antes de decidir o tipo do evento, então o webhook ignorado também conta; assinatura
+  inválida ou timestamp vencido não grava. Falha na gravação só gera warning e não muda a resposta. O store
+  fica em `app.state.webhook_store` (`create_app(..., webhook_store=...)`, default a partir de
+  `settings.token_usage_db`; o construtor não toca no disco). `WebhookStore.last_received()` lê por
+  `connect_readonly` e devolve `None` sem banco, sem tabela ou sem linha; serve ao aviso "No events from
+  Linear" da Overview (PER-29).
 - **Metadados de projetos e issues (PER-26):** no mesmo SQLite (`MetadataStore`, `CREATE TABLE IF NOT
   EXISTS`, sem mexer no `user_version`), duas tabelas.
   `projects`: `project_id` (PK, projeto do Linear), `name`, `prefix` (`team.key` da issue; o Linear não

@@ -150,6 +150,14 @@ class TestApiSettings(unittest.TestCase):
         with mock.patch.dict(os.environ, {"LINEAR_WEBHOOK_SECRET": "s", **extra}, clear=True):
             return Settings.from_env()
 
+    def test_log_dir_defaults_next_to_token_db(self) -> None:
+        self.assertEqual(self.load(TOKEN_USAGE_DB="/data/token_usage.db").log_dir, "/data/session-logs")
+        self.assertEqual(self.load().log_dir, str(Path("token_usage.db").resolve().parent / "session-logs"))
+
+    def test_log_dir_from_env(self) -> None:
+        settings = self.load(TOKEN_USAGE_DB="/data/token_usage.db", FACTORY_LOG_DIR="/logs")
+        self.assertEqual(settings.log_dir, "/logs")
+
     def test_model_maps(self) -> None:
         self.assertEqual(self.load().claude_models, {})
         self.assertEqual(self.load().codex_models, {})

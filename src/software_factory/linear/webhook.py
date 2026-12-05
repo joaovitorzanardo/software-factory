@@ -1,6 +1,8 @@
+import asyncio
 import json
 import logging
 import time
+from datetime import UTC, datetime
 
 from typing import Any
 
@@ -33,6 +35,7 @@ from software_factory.orchestration.dispatch import (
 from software_factory.orchestration.implement_workflow import ImplementIssueWorkflow
 from software_factory.orchestration.models import PlanIssueInput
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
+from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 
 logger = logging.getLogger(__name__)
@@ -48,6 +51,16 @@ def _plan_input(issue: LinearIssue) -> PlanIssueInput:
         description=issue.description,
         url=issue.url,
     )
+
+
+async def _record_webhook(store: WebhookStore | None) -> None:
+    """Grava a hora do webhook (aviso "No events from Linear"); falha só gera warning."""
+    if store is None:
+        return
+    try:
+        await asyncio.to_thread(store.touch, datetime.now(UTC))
+    except Exception:
+        logger.warning("falha ao gravar o último webhook", exc_info=True)
 
 
 async def handle_issue(
@@ -107,6 +120,9 @@ async def linear_webhook(request: Request) -> dict[str, str]:
     timestamp = payload.get("webhookTimestamp") if isinstance(payload, dict) else None
     if not isinstance(timestamp, int) or not is_fresh(timestamp, int(time.time() * 1000)):
         raise HTTPException(status_code=400, detail="webhookTimestamp ausente ou expirado")
+
+    # Depois da assinatura e do timestamp, antes de decidir o evento: o ignorado também conta.
+    await _record_webhook(request.app.state.webhook_store)
 
     delivery_id = request.headers.get("Linear-Delivery")
     reply = parse_reply(payload)

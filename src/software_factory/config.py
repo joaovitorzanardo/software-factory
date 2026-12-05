@@ -89,6 +89,11 @@ def _check_credentials_key(key: str | None) -> None:
             raise RuntimeError(str(error)) from None
 
 
+def default_log_dir(token_usage_db: str) -> str:
+    """Default de FACTORY_LOG_DIR, igual no worker e na `api`: `session-logs/` ao lado do banco."""
+    return str(Path(token_usage_db).resolve().parent / "session-logs")
+
+
 @dataclass(frozen=True)
 class Settings:
     linear_webhook_secret: str
@@ -101,6 +106,8 @@ class Settings:
     api_token: str | None = field(default=None, repr=False)
     credentials_key: str | None = field(default=None, repr=False)
     token_usage_db: str = "token_usage.db"
+    # FACTORY_LOG_DIR: logs das sessões que a UI lê (`orchestration/log_reader.py`).
+    log_dir: str = "session-logs"
     codex_model: str = "gpt-6.2-sol"
     # Modelo por tipo de sessão (CLAUDE_MODELS/CODEX_MODELS); tipo fora do mapa = padrão.
     claude_models: dict[SessionKind, str] = field(default_factory=dict)
@@ -115,6 +122,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        token_usage_db = os.environ.get("TOKEN_USAGE_DB", "token_usage.db")
         return cls(
             linear_webhook_secret=_required("LINEAR_WEBHOOK_SECRET"),
             host=os.environ.get("HOST", "0.0.0.0"),
@@ -123,7 +131,8 @@ class Settings:
             task_queue=os.environ.get("TASK_QUEUE", DEFAULT_TASK_QUEUE),
             api_token=os.environ.get("FACTORY_API_TOKEN") or None,
             credentials_key=os.environ.get("FACTORY_CREDENTIALS_KEY") or None,
-            token_usage_db=os.environ.get("TOKEN_USAGE_DB", "token_usage.db"),
+            token_usage_db=token_usage_db,
+            log_dir=os.environ.get("FACTORY_LOG_DIR") or default_log_dir(token_usage_db),
             codex_model=os.environ.get("CODEX_MODEL", "gpt-6.2-sol"),
             claude_models=parse_model_map("CLAUDE_MODELS", os.environ.get("CLAUDE_MODELS")),
             codex_models=parse_model_map("CODEX_MODELS", os.environ.get("CODEX_MODELS")),
@@ -191,8 +200,7 @@ class FactorySettings:
             e2b_template=os.environ.get("E2B_TEMPLATE", "claude"),
             alert_email=EmailSettings.from_env(),
             token_usage_db=token_usage_db,
-            log_dir=os.environ.get("FACTORY_LOG_DIR")
-            or str(Path(token_usage_db).resolve().parent / "session-logs"),
+            log_dir=os.environ.get("FACTORY_LOG_DIR") or default_log_dir(token_usage_db),
             confirm_sensitive_files=_bool_env("FACTORY_CONFIRM_SENSITIVE_FILES", True),
             split_limits=SplitLimits(
                 max_tasks=_int_env("FACTORY_SPLIT_MAX_TASKS", 8),

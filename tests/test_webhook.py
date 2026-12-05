@@ -1,6 +1,9 @@
 import json
+import sqlite3
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from fastapi.testclient import TestClient
@@ -14,6 +17,7 @@ from software_factory.orchestration.implement_workflow import ImplementIssueWork
 from software_factory.orchestration.models import HumanAnswer
 from software_factory.orchestration.pause_workflow import PauseIssueWorkflow
 from software_factory.orchestration.review_workflow import ReviewIssueWorkflow
+from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.orchestration.workflow import PlanIssueWorkflow
 from tests.payloads import (
     BACKLOG,
@@ -65,13 +69,42 @@ class FakeHandle:
 
 class TestLinearWebhook(unittest.TestCase):
     def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db = str(Path(self._tmp.name) / "t.db")
         self.temporal = FakeTemporalClient()
         self.client = self.make_client(self.temporal)
 
     def make_client(self, temporal: FakeTemporalClient) -> TestClient:
-        return TestClient(
-            create_app(Settings(linear_webhook_secret=SECRET), temporal_client=temporal)
-        )
+        settings = Settings(linear_webhook_secret=SECRET, token_usage_db=self.db)
+        return TestClient(create_app(settings, temporal_client=temporal))
+
+    def last_webhook(self):
+        return WebhookStore(self.db).last_received()
+
+    def test_valid_webhook_records_time_even_when_ignored(self) -> None:
+        payload = issue_payload(labels=[FEATURE], state=BACKLOG, webhook_timestamp=now_ms())
+        response = self.post(json.dumps(payload).encode())
+        self.assertEqual(response.json(), {"status": "ignored"})
+        self.assertIsNotNone(self.last_webhook())
+
+    def test_invalid_signature_does_not_record(self) -> None:
+        self.assertEqual(self.post(self.accepted_body(), signature="deadbeef").status_code, 401)
+        self.assertIsNone(self.last_webhook())
+
+    def test_stale_timestamp_does_not_record(self) -> None:
+        body = json.dumps(
+            issue_payload(labels=[FEATURE], webhook_timestamp=now_ms() - 120_000)
+        ).encode()
+        self.assertEqual(self.post(body).status_code, 400)
+        self.assertIsNone(self.last_webhook())
+
+    def test_record_failure_does_not_change_response(self) -> None:
+        with mock.patch.object(
+            WebhookStore, "touch", side_effect=sqlite3.OperationalError("disk I/O error")
+        ), self.assertLogs("software_factory.linear.webhook", "WARNING"):
+            response = self.post(self.accepted_body())
+        self.assertEqual(response.json(), {"status": "accepted"})
 
     def accepted_body(self) -> bytes:
         return json.dumps(issue_payload(labels=[FEATURE], webhook_timestamp=now_ms())).encode()
