@@ -1,7 +1,11 @@
+import gzip
+import hashlib
+import json
 import os
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
+from unittest import mock
 
 from fastapi.testclient import TestClient
 from temporalio.service import RPCError, RPCStatusCode
@@ -415,6 +419,190 @@ class DetailTest(UiApiTestCase):
     def test_sem_banco_404(self) -> None:
         self.assertEqual(self.client().get("/api/executions/PER-1", headers=AUTH).status_code, 404)
         self.assertFalse(os.path.exists(self.db))
+
+
+def log_line(i: int) -> str:
+    return json.dumps({"ts": f"t{i}", "level": "INFO", "text": f"linha {i}"}) + "\n"
+
+
+class SessionTest(UiApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        os.makedirs(os.path.join(self.log_dir, "2026-12-05"))
+        self.log_path = os.path.join(self.log_dir, "2026-12-05", "sessao-1.jsonl")
+
+    def write_log(self, count: int, mtime: datetime | None = None) -> None:
+        with open(self.log_path, "w") as fh:
+            fh.write("".join(log_line(i) for i in range(count)))
+        if mtime:
+            os.utime(self.log_path, (mtime.timestamp(), mtime.timestamp()))
+
+    def seed_session(self, status_running: bool = False, log_path: str | None = "default") -> None:
+        path = self.log_path if log_path == "default" else log_path
+        finished = None if status_running else ago(minutes=5).isoformat()
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1", "Primeira")],
+            sessions=[] if status_running else [session_record("sessao-1abcdef", "a", cost_usd=0.4)],
+            logs=[session_log("sessao-1abcdef", "a", started_at=ago(minutes=20).isoformat(),
+                              finished_at=finished, log_path=path, raw_path="/segredo/raw.jsonl",
+                              activity="implement_issue")],
+        )
+
+    def test_cabecalho(self) -> None:
+        self.seed_session()
+        self.write_log(1)
+        data = self.get("/api/sessions/sessao-1abcdef")
+        self.assertEqual(data["issue"], {"identifier": "PER-1", "title": "Primeira"})
+        self.assertEqual(data["status"], "completed")
+        self.assertEqual(data["duration_s"], 900.0)
+        self.assertEqual(data["tokens"]["cost_usd"], 0.4)
+        self.assertNotIn("log_path", data)
+        self.assertNotIn("raw_path", data)
+        self.assertNotIn("segredo", json.dumps(data))
+
+    def test_cabecalho_teste(self) -> None:
+        seed(self.db, tests=[test_run("t1", "a")])
+        data = self.get("/api/sessions/t1")
+        self.assertEqual((data["kind"], data["command"], data["exit_code"]), ("run_tests", "make test", 1))
+        self.assertIsNone(data["tokens"])
+        self.assertEqual(data["issue"], {"identifier": "a", "title": None})
+
+    def test_stale(self) -> None:
+        self.seed_session(status_running=True)
+        self.write_log(1, mtime=NOW - timedelta(minutes=11))
+        self.assertEqual(self.get("/api/sessions/sessao-1abcdef")["status"], "stale")
+        from software_factory.ui.reads import readonly, session_header
+
+        with readonly(self.db) as conn:
+            self.assertEqual(session_header(conn, "sessao-1abcdef")["status"], "running")
+
+    def test_rodando_recente_nao_e_stale(self) -> None:
+        self.seed_session(status_running=True)
+        self.write_log(1, mtime=NOW - timedelta(minutes=2))
+        self.assertEqual(self.get("/api/sessions/sessao-1abcdef")["status"], "running")
+
+    def test_rodando_sem_arquivo_e_stale(self) -> None:
+        self.seed_session(status_running=True)
+        self.assertEqual(self.get("/api/sessions/sessao-1abcdef")["status"], "stale")
+
+    def test_log_cursor(self) -> None:
+        self.seed_session(status_running=True)
+        self.write_log(3, mtime=NOW)
+        with mock.patch("software_factory.ui.http_api.LOG_PAGE_LINES", 2):
+            first = self.get("/api/sessions/sessao-1abcdef/log")
+            second = self.get("/api/sessions/sessao-1abcdef/log", cursor=first["next_cursor"])
+        self.assertEqual([l["text"] for l in first["lines"]], ["linha 0", "linha 1"])
+        self.assertFalse(first["done"])
+        self.assertEqual([l["text"] for l in second["lines"]], ["linha 2"])
+        self.assertEqual(second["lines"][0], {"ts": "t2", "level": "INFO", "text": "linha 2"})
+
+    def test_log_cursor_negativo_422(self) -> None:
+        self.seed_session()
+        response = self.client().get("/api/sessions/sessao-1abcdef/log?cursor=-1", headers=AUTH)
+        self.assertEqual(response.status_code, 422)
+
+    def test_log_fora_do_dir_404(self) -> None:
+        self.seed_session(log_path=os.path.join(self.log_dir, "..", "fora.jsonl"))
+        with open(os.path.join(self.dir, "fora.jsonl"), "w") as fh:
+            fh.write(log_line(0))
+        client = self.client()
+        self.assertEqual(client.get("/api/sessions/sessao-1abcdef/log", headers=AUTH).status_code, 404)
+        self.assertEqual(client.get("/api/sessions/sessao-1abcdef/log/download", headers=AUTH).status_code, 404)
+
+    def test_log_apagado(self) -> None:
+        self.seed_session()
+        self.assertEqual(
+            self.get("/api/sessions/sessao-1abcdef/log"), {"lines": [], "next_cursor": 0, "done": True}
+        )
+
+    def test_sem_log_path(self) -> None:
+        self.seed_session(log_path=None)
+        self.assertEqual(
+            self.get("/api/sessions/sessao-1abcdef/log"), {"lines": [], "next_cursor": 0, "done": True}
+        )
+
+    def test_download_gz(self) -> None:
+        self.seed_session()
+        self.write_log(3)
+        original = open(self.log_path, "rb").read()
+        with open(self.log_path, "rb") as src, gzip.open(self.log_path + ".gz", "wb") as dst:
+            dst.write(src.read())
+        os.remove(self.log_path)
+        response = self.client().get("/api/sessions/sessao-1abcdef/log/download", headers=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, original)
+        self.assertTrue(response.headers["content-type"].startswith("application/x-ndjson"))
+        self.assertEqual(
+            response.headers["content-disposition"],
+            'attachment; filename="PER-1-implement_issue-sessao-1.jsonl"',
+        )
+
+    def test_download_jsonl(self) -> None:
+        self.seed_session(status_running=True)
+        self.write_log(2)
+        response = self.client().get("/api/sessions/sessao-1abcdef/log/download", headers=AUTH)
+        self.assertEqual(response.content, open(self.log_path, "rb").read())
+
+    def test_download_sem_auth_401(self) -> None:
+        self.seed_session()
+        self.assertEqual(self.client().get("/api/sessions/sessao-1abcdef/log/download").status_code, 401)
+
+    def test_download_arquivo_ausente_404(self) -> None:
+        self.seed_session()
+        response = self.client().get("/api/sessions/sessao-1abcdef/log/download", headers=AUTH)
+        self.assertEqual(response.status_code, 404)
+
+    def test_404(self) -> None:
+        client = self.client()
+        for path in ("/api/sessions/nada", "/api/sessions/nada/log", "/api/sessions/nada/log/download"):
+            with self.subTest(path):
+                self.assertEqual(client.get(path, headers=AUTH).status_code, 404)
+        self.assertFalse(os.path.exists(self.db))
+
+
+def digest(path: str) -> str:
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def listing(directory: str) -> set[str]:
+    found = set()
+    for root, _, files in os.walk(directory):
+        for name in files:
+            if not name.endswith(("-wal", "-shm")):
+                found.add(os.path.relpath(os.path.join(root, name), directory))
+    return found
+
+
+class ReadOnlyTest(UiApiTestCase):
+    def test_get_nao_altera_banco(self) -> None:
+        os.makedirs(os.path.join(self.log_dir, "d"))
+        log_path = os.path.join(self.log_dir, "d", "s1.jsonl")
+        with open(log_path, "w") as fh:
+            fh.write(log_line(0))
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1", now=ago(hours=1).isoformat())],
+            sessions=[session_record("s1", "a", recorded_at=ago(hours=1).isoformat())],
+            events=[question_event("q1", "a")],
+            logs=[session_log("s1", "a", log_path=log_path, finished_at=None)],
+            tests=[test_run("t1", "a")],
+            merges=[("a", "PER-1", ago(hours=1).isoformat())],
+        )
+        WebhookStore(self.db).touch(ago(hours=1))
+        self.temporal = FakeVisibilityClient(
+            [fake_execution("implement-issue-a", "r1", RUNNING, ago(hours=2), stage="implement")]
+        )
+        client = self.client()
+        before = (digest(self.db), listing(self.dir), os.path.getmtime(self.db))
+        for path in ("/api/header", "/api/health", "/api/overview", "/api/executions",
+                     "/api/executions?period=14d&state=running", "/api/search?q=PER",
+                     "/api/executions/PER-1", "/api/sessions/s1", "/api/sessions/s1/log",
+                     "/api/sessions/s1/log/download", "/api/sessions/t1"):
+            with self.subTest(path):
+                self.assertEqual(client.get(path, headers=AUTH).status_code, 200)
+        self.assertEqual((digest(self.db), listing(self.dir), os.path.getmtime(self.db)), before)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from software_factory.ui.reads import (
     open_questions,
     readonly,
     search_issues,
+    session_header,
     session_nodes,
     test_nodes,
     tokens_json,
@@ -343,6 +344,46 @@ class NodeReadsTest(ReadTestCase):
         self.assertTrue(node["has_log"])
         with readonly(self.db + "x") as conn:
             self.assertEqual(test_nodes(conn, "abc"), [])
+
+
+class SessionHeaderTest(ReadTestCase):
+    def test_session_header_ia_e_teste(self) -> None:
+        seed(
+            self.db,
+            sessions=[session_record("s1", cost_usd=0.3)],
+            logs=[session_log("s1", log_path="/l/s1.jsonl", raw_path="/l/s1.raw.jsonl",
+                              skills=("tdd",), outputs=("plan.md",), round=2, kind="implement_fix")],
+            tests=[test_run("t1", log_path="/l/t1.log")],
+        )
+        with readonly(self.db) as conn:
+            ai = session_header(conn, "s1")
+            test = session_header(conn, "t1")
+            self.assertIsNone(session_header(conn, "nada"))
+        self.assertEqual((ai["kind"], ai["round"], ai["status"]), ("implement_fix", 2, "completed"))
+        self.assertEqual((ai["skills"], ai["outputs"]), (["tdd"], ["plan.md"]))
+        self.assertEqual(ai["tokens"], TokenCounts(10, 20, 30, 40))
+        self.assertEqual(ai["cost_usd"], 0.3)
+        self.assertEqual(ai["log_path"], "/l/s1.jsonl")
+        self.assertEqual((ai["issue_id"], ai["stage"], ai["provider"]), ("abc", "implement", "claude"))
+        self.assertEqual((test["kind"], test["command"], test["exit_code"]), ("run_tests", "make test", 1))
+        self.assertEqual((test["failing_count"], test["failure_summary"]), (2, "2 testes falharam"))
+        self.assertIsNone(test["tokens"])
+        self.assertEqual(test["log_path"], "/l/t1.log")
+
+    def test_session_header_nao_le_raw(self) -> None:
+        seed(self.db, logs=[session_log("s1", raw_path="/l/raw")])
+        with readonly(self.db) as conn:
+            self.assertNotIn("raw_path", session_header(conn, "s1"))
+
+    def test_session_header_so_em_sessions(self) -> None:
+        seed(self.db, sessions=[session_record("antiga", kind="implement")])
+        with readonly(self.db) as conn:
+            header = session_header(conn, "antiga")
+        self.assertEqual((header["status"], header["log_path"], header["kind"]), ("completed", None, "implement"))
+
+    def test_session_header_sem_banco(self) -> None:
+        with readonly(self.db) as conn:
+            self.assertIsNone(session_header(conn, "s1"))
 
 
 OLD_DDL = """

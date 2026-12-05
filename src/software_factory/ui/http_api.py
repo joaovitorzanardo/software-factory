@@ -6,16 +6,21 @@ requisição, porque o lifespan o cria depois de `create_app`.
 """
 
 import asyncio
-from collections.abc import Callable
+import gzip
+import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, BinaryIO
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
 from software_factory.http_auth import bearer_dependency
 from software_factory.orchestration import issue_view
 from software_factory.orchestration.issue_view import derive_issue_view
+from software_factory.orchestration.log_reader import read_log
 from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.ui import reads
 from software_factory.ui.assemble import (
@@ -55,6 +60,12 @@ STATES = frozenset(
 )
 WINDOW_ALERT = 0.8
 WEEK = timedelta(days=7)
+# Sessão `running` com o log sem escrita há mais que isto: o worker caiu sem fechar o log.
+STALE_AFTER = timedelta(minutes=10)
+# Linhas do log por chamada da rota `/log`.
+LOG_PAGE_LINES = 2000
+_DOWNLOAD_CHUNK = 1 << 16
+_UNSAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]+")
 WEBHOOK_RECENT = timedelta(hours=24)
 
 
@@ -69,6 +80,37 @@ class UiBackend:
     temporal_ui_url: str
     webhook_store: WebhookStore
     clock: Callable[[], datetime] = field(default=_now)
+
+
+def _log_files(log_dir: str, log_path: str) -> tuple[Path, Path] | None:
+    """`(.jsonl, .gz)` do log legível, ou `None` se algum dos dois cai fora do `log_dir`."""
+    root = Path(log_dir).resolve()
+    base = Path(log_path.removesuffix(".gz")).resolve()
+    gz = Path(log_path.removesuffix(".gz") + ".gz").resolve()
+    if not base.is_relative_to(root) or not gz.is_relative_to(root):
+        return None
+    return base, gz
+
+
+def _is_stale(header: dict, log_dir: str, now: datetime) -> bool:
+    if header["status"] != "running" or not header["log_path"]:
+        return False
+    files = _log_files(log_dir, header["log_path"])
+    if files is None:
+        return True
+    for path in files:
+        try:
+            mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        except FileNotFoundError:
+            continue
+        return now - mtime > STALE_AFTER
+    return True  # running sem arquivo nenhum
+
+
+def _stream(fh: BinaryIO) -> Iterator[bytes]:
+    with fh:
+        while chunk := fh.read(_DOWNLOAD_CHUNK):
+            yield chunk
 
 
 def _namespace(temporal: Any) -> str:
@@ -251,6 +293,76 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
             "runs": run_tree(runs, data["sessions"], data["test_nodes"], now),
             "temporal_available": temporal_available,
         }
+
+    def session_data(key: str) -> tuple[dict, reads.IssueRow | None] | None:
+        with reads.readonly(backend.db_path) as conn:
+            header = reads.session_header(conn, key)
+            if header is None:
+                return None
+            issue_id = header["issue_id"]
+            issue = reads.load_issues(conn, [issue_id]).get(issue_id) if issue_id else None
+            return header, issue
+
+    def require_session(key: str) -> tuple[dict, reads.IssueRow | None]:
+        found = session_data(key)
+        if found is None:
+            raise HTTPException(404, "sessão não encontrada")
+        return found
+
+    @router.get("/sessions/{key}")
+    def session(key: str) -> dict[str, Any]:
+        now = backend.clock()
+        header, issue = require_session(key)
+        data = {k: v for k, v in header.items() if k != "log_path"}
+        tokens = data.pop("tokens")
+        cost = data.pop("cost_usd")
+        data["tokens"] = reads.tokens_json(tokens, cost) if tokens is not None else None
+        if _is_stale(header, backend.log_dir, now):
+            data["status"] = "stale"
+        start = reads.parse_iso(header["started_at"])
+        end = reads.parse_iso(header["finished_at"])
+        if end is None and header["status"] == "running":
+            end = now
+        data["duration_s"] = (end - start).total_seconds() if start and end else None
+        data["issue"] = {
+            "identifier": issue.identifier if issue else header["issue_id"],
+            "title": issue.title if issue else None,
+        }
+        return data
+
+    @router.get("/sessions/{key}/log")
+    def session_log(key: str, cursor: int = Query(0, ge=0)) -> dict[str, Any]:
+        header, _ = require_session(key)
+        if not header["log_path"]:
+            return {"lines": [], "next_cursor": 0, "done": True}
+        try:
+            chunk = read_log(backend.log_dir, header["log_path"], cursor, LOG_PAGE_LINES)
+        except ValueError:
+            raise HTTPException(404, "log não encontrado") from None
+        return {"lines": chunk.lines, "next_cursor": chunk.next_offset, "done": chunk.done}
+
+    @router.get("/sessions/{key}/log/download")
+    def session_log_download(key: str) -> StreamingResponse:
+        header, issue = require_session(key)
+        files = _log_files(backend.log_dir, header["log_path"]) if header["log_path"] else None
+        if files is None:
+            raise HTTPException(404, "log não encontrado")
+        base, gz = files
+        try:
+            fh: BinaryIO = open(base, "rb")
+        except FileNotFoundError:
+            try:
+                fh = gzip.open(gz, "rb")
+            except FileNotFoundError:
+                raise HTTPException(404, "log não encontrado") from None
+        identifier = issue.identifier if issue else (header["issue_id"] or "sessao")
+        name = f"{identifier}-{header['activity'] or 'sessao'}-{key[:8]}.jsonl"
+        name = _UNSAFE_FILENAME.sub("_", name)
+        return StreamingResponse(
+            _stream(fh),
+            media_type="application/x-ndjson",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
 
     def search_rows(q: str) -> list[reads.IssueRow]:
         with reads.readonly(backend.db_path) as conn:

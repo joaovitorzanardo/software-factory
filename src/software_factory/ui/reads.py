@@ -484,3 +484,112 @@ def test_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
 
 
 test_nodes.__test__ = False  # não é teste para o unittest/pytest
+
+
+def _json_list(value: str | None) -> list:
+    if not value:
+        return []
+    try:
+        decoded = json.loads(value)
+    except ValueError:
+        return []
+    return decoded if isinstance(decoded, list) else []
+
+
+_HEADER_EMPTY = {
+    "command": None, "exit_code": None, "failing_count": None, "failure_summary": None,
+    "skills": [], "outputs": [], "error": None, "tokens": None, "cost_usd": None,
+    "round": None, "provider": None, "model": None, "finished_at": None, "log_path": None,
+}  # fmt: skip
+
+
+def _session_usage(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
+    if "sessions" not in tables(conn):
+        return None
+    cols = columns(conn, "sessions")
+    return conn.execute(
+        "SELECT key, issue_id, stage, workflow_id, run_id, activity, model, recorded_at, complete,"
+        " input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd,"
+        f" {_optional(cols, 'provider', repr('claude'))}, {_optional(cols, 'session_kind')},"
+        f" {_optional(cols, 'round')} FROM sessions WHERE key = ?",
+        (key,),
+    ).fetchone()
+
+
+def _row_tokens(row: sqlite3.Row) -> TokenCounts:
+    return TokenCounts(
+        row["input_tokens"] or 0,
+        row["output_tokens"] or 0,
+        row["cache_creation_tokens"] or 0,
+        row["cache_read_tokens"] or 0,
+    )
+
+
+def session_header(conn: sqlite3.Connection | None, key: str) -> dict | None:
+    """Cabeçalho de uma sessão de IA (`session_logs` + tokens de `sessions`), de uma execução de
+    testes (`test_runs`) ou, antes da PER-25, de uma sessão só em `sessions`. O `raw_path` nunca é
+    lido."""
+    present = tables(conn)
+    usage = _session_usage(conn, key) if conn is not None else None
+    if "session_logs" in present:
+        row = conn.execute(
+            "SELECT session_key, issue_id, stage, workflow_id, run_id, activity, session_kind,"
+            " round, provider, model, started_at, finished_at, status, log_path, skills, outputs,"
+            " error FROM session_logs WHERE session_key = ?",
+            (key,),
+        ).fetchone()
+        if row is not None:
+            return {
+                **_HEADER_EMPTY,
+                "key": key,
+                "issue_id": row["issue_id"],
+                "stage": row["stage"],
+                "workflow_id": row["workflow_id"],
+                "run_id": row["run_id"],
+                "activity": row["activity"],
+                "kind": row["session_kind"],
+                "round": row["round"],
+                "provider": row["provider"],
+                "model": row["model"] or (usage["model"] if usage else None),
+                "status": row["status"],
+                "started_at": row["started_at"],
+                "finished_at": row["finished_at"],
+                "tokens": _row_tokens(usage) if usage else None,
+                "cost_usd": usage["cost_usd"] if usage else None,
+                "skills": _json_list(row["skills"]),
+                "outputs": _json_list(row["outputs"]),
+                "error": row["error"],
+                "log_path": row["log_path"],
+            }
+    if "test_runs" in present:
+        row = conn.execute(
+            "SELECT key, issue_id, stage, workflow_id, run_id, activity, command, started_at,"
+            " finished_at, status, exit_code, failing_count, failure_summary, log_path"
+            " FROM test_runs WHERE key = ?",
+            (key,),
+        ).fetchone()
+        if row is not None:
+            return {
+                **_HEADER_EMPTY,
+                **dict(row),
+                "kind": "run_tests",
+            }
+    if usage is not None:
+        return {
+            **_HEADER_EMPTY,
+            "key": key,
+            "issue_id": usage["issue_id"],
+            "stage": usage["stage"],
+            "workflow_id": usage["workflow_id"],
+            "run_id": usage["run_id"],
+            "activity": usage["activity"],
+            "kind": usage["session_kind"],
+            "round": usage["round"],
+            "provider": usage["provider"],
+            "model": usage["model"],
+            "status": "completed" if usage["complete"] else None,
+            "started_at": usage["recorded_at"],
+            "tokens": _row_tokens(usage),
+            "cost_usd": usage["cost_usd"],
+        }
+    return None
