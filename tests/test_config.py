@@ -200,3 +200,10 @@ class TestApiSettings(unittest.TestCase):
         settings = Settings(linear_webhook_secret="s", api_token="b" * 32, credentials_key=key)
         self.assertNotIn("b" * 32, repr(settings))
         self.assertNotIn(key, repr(settings))
+
+    def test_linear_api_key(self) -> None:
+        self.assertIsNone(self.load().linear_api_key)
+        self.assertIsNone(self.load(LINEAR_API_KEY="").linear_api_key)
+        settings = self.load(LINEAR_API_KEY="lin_api_segredo")
+        self.assertEqual(settings.linear_api_key, "lin_api_segredo")
+        self.assertNotIn("lin_api_segredo", repr(settings))
