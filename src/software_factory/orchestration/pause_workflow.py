@@ -8,7 +8,14 @@ from software_factory.orchestration.cancel_workflow import (
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.cancellation import render_pause_comment
-    from software_factory.orchestration.models import CommentRequest, PauseResult, PlanIssueInput
+    from software_factory.orchestration.event_reporting import record_event
+    from software_factory.orchestration.models import (
+        CommentRequest,
+        EventKind,
+        EventLevel,
+        PauseResult,
+        PlanIssueInput,
+    )
     from software_factory.orchestration.repo_resolution import COMMENT_RETRY, COMMENT_TIMEOUT
     from software_factory.orchestration.token_reporting import publish_token_usage
 
@@ -29,6 +36,14 @@ class PauseIssueWorkflow:
             retry_policy=STOP_RETRY,
             result_type=list[str],
         )
+        for workflow_id in stopped:
+            await record_event(
+                issue.issue_id,
+                EventKind.STOPPED,
+                EventLevel.INFO,
+                "Execução pausada (issue em Paused).",
+                workflow_id=workflow_id,
+            )
         if stopped:
             await workflow.execute_activity(
                 "post_comment",

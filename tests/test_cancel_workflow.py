@@ -11,6 +11,7 @@ from software_factory.orchestration.models import (
     BranchRequest,
     CancelResult,
     CommentRequest,
+    ExecutionEvent,
     PlanIssueInput,
     RepoResolution,
     RepoTarget,
@@ -43,6 +44,7 @@ class FakeActivities:
         self.comments: list[CommentRequest] = []
         self.rollbacks: list[BranchRequest] = []
         self.reports: list[UsageReportRequest] = []
+        self.events: list[ExecutionEvent] = []
 
     @activity.defn(name="stop_issue_workflows")
     async def stop_issue_workflows(self, issue_id: str) -> list[str]:
@@ -76,6 +78,10 @@ class FakeActivities:
         self.reports.append(request)
         return "tokens"
 
+    @activity.defn(name="record_event")
+    async def record_event(self, event: ExecutionEvent) -> None:
+        self.events.append(event)
+
     @activity.defn(name="upsert_comment")
     async def upsert_comment(self, request: CommentRequest) -> str:
         self.calls.append("upsert_comment")
@@ -97,6 +103,7 @@ class TestCancelIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                     fake.post_comment,
                     fake.token_usage_report,
                     fake.upsert_comment,
+                    fake.record_event,
                 ],
             ):
                 return await env.client.execute_workflow(
@@ -124,6 +131,21 @@ class TestCancelIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("- Branch `factory/PER-1` apagada.", body)
         self.assertEqual(fake.reports, [UsageReportRequest("issue-1")])
         self.assertLess(fake.calls.index("stop"), fake.calls.index("rollback"))
+
+    async def test_cancel_records_stopped_per_workflow(self) -> None:
+        fake = FakeActivities(
+            ["implement-issue-x", "review-issue-x"], RepoResolution(target=TARGET), RollbackResult()
+        )
+        await self.run_workflow(fake)
+        self.assertEqual(
+            [(e.workflow_id, e.run_id) for e in fake.events],
+            [("implement-issue-x", None), ("review-issue-x", None)],
+        )
+        for event in fake.events:
+            self.assertEqual(event.kind, "stopped")
+            self.assertEqual(event.level, "INFO")
+            self.assertEqual(event.issue_id, "issue-1")
+            self.assertEqual(event.text, "Execução cancelada.")
 
     async def test_nothing_to_undo_posts_no_comment(self) -> None:
         fake = FakeActivities([], RepoResolution(target=TARGET), RollbackResult())
