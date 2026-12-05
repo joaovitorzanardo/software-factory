@@ -1,0 +1,72 @@
+"""Fixtures da API de leitura da UI (PER-29): banco montado com os stores de escrita e um client
+falso do visibility do Temporal."""
+
+from types import SimpleNamespace
+
+from software_factory.orchestration.token_store import SessionRecord, TokenStore
+from software_factory.orchestration.token_usage import SessionUsage, TokenCounts, WindowSample
+
+
+class FakeVisibilityClient:
+    """Imita `list_workflows`/`count_workflows` do client do Temporal."""
+
+    def __init__(self, executions: list | None = None, error: Exception | None = None) -> None:
+        self.executions = list(executions or [])
+        self.error = error
+        self.queries: list[str] = []
+        self.namespace = "default"
+
+    async def count_workflows(self, query: str | None = None):
+        if self.error:
+            raise self.error
+        return SimpleNamespace(count=len(self.executions))
+
+    def list_workflows(self, query: str | None = None, **kwargs):
+        self.queries.append(query or "")
+        return self._iterate(query or "")
+
+    async def _iterate(self, query: str):
+        if self.error:
+            raise self.error
+        for execution in self.executions:
+            yield execution
+
+
+def session_record(
+    key: str,
+    issue_id: str = "abc",
+    *,
+    stage: str = "implement",
+    workflow_id: str | None = None,
+    run_id: str = "r1",
+    activity: str = "implement_issue",
+    recorded_at: str = "2026-12-05T10:00:00+00:00",
+    tokens: TokenCounts = TokenCounts(10, 20, 30, 40),
+    cost_usd: float | None = 0.5,
+    windows: tuple[WindowSample, ...] = (),
+    provider: str = "claude",
+    kind: str | None = None,
+    round: int | None = None,
+    complete: bool = True,
+    model: str | None = "claude-opus-5-5",
+) -> SessionRecord:
+    return SessionRecord(
+        key=key,
+        issue_id=issue_id,
+        stage=stage,
+        workflow_id=workflow_id or f"{stage}-issue-{issue_id}",
+        run_id=run_id,
+        activity=activity,
+        attempt=1,
+        recorded_at=recorded_at,
+        usage=SessionUsage(tokens, cost_usd, model, complete, windows),
+        provider=provider,
+        kind=kind,
+        round=round,
+    )
+
+
+def record_sessions(path: str, *records: SessionRecord) -> None:
+    store = TokenStore(path)
+    for record in records:
+        store.record(record)

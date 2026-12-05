@@ -158,6 +158,10 @@ class TestApiSettings(unittest.TestCase):
         settings = self.load(TOKEN_USAGE_DB="/data/token_usage.db", FACTORY_LOG_DIR="/logs")
         self.assertEqual(settings.log_dir, "/logs")
 
+    def test_temporal_ui_url(self) -> None:
+        self.assertEqual(self.load().temporal_ui_url, "http://localhost:8233")
+        self.assertEqual(self.load(TEMPORAL_UI_URL="http://t:8080").temporal_ui_url, "http://t:8080")
+
     def test_model_maps(self) -> None:
         self.assertEqual(self.load().claude_models, {})
         self.assertEqual(self.load().codex_models, {})
