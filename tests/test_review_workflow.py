@@ -11,6 +11,7 @@ from temporalio.worker import Worker
 
 from software_factory.orchestration import interruptions
 from software_factory.orchestration.models import (
+    ExecutionEvent,
     ConflictResolution,
     ResolveConflictsRequest,
     SyncResult,
@@ -166,6 +167,9 @@ class FakeReviewActivities(ProviderState):
         self.conflict_requests: list[ResolveConflictsRequest] = []
         self.client: Client | None = None
         self.calls: list[str] = []
+        # Eventos da execução (PER-18), fora de `calls`: não mudam as sequências.
+        self.events: list[ExecutionEvent] = []
+        self.fail_record_event = False
         self.moves: list[MoveIssueRequest] = []
         self.commits: list[CommitImplementationRequest] = []
         self.review_requests: list[ReviewRequest] = []
@@ -358,9 +362,16 @@ class FakeReviewActivities(ProviderState):
             raise ApplicationError("linear fora", non_retryable=True)
         return request.comment_id
 
+    @activity.defn(name="record_event")
+    async def record_event(self, event: ExecutionEvent) -> None:
+        if self.fail_record_event:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.events.append(event)
+
 
 def activities(fake: FakeReviewActivities) -> list:
     return [
+        fake.record_event,
         fake.resolve_repo,
         fake.move_issue,
         fake.pull_request_info,
@@ -899,6 +910,27 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(fake.calls[question_at], "post_comment")
         self.assertLess(question_at, fake.calls.index("merge_pull_request"))
         self.assertEqual(fake.merge_requests, [MergeRequest("ENG-12", ISSUE.title, 7, "sha-1", TARGET)])
+
+    async def test_sensitive_merge_question_records_files_and_sha(self) -> None:
+        fake = FakeReviewActivities(
+            reports=[ReviewReport("Tudo certo.", (), sensitive_files=("CLAUDE.md", "Makefile"))],
+            answers=["pode mergear"],
+        )
+        await self.run_workflow(fake)
+        [question] = [e for e in fake.events if e.kind == "question"]
+        self.assertEqual(question.reason, "sensitive_merge")
+        self.assertEqual(question.files, ("CLAUDE.md", "Makefile"))
+        self.assertEqual(question.sha, "sha-1")
+
+    async def test_merge_blocked_reason(self) -> None:
+        fake = FakeReviewActivities(
+            merges=[MergeResult(False, reason="não mergeável (dirty)"), MergeResult(True)],
+            answers=["resolvi o conflito"],
+        )
+        await self.run_workflow(fake)
+        [question] = [e for e in fake.events if e.kind == "question"]
+        self.assertEqual(question.reason, "merge_blocked")
+        self.assertEqual(question.text, "Merge bloqueado: não mergeável (dirty)")
 
     async def test_sensitive_files_confirmed_sha_is_not_asked_again(self) -> None:
         sensitive = ReviewReport("Tudo certo.", (), sensitive_files=("CLAUDE.md",))

@@ -25,6 +25,7 @@ with workflow.unsafe.imports_passed_through():
         MoveIssueRequest,
         PlanIssueInput,
         PullInfo,
+        QuestionReason,
         ReviewFinding,
         ReviewFixRequest,
         ReviewReport,
@@ -211,7 +212,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
             if fix_rounds >= MAX_REVIEW_ROUNDS:
                 question = review_stuck_question(fix_rounds, rounds[-1])
                 label = REVIEW_STUCK_QUESTION.format(n=fix_rounds)
-                if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+                if not await self._ask(
+                    issue, question, STATE_IN_REVIEW, reason=QuestionReason.FIX_LIMIT, label=label
+                ):
                     return await self._stopped(issue, follow_ups)
                 fix_rounds = 0
             # Antes de clonar: o sha revisado (e mergeado) já inclui a branch default.
@@ -271,7 +274,13 @@ class ReviewIssueWorkflow(SessionWorkflow):
             fixes = [f for f in report.findings if f.decision == "fix"]
             if asks:
                 label = f"Review {number}: " + "; ".join(f.title for f in asks)
-                if not await self._ask(issue, asks_question(asks), STATE_IN_REVIEW, label=label):
+                if not await self._ask(
+                    issue,
+                    asks_question(asks),
+                    STATE_IN_REVIEW,
+                    reason=QuestionReason.DECISION,
+                    label=label,
+                ):
                     return await self._stopped(issue, follow_ups)
                 # Não corrige antes da resposta: a próxima review já a leva em conta.
                 rounds.append(review_round)
@@ -298,7 +307,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
                     # uma nova rodada, em que o achado `fix` vira uma sessão de correção só.
                     question = blocked_question(issue, outcome, STATE_IN_REVIEW)
                     label = blocked_label(outcome)
-                    if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+                    if not await self._ask(
+                        issue, question, STATE_IN_REVIEW, reason=QuestionReason.BLOCKED, label=label
+                    ):
                         return await self._stopped(issue, follow_ups)
                     fix_rounds = 0
                     continue
@@ -322,7 +333,15 @@ class ReviewIssueWorkflow(SessionWorkflow):
                     f"{len(report.sensitive_files)} arquivo(s) sensível(is)"
                 )
                 question = sensitive_files_question(pull, reviewed_sha, report.sensitive_files)
-                if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+                if not await self._ask(
+                    issue,
+                    question,
+                    STATE_IN_REVIEW,
+                    reason=QuestionReason.SENSITIVE_MERGE,
+                    label=label,
+                    files=report.sensitive_files,
+                    sha=reviewed_sha,
+                ):
                     return await self._stopped(issue, follow_ups)
                 # A resposta confirma o merge deste sha; para parar, a pessoa move a issue.
                 confirmed_shas.append(reviewed_sha)
@@ -362,7 +381,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 "merge, ou diga como seguir."
             )
             label = f"Merge bloqueado: {merge.reason}"
-            if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+            if not await self._ask(
+                issue, question, STATE_IN_REVIEW, reason=QuestionReason.MERGE_BLOCKED, label=label
+            ):
                 return await self._stopped(issue, follow_ups)
 
     async def _pull_info(self, issue: PlanIssueInput) -> PullInfo | None:

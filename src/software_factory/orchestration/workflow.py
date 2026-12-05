@@ -26,6 +26,7 @@ with workflow.unsafe.imports_passed_through():
         PlanRequest,
         PlanResult,
         PullInfo,
+        QuestionReason,
         RepoTarget,
         SubIssue,
         SubIssueRequest,
@@ -293,6 +294,7 @@ class PlanIssueWorkflow(SessionWorkflow):
                 issue,
                 prefix + question,
                 STATE_IN_PLANNING,
+                reason=QuestionReason.SPLIT,
                 label=f"Dividir {issue.identifier} em {len(parts)} issues",
             )
             if not answered:
