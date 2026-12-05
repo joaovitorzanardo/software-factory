@@ -6,6 +6,8 @@ from software_factory.orchestration.sessions import MAX_FIX_ATTEMPTS
 from software_factory.orchestration.token_usage import IssueUsage, StageUsage, TokenCounts
 from software_factory.ui.assemble import (
     IssueItem,
+    active_between,
+    needs_you_json,
     build_items,
     expanded_json,
     paginate,
@@ -203,6 +205,34 @@ class ExpandedJsonTest(unittest.TestCase):
         self.assertEqual(data["branch"], "b")
         self.assertIsNone(expanded_json(item("x"), "u", "n")["status_block"])
         self.assertIsNone(expanded_json(item("x"), "u", "n")["pr"])
+
+
+class OverviewPiecesTest(unittest.TestCase):
+    def test_active_between(self) -> None:
+        start, end = at(24), at(0)
+        runs = {
+            "antes": [issue_run("antes", start=at(50), close=at(30))],
+            "rodando": [issue_run("rodando", status="running", start=at(100))],
+            "fechou_dentro": [issue_run("fechou_dentro", start=at(30), close=at(10))],
+            "depois": [issue_run("depois", start=at(-1), close=at(-2))],
+        }
+        self.assertEqual(active_between(runs, start, end), 2)
+
+    def test_needs_you_merge_approval_e_etapa(self) -> None:
+        questions = [
+            {"issue_id": "x", "workflow_id": "review-issue-x", "reason": "sensitive_merge", "text": "merge?",
+             "created_at": "t1", "expires_at": "t9", "files": ["a.py"], "comment_id": "c1"},
+            {"issue_id": "y", "workflow_id": "plan-issue-y", "reason": "decision", "text": "?",
+             "created_at": "t2", "expires_at": None, "files": [], "comment_id": None},
+        ]
+        result = needs_you_json(questions, {"x": IssueRow("x", "PER-9", title="Nove")})
+        self.assertEqual(result[0], {
+            "identifier": "PER-9", "issue_id": "x", "title": "Nove", "reason": "sensitive_merge",
+            "text": "merge?", "stage": "review", "waiting_since": "t1", "expires_at": "t9",
+            "merge_approval": True, "files": ["a.py"], "comment_id": "c1",
+        })
+        self.assertEqual((result[1]["identifier"], result[1]["stage"], result[1]["merge_approval"]),
+                         ("y", "plan", False))
 
 
 if __name__ == "__main__":

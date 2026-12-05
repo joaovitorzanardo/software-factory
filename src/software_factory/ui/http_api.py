@@ -19,7 +19,10 @@ from software_factory.orchestration.issue_view import derive_issue_view
 from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.ui import reads
 from software_factory.ui.assemble import (
+    OVERVIEW_ACTIVE_STATES,
+    active_between,
     expanded_json,
+    needs_you_json,
     paginate,
     parse_period,
     project_json,
@@ -42,6 +45,7 @@ STATES = frozenset(
     }
 )
 WINDOW_ALERT = 0.8
+WEEK = timedelta(days=7)
 WEBHOOK_RECENT = timedelta(hours=24)
 
 
@@ -135,6 +139,53 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
             "total": len(chosen),
             "page": page,
             "page_size": page_size,
+            "temporal_available": collected.temporal_available,
+            "truncated": collected.truncated,
+        }
+
+    def overview_reads(now: datetime) -> dict[str, Any]:
+        bounds = [iso(now - 2 * WEEK), iso(now - WEEK), iso(now)]
+        with reads.readonly(backend.db_path) as conn:
+            merges = [reads.merges_between(conn, bounds[i], bounds[i + 1]) for i in (1, 0)]
+            costs = [reads.cost_between(conn, bounds[i], bounds[i + 1]) for i in (1, 0)]
+            questions = reads.open_questions(conn)
+            issues = reads.load_issues(conn, {q["issue_id"] for q in questions})
+        return {
+            "merges": {"current": merges[0], "previous": merges[1]},
+            "cost": {
+                "current": reads.tokens_json(*costs[0]),
+                "previous": reads.tokens_json(*costs[1]),
+            },
+            "needs_you": needs_you_json(questions, issues),
+        }
+
+    @router.get("/overview")
+    async def overview(request: Request) -> dict[str, Any]:
+        now = backend.clock()
+        temporal = request.app.state.temporal
+        collected = await collect(backend.db_path, temporal, now - 2 * WEEK, now)
+        sqlite = await asyncio.to_thread(overview_reads, now)
+        if collected.temporal_available:
+            runs = {item.issue_id: item.runs for item in collected.items if item.runs}
+            active_issues = {
+                "current": active_between(runs, now - WEEK, now),
+                "previous": active_between(runs, now - 2 * WEEK, now - WEEK),
+            }
+        else:
+            active_issues = {"current": None, "previous": None}
+        active = sorted(
+            (i for i in collected.items if i.view and i.view.state in OVERVIEW_ACTIVE_STATES),
+            key=lambda item: item.updated_at,
+            reverse=True,
+        )
+        return {
+            "needs_you": sqlite["needs_you"],
+            "cards": {
+                "active_issues": active_issues,
+                "merges": sqlite["merges"],
+                "cost": sqlite["cost"],
+            },
+            "active": [full_row(item, now, temporal) for item in active],
             "temporal_available": collected.temporal_available,
             "truncated": collected.truncated,
         }

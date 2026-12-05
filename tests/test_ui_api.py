@@ -19,6 +19,7 @@ from tests.ui_fixtures import (
     FakeVisibilityClient,
     fake_execution,
     issue_snapshot,
+    question_event,
     record_sessions,
     seed,
     session_record,
@@ -273,6 +274,88 @@ class SearchTest(UiApiTestCase):
             if os.path.exists(self.db + suffix):
                 os.remove(self.db + suffix)
         self.assertEqual(self.get("/api/search", q="x"), {"items": []})
+
+
+class OverviewTest(UiApiTestCase):
+    def seed_week(self) -> None:
+        seed(
+            self.db,
+            merges=[
+                ("m1", "PER-1", ago(days=1).isoformat()),
+                ("m2", "PER-2", ago(days=6).isoformat()),
+                ("m3", "PER-3", ago(days=8).isoformat()),
+                ("m4", "PER-4", ago(days=20).isoformat()),
+            ],
+            sessions=[
+                session_record("s1", "a", recorded_at=ago(days=1).isoformat(), cost_usd=1.0),
+                session_record("s2", "a", recorded_at=ago(days=2).isoformat(), cost_usd=0.5),
+                session_record("s3", "b", recorded_at=ago(days=10).isoformat(), cost_usd=0.5),
+            ],
+        )
+
+    def test_cards_semana_contra_anterior(self) -> None:
+        self.seed_week()
+        self.temporal = FakeVisibilityClient(
+            [
+                fake_execution("implement-issue-a", "r1", RUNNING, ago(days=2), stage="implement"),
+                fake_execution("plan-issue-b", "r2", COMPLETED, ago(days=11), ago(days=10), stage="plan"),
+            ]
+        )
+        cards = self.get("/api/overview")["cards"]
+        self.assertEqual(cards["merges"], {"current": 2, "previous": 1})
+        self.assertEqual(cards["cost"]["current"]["cost_usd"], 1.5)
+        self.assertEqual(cards["cost"]["previous"]["cost_usd"], 0.5)
+        self.assertEqual(cards["cost"]["current"]["total"], 200)
+        self.assertEqual(cards["active_issues"], {"current": 1, "previous": 1})
+
+    def test_needs_you(self) -> None:
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1", "Primeira")],
+            events=[question_event("q1", "a", workflow_id="review-issue-a", reason="sensitive_merge",
+                                   files=("x.py",))],
+        )
+        (entry,) = self.get("/api/overview")["needs_you"]
+        self.assertEqual((entry["identifier"], entry["stage"], entry["merge_approval"]), ("PER-1", "review", True))
+        self.assertEqual((entry["files"], entry["comment_id"]), (["x.py"], "c-q1"))
+
+    def test_active_inclui_queued_antigo(self) -> None:
+        seed(self.db, issues=[issue_snapshot("q", "PER-5", now=ago(days=20).isoformat())])
+        self.temporal = FakeVisibilityClient(
+            [
+                fake_execution("plan-issue-q", "r1", COMPLETED, ago(days=20), ago(days=20), stage="plan",
+                               outcome="blocked"),
+                fake_execution("plan-issue-z", "r2", COMPLETED, ago(days=1), ago(days=1), stage="plan",
+                               outcome="delivered"),
+                fake_execution("implement-issue-w", "r3", RUNNING, ago(hours=1), stage="implement",
+                               waiting=True, waiting_reason="decision"),
+            ]
+        )
+        data = self.get("/api/overview")
+        self.assertEqual([(r["identifier"], r["state"]) for r in data["active"]],
+                         [("w", "waiting"), ("PER-5", "queued")])
+        self.assertIn("FactoryOutcome = 'blocked'", self.temporal.queries[0])
+        self.assertIn("links", data["active"][0])
+
+    def test_temporal_fora(self) -> None:
+        self.seed_week()
+        self.temporal = FakeVisibilityClient(error=rpc_error())
+        data = self.get("/api/overview")
+        self.assertFalse(data["temporal_available"])
+        self.assertEqual(data["cards"]["merges"], {"current": 2, "previous": 1})
+        self.assertEqual(data["cards"]["cost"]["current"]["cost_usd"], 1.5)
+        self.assertEqual(data["cards"]["active_issues"], {"current": None, "previous": None})
+        self.assertEqual(data["active"], [])
+
+    def test_sem_banco(self) -> None:
+        data = self.get("/api/overview")
+        self.assertEqual(data["needs_you"], [])
+        self.assertEqual(data["active"], [])
+        self.assertEqual(data["cards"]["merges"], {"current": 0, "previous": 0})
+        self.assertEqual(data["cards"]["active_issues"], {"current": 0, "previous": 0})
+        self.assertIsNone(data["cards"]["cost"]["current"]["cost_usd"])
+        self.assertEqual(data["cards"]["cost"]["current"]["total"], 0)
+        self.assertFalse(os.path.exists(self.db))
 
 
 if __name__ == "__main__":

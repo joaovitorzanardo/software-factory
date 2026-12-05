@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from software_factory.orchestration.issue_view import (
     STAGE_ORDER,
+    STATE_QUEUED,
     STATE_RUNNING,
     STATE_WAITING,
     STEP_NOT_STARTED,
@@ -20,6 +21,7 @@ from software_factory.orchestration.token_usage import (
     STAGE_LABELS,
     STAGE_REVIEW,
     TokenCounts,
+    stage_for_workflow,
 )
 from software_factory.ui.reads import IssueRow, UsageRow, parse_iso, tokens_json
 from software_factory.ui.temporal_reads import IssueRun
@@ -27,6 +29,8 @@ from software_factory.ui.temporal_reads import IssueRun
 PERIODS = ("today", "week", "14d", "range")
 _ATTEMPT_LIMITS = {STAGE_IMPLEMENT: MAX_FIX_ATTEMPTS, STAGE_REVIEW: MAX_REVIEW_ROUNDS}
 _ACTIVE_STATES = (STATE_RUNNING, STATE_WAITING)
+# Estados da tabela "ativas" da Overview.
+OVERVIEW_ACTIVE_STATES = (STATE_RUNNING, STATE_WAITING, STATE_QUEUED)
 
 
 def iso(value: datetime | None) -> str | None:
@@ -265,3 +269,40 @@ def expanded_json(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict
         if issue.pr_url or issue.pr_number else None,
         "links": _links(item, temporal_ui_url, namespace),
     }  # fmt: skip
+
+
+def active_between(runs: dict[str, list[IssueRun]], start: datetime, end: datetime) -> int:
+    """Issues com algum run aberto em algum momento de `[start, end)`."""
+    return sum(
+        1
+        for issue_runs in runs.values()
+        if any(
+            run.execution.started_at < end
+            and (run.execution.closed_at is None or run.execution.closed_at >= start)
+            for run in issue_runs
+        )
+    )
+
+
+def needs_you_json(questions: list[dict], issues: dict[str, IssueRow]) -> list[dict]:
+    """Perguntas abertas para o bloco "precisa de você", mais antigas primeiro."""
+    result = []
+    for question in questions:
+        issue = issues.get(question["issue_id"]) or IssueRow(question["issue_id"], question["issue_id"])
+        found = stage_for_workflow(question.get("workflow_id") or "")
+        result.append(
+            {
+                "identifier": issue.identifier,
+                "issue_id": issue.issue_id,
+                "title": issue.title,
+                "reason": question.get("reason"),
+                "text": question.get("text"),
+                "stage": found[0] if found else None,
+                "waiting_since": question.get("created_at"),
+                "expires_at": question.get("expires_at"),
+                "merge_approval": question.get("reason") == "sensitive_merge",
+                "files": question.get("files") or [],
+                "comment_id": question.get("comment_id"),
+            }
+        )
+    return result
