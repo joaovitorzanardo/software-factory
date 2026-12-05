@@ -567,6 +567,20 @@ issues com review) e % de reject; depois vem o custo por tipo de sessão. `--sin
 só as issues cuja **primeira** sessão é dessa data em diante, para comparar lotes antes e depois de
 uma mudança. Banco inexistente sai com erro (código 1) sem criar arquivo.
 
+### Backfill dos metadados das issues
+
+Desde a PER-26 os workflows gravam projeto, issue e PR nas tabelas `projects` e `issues` do
+`TOKEN_USAGE_DB`. Issues que já tinham sessões ou eventos antes disso ficam sem linha; rode o backfill
+**uma vez depois do deploy** para buscá-las no Linear (exige `LINEAR_API_KEY`):
+
+```bash
+software-factory-backfill
+docker compose run --rm -T worker software-factory-backfill   # banco do compose
+```
+
+Imprime `gravadas: N, não encontradas: N, falhas: N` e sai com código 1 se alguma issue falhar; rodar de
+novo só processa as que faltam. Repo e branch das issues antigas ficam vazios até o próximo run delas.
+
 ## Worker (Temporal + E2B)
 
 ```bash

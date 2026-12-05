@@ -9,11 +9,13 @@ from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.event_reporting import record_event, record_failure
+    from software_factory.orchestration.metadata_reporting import record_issue, record_pull
     from software_factory.orchestration.models import (
         OUTCOME_NO_PLAN,
         OUTCOME_PR_OPENED,
         OUTCOME_SKIPPED,
         OUTCOME_STOPPED,
+        PR_OPEN,
         STATE_IN_PLANNING,
         STATE_IN_PROGRESS,
         STATE_IN_REVIEW,
@@ -24,6 +26,7 @@ with workflow.unsafe.imports_passed_through():
         ImplementResult,
         MoveIssueRequest,
         PlanIssueInput,
+        PullRecord,
         PullRequestRequest,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
@@ -53,7 +56,8 @@ class ImplementIssueWorkflow(SessionWorkflow):
     factory/<issue> recebe um merge da branch default (conflito: sessão de resolução). Verde: abre a PR e move
     a issue para In Review. Sem plano, volta para In Planning. Issue fora de In Progress: para
     (OUTCOME_STOPPED), sem PR. Antes de cada sessão confere o orçamento da etapa (PER-49): gasto
-    acima do limite vira pergunta no Linear, e cada resposta libera mais um bloco.
+    acima do limite vira pergunta no Linear, e cada resposta libera mais um bloco. Metadados
+    (PER-26): grava projeto e issue depois de resolver o repo, e a PR aberta.
 
     Em falha (inclusive sem resposta em HUMAN_ANSWER_TIMEOUT) a issue fica em In Progress
     (sem compensação)."""
@@ -97,6 +101,7 @@ class ImplementIssueWorkflow(SessionWorkflow):
             workflow.logger.info("%s saiu de %s; não implementa", issue.identifier, STATE_IN_PROGRESS)
             return ImplementResult(issue.identifier, OUTCOME_SKIPPED)
         self._target = await resolve_target(issue)
+        await record_issue(issue.issue_id, target=self.target, started=True)
 
         # Checado antes de gastar um sandbox.
         has_plan: bool = await workflow.execute_activity(
@@ -149,6 +154,7 @@ class ImplementIssueWorkflow(SessionWorkflow):
             )
         finally:
             raise_if_cancelled()
+        await record_pull(PullRecord(issue.issue_id, pr_url, PR_OPEN))
         await publish_token_usage(issue.issue_id)
         # Só sai de In Progress: não sobrescreve Canceled (nem outro status posto à mão).
         if not await self._move(

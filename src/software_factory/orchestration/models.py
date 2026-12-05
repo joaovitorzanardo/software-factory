@@ -74,6 +74,38 @@ class RepoTarget:
     split_limits: SplitLimits = SplitLimits()
     # FACTORY_BUDGET_* do worker (PER-49); default desligado para históricos anteriores.
     budget: StageBudget = StageBudget()
+    # Branch default do repo (PER-26); "" = desconhecida (históricos anteriores).
+    default_branch: str = ""
+
+
+# Estados da PR gravados em `issues.pr_state` (PER-26) e método de merge usado pela factory.
+PR_OPEN = "open"
+PR_MERGED = "merged"
+PR_CLOSED = "closed"
+MERGE_METHOD_SQUASH = "squash"
+
+
+@dataclass(frozen=True)
+class PullRecord:
+    """PR de uma issue a gravar em `issues` (PER-26)."""
+
+    issue_id: str
+    url: str
+    state: str
+    merge_sha: str = ""
+    merge_method: str = ""
+
+
+@dataclass(frozen=True)
+class IssueRecordRequest:
+    """Pedido de gravação dos metadados da issue (PER-26).
+
+    `blocked_by`: `None` não mexe, tupla vazia limpa, com itens grava a lista."""
+
+    issue_id: str
+    target: RepoTarget | None = None
+    blocked_by: tuple[str, ...] | None = None
+    started: bool = False
 
 
 @dataclass(frozen=True)
@@ -590,6 +622,8 @@ class MergeResult:
     merged: bool
     head_changed: bool = False
     reason: str = ""
+    # Sha do commit de squash na branch default (vazio se não mergeou ou não é conhecido).
+    sha: str = ""
 
 
 @dataclass(frozen=True)

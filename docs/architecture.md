@@ -223,6 +223,11 @@ src/software_factory/
     event_store.py    # PER-18: EventStore (SQLite), tabela `events`; fecha perguntas no `record` (EventKind/EventLevel/QuestionReason ficam em `models.py`)
     event_activities.py   # EventActivities.record_event
     event_reporting.py    # helper dos workflows: record_event/record_failure (30 s, 3 tentativas; gravar nunca derruba o workflow)
+    metadata.py           # PER-26: query do Linear, ProjectSnapshot/IssueSnapshot, fetch_issue_snapshot, pull_number
+    metadata_store.py     # MetadataStore (SQLite): tabelas `projects` e `issues`
+    metadata_activities.py  # MetadataActivities.record_issue/record_pull
+    metadata_reporting.py   # helper dos workflows: record_issue/record_pull (gravar nunca derruba o workflow)
+    metadata_backfill.py    # CLI `software-factory-backfill` (main, backfill, BackfillReport)
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
@@ -688,6 +693,57 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`workflow.logger.warning`); cancelamento propaga. Avisos de limite de uso ficam fora (a PER-25 guarda o
   detalhe). **Deploy PER-18:** activity nova muda a sequência de `plan-`, `implement-`, `review-issue-*`,
   `pause-` e `cancel-issue-*`: deploy sem nenhum deles rodando.
+- **Metadados de projetos e issues (PER-26):** no mesmo SQLite (`MetadataStore`, `CREATE TABLE IF NOT
+  EXISTS`, sem mexer no `user_version`), duas tabelas.
+  `projects`: `project_id` (PK, projeto do Linear), `name`, `prefix` (`team.key` da issue; o Linear não
+  tem prefixo de projeto), `description`, `url`, `repo`, `default_branch`, `test_command` (do último
+  `target` resolvido de uma issue do projeto), `trigger_labels` (JSON ordenado com
+  `config.DEFAULT_TRIGGER_LABELS`, hoje `bug` e `feature`; o `.factory.toml` e o dispatch não mudam),
+  `updated_at`.
+  `issues`: `issue_id` (PK), `identifier`, `title`, `url`, `project_id` (`NULL` para issue sem projeto,
+  com repo pelo pin), `epic_id`/`epic_identifier`/`epic_title` (o `parent` no Linear; sub-issues da PER-50
+  têm a mãe como épico), `type` (primeira label da issue, na ordem do Linear, que esteja nas labels de
+  gatilho, com a grafia do Linear; `NULL` se nenhuma), `priority` (0 a 4) e `priority_label`, `repo` (o
+  `target.repo` da issue, que pode divergir do projeto), `branch` (`factory/<identifier>`), `blocked_by`
+  (JSON de identifiers; `NULL` quando livre), `started_at`, `finished_at`, as colunas da PR (`pr_number`,
+  `pr_url`, `pr_state` `open`/`merged`/`closed`, `pr_merge_sha`, `pr_merge_method` `squash`) e
+  `updated_at`; índices `issues_project`, `issues_epic` e `issues_identifier`.
+  **Regras:** campos de repo (`repo`, `branch`, `default_branch`, `test_command`) só são escritos com
+  `target`; sem ele (fila, backfill) ficam como estão. `blocked_by=None` não mexe e tupla vazia limpa.
+  `started_at` é a hora da activity no primeiro `record_issue` com `started=True` e nunca é sobrescrito;
+  a fila não conta. `finished_at` é a hora em que a PR foi gravada como `merged`; cancelamento não o
+  preenche. `merged` nunca volta para outro estado. `record_pull` sem linha da issue não insere nada. As
+  horas vêm de `datetime.now(UTC)` dentro da activity, nunca do workflow. `GitHubClient.merge_pull`
+  devolve o sha do merge (PR já mergeada usa `merge_commit_sha`) e `RepoTarget.default_branch` vem do
+  `resolve_repo`; históricos antigos desserializam com `""`, tratado como desconhecido.
+  **Quem grava:** as activities `record_issue` (busca a issue no Linear; 60 s, 3 tentativas; issue
+  inexistente é `ApplicationError` não retentável) e `record_pull` (30 s, 3 tentativas), chamadas pelo
+  helper `metadata_reporting` (falha depois das tentativas só loga; cancelamento propaga) e o `MetadataStore`.
+
+  | Workflow | Ponto | Chamada |
+  |---|---|---|
+  | Plan | bloqueado, depois do `upsert_comment` | `record_issue(id, blocked_by=<identifiers>)` |
+  | Plan | logo depois de `resolve_target` (antes do `_resume`) | `record_issue(id, target=target, blocked_by=(), started=True)` |
+  | Implement | logo depois de `resolve_target` | `record_issue(id, target=..., started=True)` |
+  | Implement | depois de `open_pull_request` | `record_pull(PullRecord(id, pr_url, PR_OPEN))` |
+  | Review | logo depois de `resolve_target` | `record_issue(id, target=..., started=True)` |
+  | Review | primeira PR encontrada no run (uma vez por run) | `record_pull(PullRecord(id, pull.url, PR_OPEN))` |
+  | Review | `merge.merged` | `record_pull(PullRecord(id, pull.url, PR_MERGED, merge.sha, MERGE_METHOD_SQUASH))` |
+  | Cancel | `rollback.closed_pull` não vazio | `record_pull(PullRecord(id, rollback.closed_pull, PR_CLOSED))` |
+
+  **Backfill:** `software-factory-backfill` (`metadata_backfill.py`) percorre, em sequência, os `issue_id`
+  de `sessions` e `events` sem linha em `issues` (`MetadataStore.unknown_issue_ids`), busca cada um no
+  Linear e grava projeto e issue sem `target` e sem `started_at`. Issue não encontrada vai para
+  `não encontradas`; erro numa issue é logado e vai para `falhas`, sem parar as demais. Imprime
+  `gravadas: N, não encontradas: N, falhas: N` e sai com 1 se houver falha. Idempotente: issues já em
+  `issues` não vão ao Linear. Exige `LINEAR_API_KEY`; usa `TOKEN_USAGE_DB`.
+  Se o workflow é cancelado logo após um merge bem-sucedido, ou `record_pull(merged)` falha após os
+  retries, a issue fica com `pr_state = open` e `finished_at` NULL; nada reconcilia depois (a
+  gravação só loga).
+  **Deploy PER-26:** activities `record_issue`/`record_pull` novas em `plan-`, `implement-`,
+  `review-issue-*` e `cancel-issue-*`; deploy só sem nenhum deles rodando. Depois do deploy, rode
+  `software-factory-backfill` uma vez (no compose: `docker compose run --rm -T worker
+  software-factory-backfill`).
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e

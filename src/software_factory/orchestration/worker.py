@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from temporalio.client import Client
 from temporalio.worker import Worker
 
-from software_factory.config import FactorySettings
+from software_factory.config import DEFAULT_TRIGGER_LABELS, FactorySettings
 from software_factory.github.app import GitHubApp
 from software_factory.github.client import github_clients
 from software_factory.linear.client import LinearClient
@@ -16,6 +16,8 @@ from software_factory.orchestration.activities import REPO_DIR, SandboxActivitie
 from software_factory.orchestration.token_activities import TokenUsageActivities
 from software_factory.orchestration.event_activities import EventActivities
 from software_factory.orchestration.event_store import EventStore
+from software_factory.orchestration.metadata_activities import MetadataActivities
+from software_factory.orchestration.metadata_store import MetadataStore
 from software_factory.orchestration.log_store import LogStore
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.orchestration.cancel_activities import CancelActivities
@@ -137,6 +139,9 @@ async def run_worker(settings: FactorySettings) -> None:
     review = ReviewActivities(activities)
     linear_client = LinearClient(settings.linear_api_key)
     linear = LinearActivities(linear_client)
+    metadata = MetadataActivities(
+        linear_client, MetadataStore(settings.token_usage_db), DEFAULT_TRIGGER_LABELS
+    )
     reconcile = ReconcileActivities(linear_client, client, settings.task_queue)
     github = GitHubActivities(clients, token_store=token_store)
     cancel = CancelActivities(client)
@@ -179,6 +184,8 @@ async def run_worker(settings: FactorySettings) -> None:
             tokens.token_usage_report,
             tokens.stage_spend,
             events.record_event,
+            metadata.record_issue,
+            metadata.record_pull,
             github.plan_exists,
             github.open_pull_request,
             github.pull_request_info,

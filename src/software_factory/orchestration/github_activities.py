@@ -127,7 +127,7 @@ class GitHubActivities:
         pull = await client.get_pull(request.number)
         if pull.get("merged"):
             await self._record_merge(request.identifier)
-            return MergeResult(True)
+            return MergeResult(True, sha=pull.get("merge_commit_sha") or "")
         if pull.get("state") == "closed":
             return MergeResult(False, reason="PR fechada sem merge")
         if pull["head"]["sha"] != request.head_sha:
@@ -139,15 +139,15 @@ class GitHubActivities:
         if mergeable is False:
             return MergeResult(False, reason=f"não mergeável ({pull.get('mergeable_state')})")
         title = f"{request.identifier}: {request.title} (#{request.number})"
-        merged, message = await client.merge_pull(request.number, request.head_sha, title)
+        merged, result = await client.merge_pull(request.number, request.head_sha, title)
         if merged:
             await self._record_merge(request.identifier)
-            return MergeResult(True)
+            return MergeResult(True, sha=result)
         # 409 = head mudou entre o get_pull e o merge; 405 = recusa por outro motivo.
         current = await client.get_pull(request.number)
         if current["head"]["sha"] != request.head_sha:
             return MergeResult(False, head_changed=True)
-        return MergeResult(False, reason=message)
+        return MergeResult(False, reason=result)
 
     @activity.defn
     async def rollback_branch(self, request: BranchRequest) -> RollbackResult:

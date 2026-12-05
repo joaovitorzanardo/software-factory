@@ -18,6 +18,7 @@ from software_factory.orchestration.models import (
     CommentRequest,
     CommitPlanRequest,
     HumanAnswer,
+    IssueRecordRequest,
     MoveIssueRequest,
     PlanIssueInput,
     PlanRequest,
@@ -140,6 +141,9 @@ class FakeActivities(ProviderState):
         # Eventos da execução (PER-18), fora de `calls`: não mudam as sequências.
         self.events: list[ExecutionEvent] = []
         self.fail_record_event = False
+        # Metadados (PER-26), fora de `calls` pelo mesmo motivo.
+        self.metadata: list = []
+        self.fail_record_metadata = False
         self.moves: list[MoveIssueRequest] = []
         self.clone_requests: list[CloneRepoRequest] = []
         self.commit_requests: list[CommitPlanRequest] = []
@@ -286,10 +290,24 @@ class FakeActivities(ProviderState):
             raise ApplicationError("db travado", non_retryable=True)
         self.events.append(event)
 
+    @activity.defn(name="record_issue")
+    async def record_issue(self, request: IssueRecordRequest) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(request)
+
+    @activity.defn(name="record_pull")
+    async def record_pull(self, record: object) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(record)
+
 
 def activities(fake: FakeActivities) -> list:
     return [
         fake.record_event,
+        fake.record_issue,
+        fake.record_pull,
         fake.unfinished_blockers,
         fake.resolve_repo,
         fake.pull_request_info,
@@ -799,6 +817,35 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(fake.moves, [])
         self.assertEqual(fake.upserts[0].comment_id, blocked_comment_id("issue-1"))
         self.assertEqual(fake.upserts[0].body, render_blocked_comment([blocker]))
+
+    async def test_blocked_records_blockers(self) -> None:
+        fake = FakeActivities(blockers=[Blocker("ATL-3", "Base", "In Progress", None)])
+        await self.run_workflow(fake)
+        self.assertEqual(fake.metadata, [IssueRecordRequest("issue-1", blocked_by=("ATL-3",))])
+
+    async def test_records_issue_after_resolve_target(self) -> None:
+        fake = FakeActivities()
+        await self.run_workflow(fake)
+        self.assertEqual(
+            fake.metadata,
+            [IssueRecordRequest("issue-1", target=TARGET, blocked_by=(), started=True)],
+        )
+
+    async def test_resume_records_issue(self) -> None:
+        fake = FakeActivities()
+        fake.open_pull = PullInfo(7, "https://github.com/acme/app/pull/7", "abc", "main", "b")
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.resumed, "In Review")
+        self.assertEqual(
+            fake.metadata,
+            [IssueRecordRequest("issue-1", target=TARGET, blocked_by=(), started=True)],
+        )
+
+    async def test_record_metadata_failure_does_not_break_workflow(self) -> None:
+        fake = FakeActivities()
+        fake.fail_record_metadata = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result, await self.run_workflow(FakeActivities()))
 
     async def test_blocked_does_not_resolve_repo(self) -> None:
         fake = FakeActivities(

@@ -76,10 +76,14 @@ class TestGitHubClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await client.merge_base("main", "abc"), "base123")
         self.assertEqual(requests[0].url.path, "/repos/acme/app/compare/main...abc")
 
+    async def test_merge_pull_returns_sha(self) -> None:
+        client = make_client(httpx.Response(200, json={"sha": "abc", "merged": True}), [])
+        self.assertEqual(await client.merge_pull(7, "abc", "t"), (True, "abc"))
+
     async def test_merge_pull_ok(self) -> None:
         requests: list[httpx.Request] = []
-        client = make_client(httpx.Response(200, json={"merged": True}), requests)
-        self.assertEqual(await client.merge_pull(7, "abc", "ENG-12: t (#7)"), (True, ""))
+        client = make_client(httpx.Response(200, json={"sha": "m1", "merged": True}), requests)
+        self.assertEqual(await client.merge_pull(7, "abc", "ENG-12: t (#7)"), (True, "m1"))
         request = requests[0]
         self.assertEqual(request.method, "PUT")
         self.assertEqual(request.url.path, "/repos/acme/app/pulls/7/merge")

@@ -11,8 +11,10 @@ from software_factory.orchestration.models import (
     BranchRequest,
     CancelResult,
     CommentRequest,
+    PR_CLOSED,
     ExecutionEvent,
     PlanIssueInput,
+    PullRecord,
     RepoResolution,
     RepoTarget,
     RollbackResult,
@@ -45,6 +47,8 @@ class FakeActivities:
         self.rollbacks: list[BranchRequest] = []
         self.reports: list[UsageReportRequest] = []
         self.events: list[ExecutionEvent] = []
+        self.metadata: list = []
+        self.fail_record_metadata = False
 
     @activity.defn(name="stop_issue_workflows")
     async def stop_issue_workflows(self, issue_id: str) -> list[str]:
@@ -82,6 +86,18 @@ class FakeActivities:
     async def record_event(self, event: ExecutionEvent) -> None:
         self.events.append(event)
 
+    @activity.defn(name="record_pull")
+    async def record_pull(self, record: PullRecord) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(record)
+
+    @activity.defn(name="record_issue")
+    async def record_issue(self, request: object) -> None:
+        if self.fail_record_metadata:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.metadata.append(request)
+
     @activity.defn(name="upsert_comment")
     async def upsert_comment(self, request: CommentRequest) -> str:
         self.calls.append("upsert_comment")
@@ -104,6 +120,8 @@ class TestCancelIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                     fake.token_usage_report,
                     fake.upsert_comment,
                     fake.record_event,
+                    fake.record_issue,
+                    fake.record_pull,
                 ],
             ):
                 return await env.client.execute_workflow(
@@ -146,6 +164,26 @@ class TestCancelIssueWorkflow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(event.level, "INFO")
             self.assertEqual(event.issue_id, "issue-1")
             self.assertEqual(event.text, "Execução cancelada.")
+
+    async def test_closed_pull_records_closed(self) -> None:
+        rollback = RollbackResult(closed_pull=PULL, branch_deleted=True)
+        fake = FakeActivities(["implement-issue-x"], RepoResolution(target=TARGET), rollback)
+        await self.run_workflow(fake)
+        self.assertEqual(fake.metadata, [PullRecord("issue-1", PULL, PR_CLOSED)])
+
+    async def test_no_pull_records_nothing(self) -> None:
+        rollback = RollbackResult(branch_deleted=True)
+        fake = FakeActivities(["implement-issue-x"], RepoResolution(target=TARGET), rollback)
+        await self.run_workflow(fake)
+        self.assertEqual(fake.metadata, [])
+
+    async def test_record_metadata_failure_does_not_break_cancel(self) -> None:
+        rollback = RollbackResult(closed_pull=PULL, branch_deleted=True)
+        fake = FakeActivities(["implement-issue-x"], RepoResolution(target=TARGET), rollback)
+        fake.fail_record_metadata = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.rollback, rollback)
+        self.assertEqual(len(fake.comments), 1)
 
     async def test_nothing_to_undo_posts_no_comment(self) -> None:
         fake = FakeActivities([], RepoResolution(target=TARGET), RollbackResult())
