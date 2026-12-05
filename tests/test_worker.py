@@ -72,6 +72,11 @@ class ActivityRegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(events, EventActivities)
         self.assertTrue(events.store._path.endswith("t.db"))
 
+    async def test_worker_registers_metadata_activities(self) -> None:
+        names = await self.registered_activities()
+        self.assertIn("record_issue", names)
+        self.assertIn("record_pull", names)
+
     async def registered_activities(self) -> list[str]:
         return [getattr(fn, "__name__", "") for fn in await self.registered_functions()]
 

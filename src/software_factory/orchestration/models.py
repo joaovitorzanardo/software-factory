@@ -97,6 +97,18 @@ class PullRecord:
 
 
 @dataclass(frozen=True)
+class IssueRecordRequest:
+    """Pedido de gravação dos metadados da issue (PER-26).
+
+    `blocked_by`: `None` não mexe, tupla vazia limpa, com itens grava a lista."""
+
+    issue_id: str
+    target: RepoTarget | None = None
+    blocked_by: tuple[str, ...] | None = None
+    started: bool = False
+
+
+@dataclass(frozen=True)
 class RepoResolution:
     target: RepoTarget | None = None
     problem: str = ""  # motivo (pt-BR) de não ter resolvido o repo
