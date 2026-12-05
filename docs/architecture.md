@@ -229,7 +229,7 @@ src/software_factory/
     metadata_reporting.py   # helper dos workflows: record_issue/record_pull (gravar nunca derruba o workflow)
     metadata_backfill.py    # CLI `software-factory-backfill` (main, backfill, BackfillReport)
     issue_state.py        # PER-27: chaves dos search attributes `Factory*`, publish_* (upsert), plan_outcome, register_search_attributes
-    issue_view.py         # PER-27: derive_issue_view/stage_execution (função pura), IssueView, StepView, STATE_*
+    issue_view.py         # PER-27: derive_issue_view/stage_execution (função pura), IssueView, Step, STATE_*
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
@@ -789,6 +789,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   todo falhar e os novos não entrariam. Upsert de atributo não registrado faz a workflow task falhar
   para sempre (`BadSearchAttributes`), por isso `tests/temporal_env.py` também registra. Temporal Cloud
   não aceita isso pelo operator service: lá o registro é manual (README).
+  `FactoryActivity` guarda a última activity de sessão (ou `interruption_wait`) e não é limpo depois;
+  activities que não são de sessão (PR, merge, commit) não o atualizam, então a UI (PER-29) só deve
+  exibir `activity` em execução rodando.
 
   **Derivação** (`issue_view.derive_issue_view`, função pura; a PER-29 só lista e chama): a execução
   mais recente (maior `started_at`) entre todas decide estado, etapa e dica. Estados `STATE_*`:
