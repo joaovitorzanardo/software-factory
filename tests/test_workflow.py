@@ -9,6 +9,7 @@ from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.worker import Worker
 
 from software_factory.orchestration.models import (
+    ExecutionEvent,
     AttachLinkRequest,
     Blocker,
     BlocksRelationRequest,
@@ -136,6 +137,9 @@ class FakeActivities(ProviderState):
         self.skip_planning_move = skip_planning_move
         self.fail_planning_move = fail_planning_move
         self.calls: list[str] = []
+        # Eventos da execução (PER-18), fora de `calls`: não mudam as sequências.
+        self.events: list[ExecutionEvent] = []
+        self.fail_record_event = False
         self.moves: list[MoveIssueRequest] = []
         self.clone_requests: list[CloneRepoRequest] = []
         self.commit_requests: list[CommitPlanRequest] = []
@@ -276,9 +280,16 @@ class FakeActivities(ProviderState):
         self.upserts.append(request)
         return request.comment_id
 
+    @activity.defn(name="record_event")
+    async def record_event(self, event: ExecutionEvent) -> None:
+        if self.fail_record_event:
+            raise ApplicationError("db travado", non_retryable=True)
+        self.events.append(event)
+
 
 def activities(fake: FakeActivities) -> list:
     return [
+        fake.record_event,
         fake.unfinished_blockers,
         fake.resolve_repo,
         fake.pull_request_info,
@@ -377,6 +388,14 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(result.plan, BIG_PLAN)
         self.assertEqual(result.branch, "factory/ENG-12")
         self.assertFalse(result.stopped)
+
+    async def test_split_question_reason(self) -> None:
+        fake = FakeActivities(plan_text=BIG_PLAN, target=BIG_TARGET, answers=["Dividir"])
+        await self.run_workflow(fake)
+        [question] = [e for e in fake.events if e.kind == "question"]
+        self.assertEqual(question.reason, "split")
+        [answer] = [e for e in fake.events if e.kind == "answer"]
+        self.assertEqual(answer.text, "Dividir")
 
     async def test_divide_creates_chained_sub_issues_then_moves_to_todo(self) -> None:
         fake = FakeActivities(plan_text=BIG_PLAN, target=BIG_TARGET, answers=["Dividir"])
@@ -525,6 +544,13 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(result.branch, "factory/ENG-12")
         self.assertEqual(fake.calls.count("generate_plan"), 2)
         self.assertEqual(fake.sandboxes_created, 1)
+
+    async def test_plan_stopped_records_stopped_event(self) -> None:
+        fake = FakeActivities(plan_text=BIG_PLAN, target=BIG_TARGET, still_in_planning=False)
+        await self.run_workflow(fake)
+        self.assertEqual(fake.events[-1].kind, "stopped")
+        self.assertEqual(fake.events[-1].level, "INFO")
+        self.assertIn("In Planning", fake.events[-1].text)
 
     async def test_stops_when_issue_leaves_planning_during_wait(self) -> None:
         fake = FakeActivities(
@@ -705,6 +731,15 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual(fake.calls[-1], "kill_sandbox")
         self.assertIn("generate_plan", fake.calls)
         self.assertNotIn("move_issue:In Progress", fake.calls)
+
+    async def test_plan_failure_records_error_event(self) -> None:
+        fake = FakeActivities(fail_plan=True)
+        with self.assertRaises(WorkflowFailureError):
+            await self.run_workflow(fake)
+        failure = fake.events[-1]
+        self.assertEqual(failure.kind, "failure")
+        self.assertEqual(failure.level, "ERROR")
+        self.assertEqual(failure.activity, "generate_plan")
 
     async def test_kills_sandbox_on_commit_failure(self) -> None:
         fake = FakeActivities(fail_commit=True)

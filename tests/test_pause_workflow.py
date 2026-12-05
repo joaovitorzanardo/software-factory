@@ -8,6 +8,7 @@ from temporalio.worker import Worker
 from software_factory.orchestration.cancellation import render_pause_comment
 from software_factory.orchestration.models import (
     CommentRequest,
+    ExecutionEvent,
     PauseResult,
     PlanIssueInput,
     UsageReportRequest,
@@ -24,6 +25,7 @@ class FakeActivities:
         self.stopped = stopped
         self.calls: list[str] = []
         self.comments: list[CommentRequest] = []
+        self.events: list[ExecutionEvent] = []
 
     @activity.defn(name="stop_issue_workflows")
     async def stop_issue_workflows(self, issue_id: str) -> list[str]:
@@ -40,6 +42,10 @@ class FakeActivities:
     async def token_usage_report(self, request: UsageReportRequest) -> str:
         self.calls.append("token_usage_report")
         return "tokens"
+
+    @activity.defn(name="record_event")
+    async def record_event(self, event: ExecutionEvent) -> None:
+        self.events.append(event)
 
     @activity.defn(name="upsert_comment")
     async def upsert_comment(self, request: CommentRequest) -> str:
@@ -60,6 +66,7 @@ class TestPauseIssueWorkflow(unittest.IsolatedAsyncioTestCase):
                     fake.post_comment,
                     fake.token_usage_report,
                     fake.upsert_comment,
+                    fake.record_event,
                 ],
             ):
                 return await env.client.execute_workflow(
@@ -86,6 +93,20 @@ class TestPauseIssueWorkflow(unittest.IsolatedAsyncioTestCase):
         result = await self.run_workflow(fake)
         self.assertEqual(result, PauseResult("PER-1"))
         self.assertEqual(fake.calls, ["stop"])
+        self.assertEqual(fake.events, [])
+
+    async def test_pause_records_stopped_per_workflow(self) -> None:
+        fake = FakeActivities(["implement-issue-x", "review-issue-x"])
+        await self.run_workflow(fake)
+        self.assertEqual(
+            [(e.workflow_id, e.run_id) for e in fake.events],
+            [("implement-issue-x", None), ("review-issue-x", None)],
+        )
+        for event in fake.events:
+            self.assertEqual(event.kind, "stopped")
+            self.assertEqual(event.level, "INFO")
+            self.assertEqual(event.issue_id, "issue-1")
+            self.assertEqual(event.text, "Execução pausada (issue em Paused).")
 
 
 class TestRenderPauseComment(unittest.TestCase):

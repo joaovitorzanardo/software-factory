@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 # Status do Linear procurados por nome (case-insensitive) no time da issue.
@@ -359,6 +360,59 @@ class HumanAnswer:
     question_id: str
     comment_id: str
     body: str
+
+
+class EventLevel(StrEnum):
+    ERROR = "ERROR"
+    WARNING = "WARNING"
+    INFO = "INFO"
+
+
+class EventKind(StrEnum):
+    QUESTION = "question"
+    ANSWER = "answer"
+    FAILURE = "failure"
+    STOPPED = "stopped"
+    MERGED = "merged"
+
+
+class QuestionReason(StrEnum):
+    DECISION = "decision"
+    FIX_LIMIT = "fix_limit"
+    SENSITIVE_MERGE = "sensitive_merge"
+    MERGE_CONFLICT = "merge_conflict"
+    MERGE_BLOCKED = "merge_blocked"
+    BLOCKED = "blocked"
+    BUDGET = "budget"
+    INTERRUPTED = "interrupted"
+    SPLIT = "split"
+
+
+# Tetos (em caracteres) do texto curto e do detalhe de um evento (PER-18).
+EVENT_TEXT_CAP = 2000
+EVENT_DETAIL_CAP = 8000
+
+
+@dataclass(frozen=True)
+class ExecutionEvent:
+    """Evento da execução de uma issue (PER-18): pergunta, resposta, falha, parada ou merge."""
+
+    key: str
+    issue_id: str
+    workflow_id: str
+    run_id: str | None
+    level: str
+    kind: str
+    text: str
+    created_at: str
+    activity: str | None = None
+    detail: str | None = None
+    reason: str | None = None
+    comment_id: str | None = None
+    expires_at: str | None = None
+    files: tuple[str, ...] = ()
+    sha: str | None = None
+    question_key: str | None = None
 
 
 OUTCOME_PR_OPENED = "pr_opened"

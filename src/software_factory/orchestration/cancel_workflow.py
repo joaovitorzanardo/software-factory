@@ -6,10 +6,13 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.cancellation import is_cancellation, render_cancel_comment
+    from software_factory.orchestration.event_reporting import record_event
     from software_factory.orchestration.models import (
         BranchRequest,
         CancelResult,
         CommentRequest,
+        EventKind,
+        EventLevel,
         PlanIssueInput,
         RepoResolution,
         RollbackResult,
@@ -52,6 +55,14 @@ class CancelIssueWorkflow:
             retry_policy=STOP_RETRY,
             result_type=list[str],
         )
+        for workflow_id in stopped:
+            await record_event(
+                issue.issue_id,
+                EventKind.STOPPED,
+                EventLevel.INFO,
+                "Execução cancelada.",
+                workflow_id=workflow_id,
+            )
         # Depois de parar as etapas, falha em resolver o repo ou desfazer a branch não derruba o
         # workflow: vira o motivo de "Não limpei o repo" e o comentário e os tokens saem igual.
         rollback: RollbackResult | None = None

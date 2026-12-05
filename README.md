@@ -533,6 +533,17 @@ zcat <log_path> | jq -r '"\(.ts) \(.level) \(.text)"'
 
 Não há limpeza automática: os logs antigos ficam no disco até alguém apagá-los.
 
+### Eventos da execução
+
+O que pede atenção humana vai para a tabela `events` do `TOKEN_USAGE_DB` (PER-18): perguntas (`question`, com
+`reason`, `comment_id` e `expires_at`), respostas (`answer`), falhas (`failure`), paradas (`stopped`, inclusive
+pausa e cancelamento) e merges (`merged`). Uma pergunta fica aberta (`closed_at IS NULL`) até ser respondida
+ou até a execução falhar, parar ou fazer merge. Gravar o evento nunca derruba o workflow.
+
+```bash
+sqlite3 token_usage.db "SELECT created_at, reason, text FROM events WHERE kind = 'question' AND closed_at IS NULL"
+```
+
 ### KPIs de consumo
 
 Desde a PER-45 cada sessão grava também o **tipo** (`session_kind`: `plan`, `implement`, `analyze`,

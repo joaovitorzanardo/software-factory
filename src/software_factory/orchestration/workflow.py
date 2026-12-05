@@ -2,12 +2,13 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, FailureError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import is_cancellation, raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
+    from software_factory.orchestration.event_reporting import record_event, record_failure
     from software_factory.orchestration.models import (
         STATE_IN_PLANNING,
         STATE_IN_PROGRESS,
@@ -20,12 +21,15 @@ with workflow.unsafe.imports_passed_through():
         CloneRepoRequest,
         CommentRequest,
         CommitPlanRequest,
+        EventKind,
+        EventLevel,
         HumanAnswer,
         MoveIssueRequest,
         PlanIssueInput,
         PlanRequest,
         PlanResult,
         PullInfo,
+        QuestionReason,
         RepoTarget,
         SubIssue,
         SubIssueRequest,
@@ -115,6 +119,25 @@ class PlanIssueWorkflow(SessionWorkflow):
 
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> PlanResult:
+        try:
+            result = await self._run(issue)
+        except FailureError as error:
+            await record_failure(issue.issue_id, error)
+            raise
+        await self._record_outcome(issue, result)
+        return result
+
+    async def _record_outcome(self, issue: PlanIssueInput, result: PlanResult) -> None:
+        # Parada vira evento; o EventStore fecha junto a pergunta aberta do workflow.
+        if result.stopped:
+            await record_event(
+                issue.issue_id,
+                EventKind.STOPPED,
+                EventLevel.INFO,
+                f"A issue saiu de {STATE_IN_PLANNING}; o planejamento parou.",
+            )
+
+    async def _run(self, issue: PlanIssueInput) -> PlanResult:
         # Primeiro passo: issue bloqueada não resolve repo, não move e não cria sandbox.
         blockers: list[Blocker] = await workflow.execute_activity(
             "unfinished_blockers",
@@ -293,6 +316,7 @@ class PlanIssueWorkflow(SessionWorkflow):
                 issue,
                 prefix + question,
                 STATE_IN_PLANNING,
+                reason=QuestionReason.SPLIT,
                 label=f"Dividir {issue.identifier} em {len(parts)} issues",
             )
             if not answered:

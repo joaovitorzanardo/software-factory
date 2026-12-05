@@ -25,6 +25,8 @@ with workflow.unsafe.imports_passed_through():
         CommentRequest,
         CommitImplementationRequest,
         ConflictResolution,
+        EventKind,
+        EventLevel,
         FixAnalysis,
         FixAttempt,
         FixRequest,
@@ -34,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
         PlanIssueInput,
         ProviderAvailability,
         ProviderAvailabilityRequest,
+        QuestionReason,
         RepoTarget,
         ResolveConflictsRequest,
         RunTestsRequest,
@@ -60,6 +63,7 @@ with workflow.unsafe.imports_passed_through():
     from software_factory.providers.base import parse_usage_limit
     from software_factory.orchestration.budget import budget_label, budget_question, over_budget
     from software_factory.orchestration.token_usage import stage_for_workflow
+    from software_factory.orchestration.event_reporting import record_event
 
 T = TypeVar("T")
 
@@ -422,7 +426,9 @@ class SessionWorkflow:
             resolved_before = False
             question = conflict_question(issue, sync.base_branch, problem)
             label = f"Conflito de merge de {sync.base_branch} em factory/{issue.identifier}"
-            if not await self._ask(issue, question, state, label=label):
+            if not await self._ask(
+                issue, question, state, reason=QuestionReason.MERGE_CONFLICT, label=label
+            ):
                 return None
 
     async def _conflict_session(
@@ -615,7 +621,9 @@ class SessionWorkflow:
                 return True
             question = budget_question(spend, budget, stage, self._budget_blocks, state)
             label = budget_label(spend, budget, stage)
-            if not await self._ask(issue, question, state, label=label):
+            if not await self._ask(
+                issue, question, state, reason=QuestionReason.BUDGET, label=label
+            ):
                 return False
             self._budget_blocks += 1
 
@@ -643,7 +651,9 @@ class SessionWorkflow:
             ) from interruption
         question = interruption_question(stage, policy, n, state)
         label = f"Sessão de {stage} interrompida {n} vezes seguidas"
-        if not await self._ask(issue, question, state, label=label):
+        if not await self._ask(
+            issue, question, state, reason=QuestionReason.INTERRUPTED, label=label
+        ):
             return None
         counts[policy.counter] = 0
         return True
@@ -884,10 +894,20 @@ class SessionWorkflow:
             await self._kill_sandbox(sandbox_id)
 
     async def _ask(
-        self, issue: PlanIssueInput, question: str, state: str, label: str | None = None
+        self,
+        issue: PlanIssueInput,
+        question: str,
+        state: str,
+        *,
+        reason: QuestionReason,
+        label: str | None = None,
+        files: tuple[str, ...] = (),
+        sha: str | None = None,
     ) -> bool:
         """Pergunta no Linear e espera o reply na thread. False = issue saiu de `state`.
-        `label` (padrão: a própria pergunta) é o que fica nas clarificações dos prompts."""
+        `label` (padrão: a própria pergunta) é o que fica nas clarificações dos prompts.
+        Grava a pergunta e a resposta como eventos (PER-18); `reason`, `files` e `sha` vão no
+        evento da pergunta."""
         comment_id = str(workflow.uuid4())
         # Antes do post: um reply rápido já encontra a pergunta pendente.
         self._pending_question = comment_id
@@ -903,6 +923,18 @@ class SessionWorkflow:
         if posted_id and posted_id != comment_id:
             self._pending_question = posted_id
         deadline = workflow.now() + HUMAN_ANSWER_TIMEOUT
+        question_key = await record_event(
+            issue.issue_id,
+            EventKind.QUESTION,
+            EventLevel.WARNING,
+            label or question,
+            detail=question,
+            reason=reason,
+            comment_id=self._pending_question,
+            expires_at=deadline,
+            files=files,
+            sha=sha,
+        )
         while self._answer is None:
             remaining = deadline - workflow.now()
             if remaining <= timedelta(0):
@@ -919,6 +951,13 @@ class SessionWorkflow:
                 if not await self._still_in(issue, state):
                     self._pending_question = None
                     return False
+        await record_event(
+            issue.issue_id,
+            EventKind.ANSWER,
+            EventLevel.INFO,
+            self._answer,
+            question_key=question_key,
+        )
         self._clarifications.append(Clarification(label or question, self._answer))
         self._pending_question = None
         return True
@@ -937,7 +976,13 @@ class SessionWorkflow:
         while True:
             if outcome.blocked:
                 question = blocked_question(issue, outcome, state)
-                if not await self._ask(issue, question, state, label=blocked_label(outcome)):
+                if not await self._ask(
+                    issue,
+                    question,
+                    state,
+                    reason=QuestionReason.BLOCKED,
+                    label=blocked_label(outcome),
+                ):
                     return None
                 # A resposta zera a trava de MAX_FIX_ATTEMPTS, como a pergunta de travamento.
                 round_start = len(attempts)
@@ -959,13 +1004,25 @@ class SessionWorkflow:
             if stagnant(attempts[round_start:]):
                 last = attempts[-1]
                 label = STAGNATION_QUESTION.format(a=last.number - 1, b=last.number)
-                if not await self._ask(issue, stagnation_question(last, tests), state, label=label):
+                if not await self._ask(
+                    issue,
+                    stagnation_question(last, tests),
+                    state,
+                    reason=QuestionReason.FIX_LIMIT,
+                    label=label,
+                ):
                     return None
                 round_start = len(attempts)
             if len(attempts) - round_start >= MAX_FIX_ATTEMPTS:
                 n = len(attempts) - round_start
                 question = stuck_question(n, attempts[-1], tests.output)
-                if not await self._ask(issue, question, state, label=STUCK_QUESTION.format(n=n)):
+                if not await self._ask(
+                    issue,
+                    question,
+                    state,
+                    reason=QuestionReason.FIX_LIMIT,
+                    label=STUCK_QUESTION.format(n=n),
+                ):
                     return None
                 round_start = len(attempts)
             analysis = await self._analysis_session(
@@ -980,7 +1037,9 @@ class SessionWorkflow:
                 )
                 continue
             if analysis.question:
-                if not await self._ask(issue, analysis.question, state):
+                if not await self._ask(
+                    issue, analysis.question, state, reason=QuestionReason.DECISION
+                ):
                     return None
                 # Reanalisa com a resposta; pergunta não conta tentativa.
                 continue

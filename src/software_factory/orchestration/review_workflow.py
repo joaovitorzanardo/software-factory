@@ -2,12 +2,13 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, FailureError
 from temporalio.workflow import ActivityCancellationType
 
 from software_factory.orchestration.cancellation import raise_if_cancelled
 
 with workflow.unsafe.imports_passed_through():
+    from software_factory.orchestration.event_reporting import record_event, record_failure
     from software_factory.orchestration.models import (
         OUTCOME_MERGED,
         OUTCOME_NO_PR,
@@ -18,6 +19,8 @@ with workflow.unsafe.imports_passed_through():
         BranchRequest,
         CommentRequest,
         CreateIssueRequest,
+        EventKind,
+        EventLevel,
         FollowUpIssue,
         HumanAnswer,
         MergeRequest,
@@ -25,6 +28,7 @@ with workflow.unsafe.imports_passed_through():
         MoveIssueRequest,
         PlanIssueInput,
         PullInfo,
+        QuestionReason,
         ReviewFinding,
         ReviewFixRequest,
         ReviewReport,
@@ -180,6 +184,32 @@ class ReviewIssueWorkflow(SessionWorkflow):
 
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> ReviewResult:
+        try:
+            result = await self._run(issue)
+        except FailureError as error:
+            await record_failure(issue.issue_id, error)
+            raise
+        await self._record_outcome(issue, result)
+        return result
+
+    async def _record_outcome(self, issue: PlanIssueInput, result: ReviewResult) -> None:
+        # Parada e merge viram evento; o EventStore fecha junto a pergunta aberta do workflow.
+        if result.outcome == OUTCOME_STOPPED:
+            await record_event(
+                issue.issue_id,
+                EventKind.STOPPED,
+                EventLevel.INFO,
+                f"A issue saiu de {STATE_IN_REVIEW}; a review parou.",
+            )
+        elif result.outcome == OUTCOME_MERGED:
+            await record_event(
+                issue.issue_id,
+                EventKind.MERGED,
+                EventLevel.INFO,
+                f"Squash merge da PR {result.pr_url}",
+            )
+
+    async def _run(self, issue: PlanIssueInput) -> ReviewResult:
         still_in_review = await self._move(
             MoveIssueRequest(
                 issue.issue_id,
@@ -211,7 +241,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
             if fix_rounds >= MAX_REVIEW_ROUNDS:
                 question = review_stuck_question(fix_rounds, rounds[-1])
                 label = REVIEW_STUCK_QUESTION.format(n=fix_rounds)
-                if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+                if not await self._ask(
+                    issue, question, STATE_IN_REVIEW, reason=QuestionReason.FIX_LIMIT, label=label
+                ):
                     return await self._stopped(issue, follow_ups)
                 fix_rounds = 0
             # Antes de clonar: o sha revisado (e mergeado) já inclui a branch default.
@@ -271,7 +303,13 @@ class ReviewIssueWorkflow(SessionWorkflow):
             fixes = [f for f in report.findings if f.decision == "fix"]
             if asks:
                 label = f"Review {number}: " + "; ".join(f.title for f in asks)
-                if not await self._ask(issue, asks_question(asks), STATE_IN_REVIEW, label=label):
+                if not await self._ask(
+                    issue,
+                    asks_question(asks),
+                    STATE_IN_REVIEW,
+                    reason=QuestionReason.DECISION,
+                    label=label,
+                ):
                     return await self._stopped(issue, follow_ups)
                 # Não corrige antes da resposta: a próxima review já a leva em conta.
                 rounds.append(review_round)
@@ -298,7 +336,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
                     # uma nova rodada, em que o achado `fix` vira uma sessão de correção só.
                     question = blocked_question(issue, outcome, STATE_IN_REVIEW)
                     label = blocked_label(outcome)
-                    if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+                    if not await self._ask(
+                        issue, question, STATE_IN_REVIEW, reason=QuestionReason.BLOCKED, label=label
+                    ):
                         return await self._stopped(issue, follow_ups)
                     fix_rounds = 0
                     continue
@@ -322,7 +362,15 @@ class ReviewIssueWorkflow(SessionWorkflow):
                     f"{len(report.sensitive_files)} arquivo(s) sensível(is)"
                 )
                 question = sensitive_files_question(pull, reviewed_sha, report.sensitive_files)
-                if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+                if not await self._ask(
+                    issue,
+                    question,
+                    STATE_IN_REVIEW,
+                    reason=QuestionReason.SENSITIVE_MERGE,
+                    label=label,
+                    files=report.sensitive_files,
+                    sha=reviewed_sha,
+                ):
                     return await self._stopped(issue, follow_ups)
                 # A resposta confirma o merge deste sha; para parar, a pessoa move a issue.
                 confirmed_shas.append(reviewed_sha)
@@ -362,7 +410,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 "merge, ou diga como seguir."
             )
             label = f"Merge bloqueado: {merge.reason}"
-            if not await self._ask(issue, question, STATE_IN_REVIEW, label=label):
+            if not await self._ask(
+                issue, question, STATE_IN_REVIEW, reason=QuestionReason.MERGE_BLOCKED, label=label
+            ):
                 return await self._stopped(issue, follow_ups)
 
     async def _pull_info(self, issue: PlanIssueInput) -> PullInfo | None:
