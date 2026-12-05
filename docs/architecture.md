@@ -889,7 +889,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   - **Log:** só o legível (`log_path`) sai, por cursor em bytes (`read_log` com `limit` de 2000
     linhas); o bruto (`raw_path`) nunca. Caminho fora do `FACTORY_LOG_DIR` → 404; arquivo apagado →
     `lines: []`, `done: true`. Sessão encerrada ou `stale` cujo `.jsonl` nunca virou `.gz` também
-    termina (`done: true` quando a página não veio cheia), senão o front faria polling para sempre. O download é `application/x-ndjson` (descomprimido se `.gz`) com o
+    termina (`done: true` quando a página não veio cheia), senão o front faria polling para sempre. `.gz`
+    truncado ou corrompido dá `lines: []`, `done: true` (e o download manda o que deu para ler). O download é `application/x-ndjson` (descomprimido se `.gz`) com o
     mesmo Bearer: até a PER-30 trazer o login com cookie, o front baixa com `fetch` + blob (nada de
     token na query string). Links do Temporal UI usam `TEMPORAL_UI_URL` e o namespace do client.
   - **Sem deploy coordenado:** nenhum workflow ou activity mudou.

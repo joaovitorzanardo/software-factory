@@ -7,7 +7,9 @@ requisição, porque o lifespan o cria depois de `create_app`.
 
 import asyncio
 import gzip
+import logging
 import re
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -45,6 +47,10 @@ from software_factory.ui.temporal_reads import (
     runs_for_issue,
     runs_for_issues,
 )
+
+logger = logging.getLogger(__name__)
+# `.gz` truncado ou corrompido (gzip interrompido no meio): o log vira "acabou", nunca 500.
+_BROKEN_GZIP = (EOFError, gzip.BadGzipFile, zlib.error)
 
 STATES = frozenset(
     {
@@ -109,8 +115,11 @@ def _is_stale(header: dict, log_dir: str, now: datetime) -> bool:
 
 def _stream(fh: BinaryIO) -> Iterator[bytes]:
     with fh:
-        while chunk := fh.read(_DOWNLOAD_CHUNK):
-            yield chunk
+        try:
+            while chunk := fh.read(_DOWNLOAD_CHUNK):
+                yield chunk
+        except _BROKEN_GZIP:
+            logger.warning("log .gz corrompido no download; enviado só o que deu para ler")
 
 
 def _namespace(temporal: Any) -> str:
@@ -340,6 +349,9 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
             chunk = read_log(backend.log_dir, header["log_path"], cursor, limit)
         except ValueError:
             raise HTTPException(404, "log não encontrado") from None
+        except _BROKEN_GZIP:
+            logger.warning("log .gz corrompido: %s", key)
+            return {"lines": [], "next_cursor": cursor, "done": True}
         # Sessão encerrada ou morta cujo `.jsonl` nunca virou `.gz` (worker caiu, gzip falhou): sem
         # isto o front faria polling para sempre. Página cheia ainda pode ter linha depois dela.
         ended = header["status"] != "running" or _is_stale(header, backend.log_dir, backend.clock())

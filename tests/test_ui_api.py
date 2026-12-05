@@ -519,6 +519,22 @@ class SessionTest(UiApiTestCase):
         self.write_log(1, mtime=NOW)
         self.assertFalse(self.get("/api/sessions/sessao-1abcdef/log")["done"])
 
+    def test_log_gz_truncado_nao_e_500(self) -> None:
+        self.seed_session()
+        self.write_log(50)
+        data = gzip.compress(open(self.log_path, "rb").read())
+        os.remove(self.log_path)
+        with open(self.log_path + ".gz", "wb") as fh:
+            fh.write(data[: len(data) // 2])
+        client = self.client()
+        response = client.get("/api/sessions/sessao-1abcdef/log", headers=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["done"])
+        self.assertEqual(response.json()["lines"], [])
+        download = client.get("/api/sessions/sessao-1abcdef/log/download", headers=AUTH)
+        self.assertEqual(download.status_code, 200)
+        self.assertTrue(log_line(0).encode().startswith(download.content[:10]) or download.content == b"")
+
     def test_log_cursor_negativo_422(self) -> None:
         self.seed_session()
         response = self.client().get("/api/sessions/sessao-1abcdef/log?cursor=-1", headers=AUTH)
