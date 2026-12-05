@@ -448,6 +448,35 @@ class TestPlanIssueWorkflow(SharedTemporalTestCase):
         [answer] = [e for e in fake.events if e.kind == "answer"]
         self.assertEqual(answer.text, "Dividir")
 
+    async def test_split_question_publishes_waiting_reason(self) -> None:
+        waiting: list[TypedSearchAttributes] = []
+
+        class Fake(FakeActivities):
+            @activity.defn(name="move_issue")
+            async def move_issue(self, request: MoveIssueRequest) -> bool:
+                questions = [c for c in self.comments if "precisa de uma decisão" in c.body]
+                if questions and not waiting:
+                    # Primeiro poll da espera: lê o estado e responde.
+                    assert self.client is not None
+                    handle = self.client.get_workflow_handle(activity.info().workflow_id)
+                    waiting.append((await handle.describe()).typed_search_attributes)
+                    await handle.signal(
+                        PlanIssueWorkflow.human_answer,
+                        HumanAnswer(questions[-1].comment_id, "reply-1", "seguir"),
+                    )
+                return await super().move_issue(request)
+
+        fake = Fake(plan_text=BIG_PLAN, target=BIG_TARGET)
+        await self.run_workflow(fake)
+        (attrs,) = waiting
+        self.assertIs(attrs.get(issue_state.WAITING), True)
+        self.assertEqual(attrs.get(issue_state.WAITING_REASON), "split")
+        self.assertEqual(attrs.get(issue_state.ACTIVITY), "generate_plan")
+        self.assertIsNone(attrs.get(issue_state.ATTEMPT))
+        final = await self.search_attributes()
+        self.assertIs(final.get(issue_state.WAITING), False)
+        self.assertIsNone(final.get(issue_state.WAITING_REASON))
+
     async def test_divide_creates_chained_sub_issues_then_moves_to_todo(self) -> None:
         fake = FakeActivities(plan_text=BIG_PLAN, target=BIG_TARGET, answers=["Dividir"])
         await self.run_workflow(fake)

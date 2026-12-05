@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from temporalio import activity
-from temporalio.client import Client, WorkflowFailureError
+from temporalio.client import Client, WorkflowFailureError, WorkflowHandle
 from temporalio.common import TypedSearchAttributes
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.worker import Worker
@@ -57,7 +57,7 @@ from software_factory.orchestration.models import (
     UsageReportRequest,
 )
 from software_factory.orchestration.budget import budget_label
-from software_factory.orchestration.sessions import STAGNATION_QUESTION
+from software_factory.orchestration.sessions import MAX_FIX_ATTEMPTS, STAGNATION_QUESTION
 from tests.temporal_env import SharedTemporalTestCase
 from tests.cancellation import cancel_after, heartbeat_until_cancelled
 
@@ -77,6 +77,13 @@ HANG_S = 3
 
 async def hang() -> None:
     await asyncio.sleep(HANG_S)
+
+
+async def workflow_attributes(client: Client | None) -> TypedSearchAttributes:
+    """Search attributes da workflow da activity em curso."""
+    assert client is not None
+    handle = client.get_workflow_handle(activity.info().workflow_id)
+    return (await handle.describe()).typed_search_attributes
 
 
 class FakeActivities(ProviderState):
@@ -201,6 +208,10 @@ class FakeActivities(ProviderState):
         self.progress_checks = 0
         self.clones = 0
         self.test_runs = 0
+        # Com watch_polls, os search attributes no primeiro poll de status depois de um
+        # comentário (espera de resposta ou da interrupção).
+        self.watch_polls = False
+        self.poll_attributes: TypedSearchAttributes | None = None
 
     def usage_limit(self) -> ApplicationError:
         return self.hit_limit(self._current, self.usage_limit_resets_in)
@@ -223,6 +234,8 @@ class FakeActivities(ProviderState):
             return True
         if self.not_in_progress:
             return False
+        if self.watch_polls and self.comments and self.poll_attributes is None:
+            self.poll_attributes = await workflow_attributes(self.client)
         if self.answer_on_poll is not None and self.comments:
             assert self.client is not None
             handle = self.client.get_workflow_handle(activity.info().workflow_id)
@@ -1090,10 +1103,56 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
 
     async def test_fails_without_answer_in_seven_days(self) -> None:
         fake = FakeActivities(red_runs=1, analyses=[FixAnalysis("causa", question="?")])
+        fake.watch_polls = True
         with self.assertRaises(WorkflowFailureError):
             await self.run_workflow(fake)
         self.assertNotIn("open_pull_request", fake.calls)
         self.assertNotIn("implement_fix", fake.calls)
+        assert fake.poll_attributes is not None
+        self.assertIs(fake.poll_attributes.get(issue_state.WAITING), True)
+        attrs = await self.search_attributes()
+        self.assertEqual(attrs.get(issue_state.OUTCOME), "failed")
+        self.assertIs(attrs.get(issue_state.WAITING), False)
+        self.assertIsNone(attrs.get(issue_state.WAITING_REASON))
+
+    async def test_analysis_question_publishes_waiting_until_answered(self) -> None:
+        fake = FakeActivities(
+            red_runs=1,
+            answer_on_poll="Use bcrypt",
+            analyses=[
+                FixAnalysis("causa", question="bcrypt ou argon2?"),
+                FixAnalysis("causa", plan="plano"),
+            ],
+        )
+        fake.watch_polls = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        waiting = fake.poll_attributes
+        assert waiting is not None
+        self.assertIs(waiting.get(issue_state.WAITING), True)
+        self.assertEqual(waiting.get(issue_state.WAITING_REASON), "decision")
+        self.assertEqual(waiting.get(issue_state.ACTIVITY), "analyze_failure")
+        attrs = await self.search_attributes()
+        self.assertIs(attrs.get(issue_state.WAITING), False)
+        self.assertIsNone(attrs.get(issue_state.WAITING_REASON))
+
+    async def test_publishes_fix_attempt(self) -> None:
+        # Implementação e correção 1 vermelhas; correção 2 verde.
+        fake = FakeActivities(red_runs=2)
+        await self.run_workflow(fake)
+        self.assertEqual(fake.calls.count("implement_fix"), 2)
+        self.assertEqual((await self.search_attributes()).get(issue_state.ATTEMPT), 2)
+
+    async def test_fix_limit_question_publishes_attempt_and_answer_restarts_count(self) -> None:
+        fake = FakeActivities(red_runs=MAX_FIX_ATTEMPTS + 1, answer_on_poll="siga")
+        fake.watch_polls = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        waiting = fake.poll_attributes
+        assert waiting is not None
+        self.assertEqual(waiting.get(issue_state.ATTEMPT), MAX_FIX_ATTEMPTS)
+        self.assertEqual(waiting.get(issue_state.WAITING_REASON), "fix_limit")
+        self.assertEqual((await self.search_attributes()).get(issue_state.ATTEMPT), 1)
 
     async def test_kills_sandbox_on_implement_failure(self) -> None:
         fake = FakeActivities(fail_implement=True)
@@ -1399,6 +1458,19 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
         self.assertIn("Para parar, mova a issue para fora de In Progress", notices[0].body)
         self.assertIn("Retomo sozinho", notices[0].body)
 
+    async def test_usage_limit_wait_publishes_interruption_activity(self) -> None:
+        fake = FakeActivities(
+            usage_limit_implement_times=1, usage_limit_resets_in=timedelta(hours=3)
+        )
+        fake.watch_polls = True
+        result = await self.run_workflow(fake)
+        self.assertEqual(result.outcome, "pr_opened")
+        assert fake.poll_attributes is not None
+        self.assertEqual(
+            fake.poll_attributes.get(issue_state.ACTIVITY), issue_state.ACTIVITY_INTERRUPTION_WAIT
+        )
+        self.assertIs(fake.poll_attributes.get(issue_state.WAITING), False)
+
     async def test_usage_limit_checkpoints_session_work(self) -> None:
         fake = FakeActivities(
             usage_limit_implement_times=1, usage_limit_resets_in=timedelta(hours=1)
@@ -1635,6 +1707,15 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
                     started,
                 )
 
+    async def wait_for_waiting(self, handle: WorkflowHandle) -> TypedSearchAttributes:
+        """Espera a workflow publicar FactoryWaiting=True (depois do post e do evento)."""
+        for _ in range(200):
+            attrs = (await handle.describe()).typed_search_attributes
+            if attrs.get(issue_state.WAITING) is True:
+                return attrs
+            await asyncio.sleep(0.05)
+        self.fail("a workflow não publicou FactoryWaiting=True")
+
     async def stop_while_waiting(self, signal: str | None) -> TypedSearchAttributes:
         """Workflow esperando resposta: sinaliza `stop_requested` (se houver) e cancela."""
         started = asyncio.Event()
@@ -1663,6 +1744,8 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
                     task_queue=task_queue,
                 )
                 await asyncio.wait_for(started.wait(), timeout=30)
+                waiting = await self.wait_for_waiting(handle)
+                self.assertEqual(waiting.get(issue_state.WAITING_REASON), "decision")
                 if signal is not None:
                     await handle.signal("stop_requested", signal)
                 await handle.cancel()

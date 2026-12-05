@@ -66,7 +66,15 @@ with workflow.unsafe.imports_passed_through():
     from software_factory.orchestration.budget import budget_label, budget_question, over_budget
     from software_factory.orchestration.token_usage import stage_for_workflow
     from software_factory.orchestration.event_reporting import record_event, record_failure
-    from software_factory.orchestration.issue_state import publish_outcome, publish_start
+    from software_factory.orchestration.issue_state import (
+        ACTIVITY_INTERRUPTION_WAIT,
+        publish_activity,
+        publish_answered,
+        publish_attempt,
+        publish_outcome,
+        publish_start,
+        publish_waiting,
+    )
 
 T = TypeVar("T")
 
@@ -727,9 +735,11 @@ class SessionWorkflow:
     ) -> bool:
         """Dorme `wait` em fatias de no máximo `ANSWER_POLL_INTERVAL`, conferindo depois de cada
         fatia (também a última, antes do sandbox novo) se a issue segue em `state`. False = saiu
-        (parar). Sem `state`, um timer só; espera zero não cria timer."""
+        (parar). Sem `state`, um timer só; espera zero não cria timer. Durante a espera,
+        FactoryActivity fica em `interruption_wait`."""
         if wait <= timedelta(0):
             return True
+        publish_activity(ACTIVITY_INTERRUPTION_WAIT)
         if state is None:
             await workflow.sleep(wait)
             return True
@@ -940,7 +950,8 @@ class SessionWorkflow:
         """Pergunta no Linear e espera o reply na thread. False = issue saiu de `state`.
         `label` (padrão: a própria pergunta) é o que fica nas clarificações dos prompts.
         Grava a pergunta e a resposta como eventos (PER-18); `reason`, `files` e `sha` vão no
-        evento da pergunta."""
+        evento da pergunta. Publica a espera (FactoryWaiting e o motivo) depois do evento e a
+        tira antes de voltar."""
         comment_id = str(workflow.uuid4())
         # Antes do post: um reply rápido já encontra a pergunta pendente.
         self._pending_question = comment_id
@@ -968,6 +979,7 @@ class SessionWorkflow:
             files=files,
             sha=sha,
         )
+        publish_waiting(str(reason))
         while self._answer is None:
             remaining = deadline - workflow.now()
             if remaining <= timedelta(0):
@@ -983,6 +995,7 @@ class SessionWorkflow:
             except asyncio.TimeoutError:
                 if not await self._still_in(issue, state):
                     self._pending_question = None
+                    publish_answered()
                     return False
         await record_event(
             issue.issue_id,
@@ -993,7 +1006,12 @@ class SessionWorkflow:
         )
         self._clarifications.append(Clarification(label or question, self._answer))
         self._pending_question = None
+        publish_answered()
         return True
+
+    def _publish_fix_attempt(self, n: int) -> None:
+        """Publica a tentativa de correção do loop de testes vermelhos (FactoryAttempt)."""
+        publish_attempt(n)
 
     async def _fix_until_green(
         self, issue: PlanIssueInput, outcome: SessionOutcome, state: str
@@ -1021,6 +1039,8 @@ class SessionWorkflow:
                 round_start = len(attempts)
                 fix = outcome.fix
                 attempt = 0 if fix is None else len(attempts) + 1
+                if fix is not None:
+                    self._publish_fix_attempt(len(attempts) + 1 - round_start)
                 repeated = await self._implement_session(issue, state, attempt=attempt, fix=fix)
                 if repeated is None:
                     return None
@@ -1077,6 +1097,7 @@ class SessionWorkflow:
                 # Reanalisa com a resposta; pergunta não conta tentativa.
                 continue
             attempt = len(attempts) + 1
+            self._publish_fix_attempt(len(attempts) + 1 - round_start)
             fixed = await self._implement_session(issue, state, attempt=attempt, fix=analysis)
             if fixed is None:
                 return None

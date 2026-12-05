@@ -45,6 +45,7 @@ with workflow.unsafe.imports_passed_through():
         finding_key,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
+    from software_factory.orchestration.issue_state import publish_attempt
     from software_factory.orchestration.token_usage import STAGE_REVIEW
     from software_factory.orchestration.token_reporting import publish_token_usage
     from software_factory.orchestration.interruptions import SessionInterruption, execute_session
@@ -194,6 +195,9 @@ class ReviewIssueWorkflow(SessionWorkflow):
     def stop_requested(self, outcome: str) -> None:
         self._receive_stop(outcome)
 
+    def _publish_fix_attempt(self, n: int) -> None:
+        """Na review, FactoryAttempt é a rodada: a tentativa do loop de correção não vai."""
+
     @workflow.run
     async def run(self, issue: PlanIssueInput) -> ReviewResult:
         result = await self._run_tracked(issue, STAGE_REVIEW, lambda result: result.outcome)
@@ -270,6 +274,8 @@ class ReviewIssueWorkflow(SessionWorkflow):
                 if pull is None:
                     return await self._no_pr(issue, follow_ups)
 
+            # FactoryAttempt na review é a rodada (as correções dentro dela não mudam).
+            publish_attempt(fix_rounds + 1)
             number = len(rounds) + 1
             reviewed = await self._review_session(issue, pull, rounds)
             if reviewed is None:

@@ -29,6 +29,7 @@ with workflow.unsafe.imports_passed_through():
         PullRequestRequest,
     )
     from software_factory.orchestration.repo_resolution import resolve_target
+    from software_factory.orchestration.issue_state import publish_attempt
     from software_factory.orchestration.token_usage import STAGE_IMPLEMENT
     from software_factory.orchestration.token_reporting import publish_token_usage
     from software_factory.orchestration.sessions import (  # noqa: F401 (reexportados)
@@ -125,6 +126,7 @@ class ImplementIssueWorkflow(SessionWorkflow):
             await publish_token_usage(issue.issue_id)
             return ImplementResult(issue.identifier, OUTCOME_STOPPED)
 
+        publish_attempt(0)
         outcome = await self._implement_session(issue, STATE_IN_PROGRESS, attempt=0)
         green = (
             None
