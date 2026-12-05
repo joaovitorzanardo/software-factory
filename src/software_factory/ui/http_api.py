@@ -335,11 +335,16 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
         header, _ = require_session(key)
         if not header["log_path"]:
             return {"lines": [], "next_cursor": 0, "done": True}
+        limit = LOG_PAGE_LINES
         try:
-            chunk = read_log(backend.log_dir, header["log_path"], cursor, LOG_PAGE_LINES)
+            chunk = read_log(backend.log_dir, header["log_path"], cursor, limit)
         except ValueError:
             raise HTTPException(404, "log não encontrado") from None
-        return {"lines": chunk.lines, "next_cursor": chunk.next_offset, "done": chunk.done}
+        # Sessão encerrada ou morta cujo `.jsonl` nunca virou `.gz` (worker caiu, gzip falhou): sem
+        # isto o front faria polling para sempre. Página cheia ainda pode ter linha depois dela.
+        ended = header["status"] != "running" or _is_stale(header, backend.log_dir, backend.clock())
+        done = chunk.done or (ended and len(chunk.lines) < limit)
+        return {"lines": chunk.lines, "next_cursor": chunk.next_offset, "done": done}
 
     @router.get("/sessions/{key}/log/download")
     def session_log_download(key: str) -> StreamingResponse:

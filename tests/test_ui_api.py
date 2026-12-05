@@ -497,6 +497,28 @@ class SessionTest(UiApiTestCase):
         self.assertEqual([l["text"] for l in second["lines"]], ["linha 2"])
         self.assertEqual(second["lines"][0], {"ts": "t2", "level": "INFO", "text": "linha 2"})
 
+    def test_log_de_sessao_morta_termina(self) -> None:
+        self.seed_session(status_running=True)
+        self.write_log(2, mtime=NOW - timedelta(minutes=11))
+        first = self.get("/api/sessions/sessao-1abcdef/log")
+        self.assertEqual(len(first["lines"]), 2)
+        self.assertTrue(first["done"])
+
+    def test_log_concluido_sem_gz_termina(self) -> None:
+        self.seed_session()
+        self.write_log(3)
+        with mock.patch("software_factory.ui.http_api.LOG_PAGE_LINES", 2):
+            first = self.get("/api/sessions/sessao-1abcdef/log")
+            second = self.get("/api/sessions/sessao-1abcdef/log", cursor=first["next_cursor"])
+        self.assertFalse(first["done"])  # a página cortou: ainda há linha
+        self.assertEqual([l["text"] for l in second["lines"]], ["linha 2"])
+        self.assertTrue(second["done"])
+
+    def test_log_rodando_nao_termina(self) -> None:
+        self.seed_session(status_running=True)
+        self.write_log(1, mtime=NOW)
+        self.assertFalse(self.get("/api/sessions/sessao-1abcdef/log")["done"])
+
     def test_log_cursor_negativo_422(self) -> None:
         self.seed_session()
         response = self.client().get("/api/sessions/sessao-1abcdef/log?cursor=-1", headers=AUTH)
