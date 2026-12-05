@@ -220,9 +220,9 @@ src/software_factory/
     session_log.py    # PER-25: LogLevel/LogEntry, redact_log, JsonLines, SessionTrace (skills e arquivos), finish_line,
                       # SessionLogWriter (JSONL ao vivo + bruto, gzip no fim, nunca levanta) e TestOutputLog (cabeça + cauda)
     log_store.py      # LogStore (SQLite): tabelas `session_logs` e `test_runs`, SessionStatus/TestRunStatus
-    event_store.py    # PER-18: EventStore (SQLite), tabela `events`; EventKind/EventLevel/QuestionReason; fecha perguntas no `record`
-    event_activities.py   # EventActivities.record_event (30 s, 3 tentativas)
-    event_reporting.py    # helper dos workflows: record_event/record_failure (gravar nunca derruba o workflow)
+    event_store.py    # PER-18: EventStore (SQLite), tabela `events`; fecha perguntas no `record` (EventKind/EventLevel/QuestionReason ficam em `models.py`)
+    event_activities.py   # EventActivities.record_event
+    event_reporting.py    # helper dos workflows: record_event/record_failure (30 s, 3 tentativas; gravar nunca derruba o workflow)
     token_activities.py   # TokenUsageActivities.token_usage_report (lê o SQLite e devolve o texto do comentário, `render_usage_comment`)
                           # e stage_spend (gasto da execução atual, `TokenStore.run_usage`, para o orçamento da PER-49)
     budget.py         # regras puras do orçamento por etapa (PER-49): over_budget, budget_question, budget_label
