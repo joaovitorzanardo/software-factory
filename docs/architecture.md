@@ -114,7 +114,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   limiar de 80%.
 - **Persistência:** SQLite (`sqlite3`, stdlib) para o uso de tokens das sessões de IA (Claude ou Codex) **e** a
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
-  `.gitignore`, o nome não mudou). O worker e a CLI gravam hoje (`storage.connect`: WAL, `timeout=30`); a API passa a gravar na PER-42. Tudo
+  `.gitignore`, o nome não mudou). Premissa de escrita (PER-28): o worker (e a CLI) grava a execução; a `api` grava só a config/credenciais de provedores (PER-40/PER-42) e `factory_state` (hora do último webhook). Escritas por `storage.connect` (WAL, `timeout=30`); as leituras da UI usam `storage.connect_readonly` (`mode=ro`, não cria o arquivo, banco ausente levanta `DatabaseMissing`). Tudo
   no mesmo host e volume local (no compose, o volume `token-data` já é compartilhado com o serviço `api`).
   Schema v4 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
   `session_windows` (v2), `failover_from` em `sessions` (v3, PER-41: o primário pulado por limite,
@@ -159,7 +159,7 @@ src/software_factory/
   __main__.py         # entrypoint (script `software-factory`): carrega .env e sobe o uvicorn
   api.py              # create_app(): FastAPI com /health e routers (+ /api/providers com FACTORY_API_TOKEN)
   config.py           # Settings (webhook + API de provedores) e FactorySettings (worker) lidas de env
-  storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store
+  storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store; connect_readonly(path): mode=ro, DatabaseMissing se o banco não existe
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay

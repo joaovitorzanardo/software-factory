@@ -48,6 +48,7 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 - Segredos só em env/`.env`; nunca commitar `.env`, `secrets/` ou `token_usage.db`.
 - Rodar a CLI de provedores contra o compose: `docker compose run --rm -T worker software-factory-providers ...` (o host usa outro banco).
 - Ao mudar comandos, stack ou comportamento, atualize `README.md` e `docs/architecture.md`.
+- Banco compartilhado (`TOKEN_USAGE_DB`, WAL): o worker grava a execução; a `api` grava só config/credenciais de provedores e `factory_state` (último webhook); leituras da UI via `storage.connect_readonly`.
 - Limite de cada provedor (motivos `five_hour`/`seven_day`/`api_credit`/`unknown`) fica em `provider_limits` no `TOKEN_USAGE_DB`; gravado e limpo só por `_run_session` (`providers/limit_store.py`).
 - Provedor de cada sessão sai de `choose_provider` (`providers/selection.py`: config + `provider_limits`); limite sem `resetsAt` vira espera indefinida a cada `CREDIT_RETRY_INTERVAL`, sem teto.
 - API de provedores em `/api/providers` (`providers/http_api.py`), ligada por `FACTORY_API_TOKEN` (Bearer); nunca devolve segredo e nunca renova o auth.json do Codex.
