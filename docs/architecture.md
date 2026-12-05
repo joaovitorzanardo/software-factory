@@ -174,6 +174,10 @@ src/software_factory/
     collect.py        # collect(): junta SQLite e visibility (Temporal fora → temporal_available=False)
     assemble.py       # funções puras: build_items, parse_period, select, paginate, row_json/expanded_json, run_tree, detail_cards, Overview
     http_api.py       # build_router (/api, Bearer FACTORY_API_TOKEN), UiBackend; rotas header/health/overview/executions/search/sessions
+    projects_reads.py # parte 2: SQL só leitura de projetos (projects, custo das sessões com data, merge, primeiro teste, respostas)
+    up_next.py        # parte 2: "Up next" do Linear (UP_NEXT_QUERY, parse_up_next, UpNext com cache 60 s/15 s, up_next_json)
+    projects.py       # parte 2: funções puras project_cards/cost_series e project_detail
+    projects_api.py   # parte 2: build_projects_router (/api/projects, /api/projects/{project_id})
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
@@ -893,6 +897,39 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     truncado ou corrompido dá `lines: []`, `done: true` (e o download manda o que deu para ler). O download é `application/x-ndjson` (descomprimido se `.gz`) com o
     mesmo Bearer: até a PER-30 trazer o login com cookie, o front baixa com `fetch` + blob (nada de
     token na query string). Links do Temporal UI usam `TEMPORAL_UI_URL` e o namespace do client.
+  - **Sem deploy coordenado:** nenhum workflow ou activity mudou.
+- **API de leitura da UI (PER-29, parte 2): Projects:** `ui/projects_api.py`, montado em `create_app`
+  logo depois do router da parte 1 (mesmo Bearer, mesmo `UiBackend`, mesmo `collect`). Só `GET`.
+  - **Rotas:** `/api/projects?q=&state=&type=&period=&from=&to=` (cards; `q` é trecho do nome sem
+    diferenciar maiúsculas, `state` repetível, parâmetro inválido → 422) e
+    `/api/projects/{project_id}?period=&from=&to=` (detalhe; projeto fora da tabela `projects` → 404).
+    A lista é a tabela `projects`; a issue entra no projeto por `issues.project_id`. Banco ausente:
+    lista vazia e detalhe 404.
+  - **Período:** o mesmo `parse_period` de Executions (default `week`). O anterior tem o mesmo tamanho
+    e termina onde o atual começa. Issue no período = a última atualização cai nele.
+  - **Cards:** `tokens` = sessões com `recorded_at` no período; `cost_series` = 7 dias UTC de hoje−6
+    a hoje (dia sem sessão `0.0`, dia só com sessão sem custo `null`); `executions` (`total` no período,
+    `completed` = mergeadas pelo SQLite); `failures` (estado `failed` no período contra o anterior,
+    `trend` `up`/`down`/`flat`). Contagens "de agora", sem o filtro de período: `running` (`running` ou
+    `waiting`), `queued`, `needs_you` (pergunta aberta) e `last_activity`. `type` restringe todas as
+    contas; `state` filtra projetos (fica quem tem agora alguma issue no estado). Ordem: tokens do
+    período, depois o nome. Sem Temporal, `failures`, `running` e `queued` são `null`.
+  - **Desempenho do detalhe** (`current`/`previous`), sobre as issues mergeadas no período pela data do
+    merge (`issue_merges`, senão `issues.finished_at` com PR `merged`): `merged`;
+    `cycle_time_median_s` = mediana de merge − início (`issues.started_at` ou, sem ele, o primeiro run
+    do visibility; sem nenhum, a issue fica fora); `first_pass_green` = fração das mergeadas cujo
+    primeiro `test_runs` passou (sem teste fica fora do denominador); `human_interventions` = eventos
+    `answer` das issues do projeto no período (não só das mergeadas); `cost_per_merged_usd` = custo de
+    vida inteira das mergeadas ÷ quantas têm custo. "Where time and money go": por etapa, mediana da
+    soma das durações dos runs, mediana do custo e fatia do custo, nas mergeadas do período atual.
+    Projeto sem nenhuma issue: `empty: true`, só o cabeçalho, e o Linear não é chamado.
+  - **Up next:** a única leitura que vai ao Linear na hora (`LINEAR_API_KEY` na `api`, opcional; sem
+    ela `reason: "not_configured"`). Issues do projeto no To Do (primeira página de 50), só as com label
+    de gatilho (o `type` vem dela); ordem prioridade 1→4 com 0 por último, depois a mais antiga no To
+    Do (`history`; sem entrada, `createdAt`); 5 itens, com bloqueios (`unfinished_blockers`). Cache em
+    memória por projeto e por processo: sucesso 60 s, falha 15 s, prazo de 5 s por chamada, um
+    `asyncio.Lock` por projeto (requisições simultâneas esperam a mesma chamada). Linear fora, 429 ou
+    erro GraphQL: 200 com `available: false`, `reason: "unavailable"`. Nada é gravado.
   - **Sem deploy coordenado:** nenhum workflow ou activity mudou.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
