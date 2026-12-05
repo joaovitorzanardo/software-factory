@@ -174,6 +174,9 @@ src/software_factory/
     collect.py        # collect(): junta SQLite e visibility (Temporal fora → temporal_available=False)
     assemble.py       # funções puras: build_items, parse_period, select, paginate, row_json/expanded_json, run_tree, detail_cards, Overview
     http_api.py       # build_router (/api, Bearer FACTORY_API_TOKEN), UiBackend; rotas header/health/overview/executions/search/sessions
+    usage_reads.py    # parte 3: load_sessions (recorded_at no período), total_costs, merged_between, review_rounds_between, questions_between
+    usage.py          # parte 3: funções puras da Usage (resolve_period com 30d, UsageFilter, cards, by_project, by_kind, token_mix, options, issue_rows)
+    usage_http.py     # parte 3: build_usage_router (/api/usage e /api/usage/issues), montado ao lado do router da UI
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
@@ -894,6 +897,30 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     mesmo Bearer: até a PER-30 trazer o login com cookie, o front baixa com `fetch` + blob (nada de
     token na query string). Links do Temporal UI usam `TEMPORAL_UI_URL` e o namespace do client.
   - **Sem deploy coordenado:** nenhum workflow ou activity mudou.
+- **API de leitura da UI (PER-29, parte 3: Usage):** `ui/usage_http.py`, router próprio montado em
+  `create_app` logo depois do da parte 1, com o mesmo `UiBackend` e o mesmo Bearer. Só lê o SQLite
+  (`reads.readonly`, uma conexão por requisição) e não fala com o Temporal.
+  - **Rotas:** `/api/usage` (`period`, `cards` com `cost`, `cost_per_merged_issue`, `cost_per_issue`
+    e a `window` de 5h do Claude igual à do `/api/header`; `by_project` com as etapas e o `share`;
+    `by_kind` por etapa; `token_mix`; `options` dos filtros) e `/api/usage/issues` (tabela "Issues
+    por custo", `page`/`page_size` ≤ 100, com `median_usd`). Filtros comuns: `project` (id), `type` e
+    `epic` (sem diferenciar maiúsculas) e `period=today|week|14d|30d|range` com `from`/`to`. Default
+    `30d` (`now − 30d`, tratado em `usage.resolve_period`, sem mexer no `parse_period`). Parâmetro
+    inválido → 422.
+  - **Universo:** sessões de `sessions` com `recorded_at` em `[início, fim)` (data vazia ou inválida
+    fica de fora), cortadas pela issue (`issues`). Issue sem linha em `issues` (sem backfill) entra
+    sem filtro, como projeto `null`, e sai com qualquer filtro. As `options` saem das sessões do
+    período sem os filtros.
+  - **Custo:** os cards, os cortes e a tabela usam o custo **no período** (a soma da tabela bate com o
+    card). O `cost_per_merged_issue` usa o custo **total** das issues mergeadas no período (merge por
+    `issue_merges`, senão `issues.finished_at` com PR `merged`), em qualquer data: soma dos custos
+    conhecidos ÷ mergeadas. Custo sempre só dos conhecidos; nenhum conhecido → `null` (sessões Codex
+    sem custo contam em tokens e sessões, e issue só com elas fica fora da mediana e da média).
+  - **Tipo e rodadas:** tipo = `session_kind` → `activity` (sessões de antes da PER-45) → `unknown`.
+    Rodadas = linhas de `review_rounds` no período; banco sem a tabela → maior `round` das sessões de
+    review da issue no período (0 sem nenhum). Correções = `implement_fix`/`implement_review_fix`;
+    perguntas = `events` `question` criados no período, abertos ou fechados.
+  - **Sem deploy coordenado:** nenhum workflow, activity ou schema mudou.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
