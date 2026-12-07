@@ -13,6 +13,7 @@ from software_factory.providers.base import (
     DENIAL_PATH_CAP,
     SESSION_SUMMARY_CAP,
     Access,
+    AuthKind,
     SessionKind,
     SessionMeter,
     Tool,
@@ -95,6 +96,14 @@ class ClaudeCodeProvider:
         self._auth_env = dict(auth_env)
         self.repo_dir = repo_dir
         self._models = dict(models or {})
+
+    @property
+    def auth_kind(self) -> AuthKind | None:
+        if "ANTHROPIC_API_KEY" in self._auth_env:
+            return AuthKind.API_KEY
+        if "CLAUDE_CODE_OAUTH_TOKEN" in self._auth_env:
+            return AuthKind.SUBSCRIPTION
+        return None
 
     def model_for(self, kind: SessionKind) -> str | None:
         return self._models.get(kind)

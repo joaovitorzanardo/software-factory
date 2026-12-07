@@ -10,6 +10,7 @@ from software_factory.providers.base import (
     PROVIDER_USAGE_LIMIT,
     SESSION_SUMMARY_CAP,
     Access,
+    AuthKind,
     LimitReason,
     SessionKind,
     Tool,
@@ -68,6 +69,15 @@ class TestAccess(unittest.TestCase):
         with self.assertRaises(ValueError):
             Access(writes_code=True, kind=SessionKind.TRIAGE, no_tools=True)
         self.assertTrue(no_tools(kind=SessionKind.TRIAGE).no_tools)
+
+
+class TestAuthKind(unittest.TestCase):
+    def test_auth_kind_from_credential(self) -> None:
+        self.assertEqual(ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, "/r").auth_kind, AuthKind.API_KEY)
+        self.assertEqual(
+            ClaudeCodeProvider({"CLAUDE_CODE_OAUTH_TOKEN": "t"}, "/r").auth_kind, AuthKind.SUBSCRIPTION
+        )
+        self.assertIsNone(ClaudeCodeProvider({}, "/r").auth_kind)
 
 
 class TestCommand(unittest.TestCase):
