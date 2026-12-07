@@ -1,9 +1,11 @@
+import os
+import tempfile
 import unittest
 
 from fastapi.testclient import TestClient
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from software_factory.api import create_app
+from software_factory.api import create_app, create_private_app
 from software_factory.config import Settings
 from software_factory.orchestration.reconcile_workflow import ReconcileIssuesWorkflow
 from tests.test_webhook import FakeTemporalClient
@@ -32,3 +34,43 @@ class TestStartupReconcile(unittest.TestCase):
 
     def test_startup_survives_temporal_error(self) -> None:
         self.assertEqual(run_app(FakeTemporalClient(RuntimeError("temporal fora"))), 200)
+
+
+TOKEN = "t" * 32
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+class TestAppSplit(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.settings = Settings(
+            linear_webhook_secret="s", api_token=TOKEN, token_usage_db=os.path.join(tmp.name, "t.db")
+        )
+
+    def test_publico_nao_serve_api(self) -> None:  # critério 1 e contrato da PER-53
+        client = TestClient(create_app(self.settings, temporal_client=FakeTemporalClient()))
+        for method, path in (
+            ("GET", "/api/header"),
+            ("GET", "/api/providers"),
+            ("POST", "/api/session"),
+            ("GET", "/api/projects"),
+            ("GET", "/api/usage"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(client.request(method, path, headers=AUTH).status_code, 404)
+
+    def test_privado_exige_token(self) -> None:
+        with self.assertRaises(ValueError):
+            create_private_app(Settings(linear_webhook_secret="s"))
+
+    def test_privado_nao_inicia_reconciliacao(self) -> None:
+        temporal = FakeTemporalClient()
+        with TestClient(create_private_app(self.settings, temporal_client=temporal)):
+            pass
+        self.assertEqual(temporal.started, [])
+
+    def test_privado_nao_serve_webhook_nem_health(self) -> None:
+        client = TestClient(create_private_app(self.settings, temporal_client=FakeTemporalClient()))
+        self.assertEqual(client.post("/webhooks/linear", content=b"{}").status_code, 404)
+        self.assertEqual(client.get("/health").status_code, 404)

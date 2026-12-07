@@ -1,4 +1,4 @@
-"""API REST dos provedores de IA (`/api/providers`), autenticada por `FACTORY_API_TOKEN` (Bearer).
+"""API REST dos provedores de IA (`/api/providers`), autenticada por Bearer ou cookie de sessão (`http_auth.auth_dependency`).
 
 Lista provedores com status, salva ordem + failover, define/remove credencial e testa a conexão.
 Nunca devolve o valor da credencial (só a máscara) e nunca renova o `auth.json` do Codex: o teste
@@ -18,7 +18,7 @@ import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
 from software_factory.config import PROVIDERS, Settings
-from software_factory.http_auth import bearer_dependency
+from software_factory.http_auth import auth_dependency
 from software_factory.orchestration.activities import REPO_DIR
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.providers.config_store import MasterKeyMissing, ProviderConfig, ProviderStore
@@ -222,7 +222,7 @@ def _parse_code(body: Any) -> str:
 
 
 def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
-    router = APIRouter(prefix=PREFIX, dependencies=[Depends(bearer_dependency(token))])
+    router = APIRouter(prefix=PREFIX, dependencies=[Depends(auth_dependency(token))])
     registry = backend.registry
 
     def view(provider: str, config: ProviderConfig, now: datetime) -> dict[str, Any]:

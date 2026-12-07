@@ -1,5 +1,5 @@
 """Rotas `GET /api/projects` e `GET /api/projects/{project_id}` da UI (PER-29, parte 2), atrás do
-Bearer de `FACTORY_API_TOKEN`.
+Bearer ou cookie de sessão (`http_auth.auth_dependency`).
 
 Rotas `async`: o SQLite vai para `asyncio.to_thread` (uma conexão só leitura por requisição), o
 estado das issues sai de `ui.collect.collect` e o "Up next" do Linear, de `UpNext` (cache curto).
@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from software_factory.http_auth import bearer_dependency
+from software_factory.http_auth import auth_dependency
 from software_factory.ui import projects_reads, reads
 from software_factory.ui.assemble import parse_period
 from software_factory.ui.collect import collect
@@ -50,7 +50,7 @@ def _period(period: str, from_: str | None, to: str | None, now: datetime) -> tu
 
 
 def build_projects_router(token: str, backend: UiBackend, up_next: UpNext | None) -> APIRouter:
-    router = APIRouter(prefix="/api", dependencies=[Depends(bearer_dependency(token))])
+    router = APIRouter(prefix="/api", dependencies=[Depends(auth_dependency(token))])
 
     @router.get("/projects")
     async def projects(

@@ -1,6 +1,6 @@
 """Rotas `GET /api/usage` e `GET /api/usage/issues` da tela Usage (PER-29, parte 3).
 
-Router próprio, atrás do mesmo Bearer de `FACTORY_API_TOKEN`. Só lê o SQLite (rotas `def`, no
+Router próprio, atrás de Bearer ou cookie de sessão (`http_auth.auth_dependency`). Só lê o SQLite (rotas `def`, no
 threadpool) e não fala com o Temporal.
 """
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from software_factory.http_auth import bearer_dependency
+from software_factory.http_auth import auth_dependency
 from software_factory.ui import reads
 from software_factory.ui.assemble import iso
 from software_factory.ui.http_api import WINDOW_ALERT, UiBackend
@@ -62,7 +62,7 @@ def _window(sample) -> dict | None:
 
 
 def build_usage_router(token: str, backend: UiBackend) -> APIRouter:
-    router = APIRouter(prefix="/api", dependencies=[Depends(bearer_dependency(token))])
+    router = APIRouter(prefix="/api", dependencies=[Depends(auth_dependency(token))])
 
     def snapshot(period: str, from_: str | None, to: str | None) -> _Snapshot:
         now = backend.clock()

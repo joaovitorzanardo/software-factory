@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from temporalio.client import WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 
-from software_factory.api import create_app
+from software_factory.api import create_app, create_private_app
 from software_factory.config import Settings
 from software_factory.linear.client import LinearClient
 from software_factory.orchestration.metadata import ProjectSnapshot
@@ -108,12 +108,10 @@ class ProjectsApiTest(unittest.TestCase):
 
     def test_montado_no_app(self) -> None:
         providers_db = os.path.join(self.dir, "providers.db")
-        for token, expected in ((TOKEN, 200), (None, 404)):
-            with self.subTest(token=token):
-                settings = Settings(
-                    linear_webhook_secret="s", api_token=token, token_usage_db=providers_db
-                )
-                app = create_app(settings, temporal_client=FakeVisibilityClient())
+        settings = Settings(linear_webhook_secret="s", api_token=TOKEN, token_usage_db=providers_db)
+        for factory, expected in ((create_private_app, 200), (create_app, 404)):
+            with self.subTest(app=factory.__name__):
+                app = factory(settings, temporal_client=FakeVisibilityClient())
                 response = TestClient(app).get("/api/projects", headers=AUTH)
                 self.assertEqual(response.status_code, expected)
 

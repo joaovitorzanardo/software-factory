@@ -99,6 +99,14 @@ class TestLinearWebhook(unittest.TestCase):
         self.assertEqual(self.post(body).status_code, 400)
         self.assertIsNone(self.last_webhook())
 
+    def test_webhook_sem_autenticacao_com_token_configurado(self) -> None:
+        settings = Settings(linear_webhook_secret=SECRET, token_usage_db=self.db, api_token="t" * 32)
+        client = TestClient(create_app(settings, temporal_client=self.temporal))
+        body = self.accepted_body()
+        response = client.post("/webhooks/linear", content=body, headers=self.headers(body))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(client.get("/health").status_code, 200)
+
     def test_record_failure_does_not_change_response(self) -> None:
         with mock.patch.object(
             WebhookStore, "touch", side_effect=sqlite3.OperationalError("disk I/O error")

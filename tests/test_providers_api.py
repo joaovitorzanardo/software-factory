@@ -9,7 +9,7 @@ import httpx
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from software_factory.api import create_app
+from software_factory.api import create_private_app
 from software_factory.config import Settings
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.providers.base import LimitReason
@@ -40,7 +40,7 @@ class ProvidersApiTests(unittest.TestCase):
         self.requests.append(request)
         return self.responses.pop(0)
 
-    def client(self, env: EnvCredentials | None = None, key: str | None = "default", token: str | None = TOKEN) -> TestClient:
+    def client(self, env: EnvCredentials | None = None, key: str | None = "default") -> TestClient:
         key = self.key if key == "default" else key
         store = ProviderStore(self.path, SecretBox(key) if key else None)
         registry = ProviderRegistry(env or EnvCredentials(), store, "/repo", "gpt-x")
@@ -48,8 +48,8 @@ class ProvidersApiTests(unittest.TestCase):
         backend = ProvidersBackend(
             registry, ProviderTestStore(self.path), TokenStore(self.path), ProviderLimitStore(self.path), self.http
         )
-        settings = Settings(linear_webhook_secret="s", api_token=token)
-        app = create_app(settings, temporal_client=FakeTemporalClient(), providers_backend=backend)
+        settings = Settings(linear_webhook_secret="s", api_token=TOKEN)
+        app = create_private_app(settings, temporal_client=FakeTemporalClient(), providers_backend=backend)
         return TestClient(app)
 
     def set_secret(self, client: TestClient, provider: str = "claude", value: str = SECRET):
@@ -60,9 +60,14 @@ class ProvidersApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return {p["id"]: p for p in response.json()["providers"]}
 
-    def test_routes_absent_without_token(self) -> None:
-        client = self.client(token=None)
-        self.assertEqual(client.get("/api/providers", headers=AUTH).status_code, 404)
+    def test_put_por_cookie_exige_x_factory_ui(self) -> None:
+        client = self.client()
+        self.assertEqual(client.post("/api/session", json={"token": TOKEN}).status_code, 204)
+        self.assertEqual(client.get("/api/providers").status_code, 200)
+        url = "/api/providers/claude/credential"
+        body = {"kind": "api_key", "value": SECRET}
+        self.assertEqual(client.put(url, json=body).status_code, 403)
+        self.assertEqual(client.put(url, json=body, headers={"X-Factory-UI": "1"}).status_code, 200)
 
     def test_missing_token_401(self) -> None:
         response = self.client().get("/api/providers")
