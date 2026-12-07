@@ -83,6 +83,11 @@ TRIGGER_STATES: dict[str, str] = {
     STAGE_REVIEW: STATE_IN_REVIEW,
 }
 
+RETRY_HINTS: dict[str, str] = {
+    stage: f"Move the issue back to {state} to retry." for stage, state in TRIGGER_STATES.items()
+}
+RETRY_HINT_UNKNOWN = "Check the run in Temporal before retrying."
+
 _ATTEMPT_LIMITS: dict[str, int] = {
     STAGE_IMPLEMENT: MAX_FIX_ATTEMPTS,
     STAGE_REVIEW: MAX_REVIEW_ROUNDS,
@@ -134,6 +139,7 @@ class IssueView:
     attempt: int | None = None
     waiting_reason: str = ""
     outcome: str = ""
+    published: bool = True  # a execução que decide tem FactoryStage
 
 
 def stage_execution(execution: Any) -> StageExecution | None:
@@ -172,6 +178,10 @@ def _is_failed(execution: StageExecution) -> bool:
 def _classify(execution: StageExecution) -> tuple[str, Hint]:
     """Estado e dica da execução que decide, na ordem da tabela de regras."""
     if not execution.published:
+        # Sem FactoryStage não há FactoryOutcome: só o status diz se falhou
+        # (ex.: falha antes do publish_start). A etapa não foi gravada, sem move_to.
+        if execution.status in _FAILED_STATUSES:
+            return STATE_FAILED, Hint(HINT_RETRY)
         return STATE_LEGACY, Hint(HINT_NONE)
     if execution.status == STATUS_RUNNING:
         if execution.waiting:
@@ -261,4 +271,14 @@ def derive_issue_view(executions: Sequence[StageExecution], now: datetime) -> Is
         attempt=deciding.attempt,
         waiting_reason=deciding.waiting_reason,
         outcome=deciding.outcome,
+        published=deciding.published,
     )
+
+
+def retry_hint(view: IssueView | None) -> str | None:
+    """Texto pronto de como retomar uma issue que falhou; None fora de falha (PER-71)."""
+    if view is None or view.state != STATE_FAILED:
+        return None
+    if not view.published:
+        return RETRY_HINT_UNKNOWN
+    return RETRY_HINTS.get(view.stage, RETRY_HINT_UNKNOWN)

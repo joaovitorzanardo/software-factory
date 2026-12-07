@@ -13,6 +13,8 @@ from software_factory.orchestration.issue_view import (
     HINT_RESTART,
     HINT_RESUME,
     HINT_RETRY,
+    RETRY_HINT_UNKNOWN,
+    RETRY_HINTS,
     STAGE_DONE,
     STATE_FAILED,
     STATE_IDLE,
@@ -28,6 +30,7 @@ from software_factory.orchestration.issue_view import (
     Hint,
     StageExecution,
     derive_issue_view,
+    retry_hint,
     stage_execution,
 )
 
@@ -169,6 +172,61 @@ class StageExecutionTest(unittest.TestCase):
 
     def test_id_que_nao_e_de_etapa(self):
         self.assertIsNone(stage_execution(self.fake("pause-issue-u1", WorkflowExecutionStatus.RUNNING)))
+
+
+
+
+class RetryHintTest(unittest.TestCase):
+    def test_retry_hint_por_etapa(self):
+        cases = [
+            ("plan", "Move the issue back to To Do to retry."),
+            ("implement", "Move the issue back to In Progress to retry."),
+            ("review", "Move the issue back to In Review to retry."),
+        ]
+        for stage, text in cases:
+            with self.subTest(stage=stage):
+                self.assertEqual(retry_hint(view(execution(stage, outcome="failed"))), text)
+                self.assertEqual(RETRY_HINTS[stage], text)
+        for stopped in (
+            execution("implement", outcome="paused"),
+            execution("plan", "canceled"),
+            execution("review", "canceled", outcome="canceled"),
+            execution("implement", outcome="stopped"),
+            execution("review", "terminated"),
+        ):
+            with self.subTest(stopped=(stopped.status, stopped.outcome)):
+                result = view(stopped)
+                self.assertEqual(result.state, STATE_STOPPED)
+                self.assertIsNone(retry_hint(result))
+        self.assertIsNone(retry_hint(view(execution("review", outcome="merged"))))
+        self.assertIsNone(retry_hint(view(execution("implement", "running"))))
+        self.assertIsNone(retry_hint(None))
+
+    def test_retry_hint_timed_out(self):
+        self.assertEqual(retry_hint(view(execution("review", "timed_out"))),
+                         "Move the issue back to In Review to retry.")
+
+    def test_retry_hint_etapa_desconhecida(self):
+        result = view(execution("plan", "failed", published=False))
+        self.assertEqual(result.state, STATE_FAILED)
+        self.assertEqual(result.hint, Hint(HINT_RETRY, None))
+        self.assertFalse(result.published)
+        self.assertEqual(retry_hint(result), "Check the run in Temporal before retrying.")
+        self.assertEqual(RETRY_HINT_UNKNOWN, "Check the run in Temporal before retrying.")
+
+    def test_legado_sem_falha_continua_legacy(self):
+        for status in ("running", "completed", "canceled", "terminated"):
+            with self.subTest(status=status):
+                result = view(execution("implement", status, published=False))
+                self.assertEqual(result.state, STATE_LEGACY)
+                self.assertIsNone(retry_hint(result))
+
+    def test_retry_hint_so_da_execucao_mais_recente(self):
+        result = view(
+            execution("review", outcome="failed", started_at=at(8)),
+            execution("plan", "running", started_at=at(10)),
+        )
+        self.assertIsNone(retry_hint(result))
 
 
 if __name__ == "__main__":

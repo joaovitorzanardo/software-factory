@@ -164,6 +164,28 @@ class RowJsonTest(unittest.TestCase):
 
 
 class ExpandedJsonTest(unittest.TestCase):
+    def test_retry_hint_por_etapa(self) -> None:
+        for stage, text in [
+            ("plan", "Move the issue back to To Do to retry."),
+            ("implement", "Move the issue back to In Progress to retry."),
+            ("review", "Move the issue back to In Review to retry."),
+        ]:
+            with self.subTest(stage=stage):
+                failed = item("a", [issue_run("a", stage, outcome="failed")])
+                self.assertEqual(expanded_json(failed, "u", "n")["status_block"]["retry_hint"], text)
+
+    def test_retry_hint_etapa_desconhecida(self) -> None:
+        failed = item("a", [issue_run("a", "plan", status="timed_out", published=False)])
+        block = expanded_json(failed, "u", "n")["status_block"]
+        self.assertEqual(block["retry_hint"], "Check the run in Temporal before retrying.")
+        self.assertEqual(block["hint"], {"action": "retry", "move_to": None})
+
+    def test_retry_hint_null_sem_falha(self) -> None:
+        merged = item("a", [issue_run("a", "review", outcome="merged")])
+        self.assertIsNone(expanded_json(merged, "u", "n")["status_block"]["retry_hint"])
+        running = item("b", [issue_run("b", status="running")])
+        self.assertIsNone(expanded_json(running, "u", "n")["status_block"]["retry_hint"])
+
     def test_links_compare_so_com_repo_e_branch(self) -> None:
         full = item("a", url="https://linear/PER-1", repo="o/r", default_branch="main", branch="factory/PER-1")
         links = expanded_json(full, "http://ui", "ns")["links"]
