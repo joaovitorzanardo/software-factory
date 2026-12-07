@@ -73,11 +73,11 @@ backend para o que o mock pede e a API ainda não entrega. Ela não escreve cód
 Frames substituídos vão para uma seção "Archive". Usar instâncias do DS (`Toast`, `Alert`, stepper) e não
 frames soltos. A paleta tem uma função por cor.
 
-## Issues de backend a abrir (filhas da PER-24 ou soltas, relacionadas à GUI)
+## Issues de backend (filhas da PER-24, relacionadas à GUI)
 
-1. **Textos por regra da Usage:** "What drove the cost" por issue, a frase-resumo e as notas dos painéis em `/api/usage` e `/api/usage/issues`. Relacionada à PER-65.
-2. **Dica de retomada no Failed:** campo na execução expandida e no detalhe com o status do Linear para tentar de novo, conforme a etapa. Relacionada às PER-59 e PER-60.
-3. **Tipo de auth da sessão (assinatura ou API key):** gravar no `sessions` e expor no detalhe, para o card 5h. Relacionada à PER-60.
+1. **[PER-70](https://linear.app/joao-vitor-zanardo/issue/PER-70) · Textos por regra da Usage:** "What drove the cost" por issue, a frase-resumo e as notas dos painéis em `/api/usage` e `/api/usage/issues`. Relacionada à PER-65.
+2. **[PER-71](https://linear.app/joao-vitor-zanardo/issue/PER-71) · Dica de retomada no Failed:** campo na execução expandida e no detalhe com o status do Linear para tentar de novo, conforme a etapa. Relacionada às PER-59 e PER-60.
+3. **[PER-72](https://linear.app/joao-vitor-zanardo/issue/PER-72) · Tipo de auth da sessão (assinatura ou API key):** gravar no `sessions` e expor no detalhe, para o card 5h. Relacionada à PER-60.
 
 ## O que fica para quem implementar
 
