@@ -42,9 +42,18 @@ backend para o que o mock pede e a API ainda não entrega. Ela não escreve cód
 4. **Textos gerados da Usage** ("What drove the cost", a frase-resumo do topo e as notas dos painéis):
    gerados **por regra** a partir dos dados (tentativas, rodadas de fix, perguntas, conflito, % por etapa,
    share de cache), no backend. Vira issue de backend. O mock continua com os textos, anotados como "por regra".
-5. **Card "5-hour window" com API key:** quando a sessão rodou com API key (sem janela de assinatura),
-   o card mostra o custo pago da sessão ("API key · $X"). Variante nova no Figma. A API ainda não diz se
-   a sessão foi por assinatura ou API key, então isso vira issue de backend.
+5. **Card "5-hour window" (segue a sessão selecionada):** o card do detalhe da execução mostra a sessão
+   selecionada na árvore, não a execução inteira, porque uma execução pode ter sessões Claude e Codex,
+   por assinatura e por API key.
+   - Sessão por assinatura (Claude ou Codex): a janela de 5 horas dessa assinatura, com a legenda do
+     provedor (`Claude subscription · resets <hora>` ou `Codex subscription · resets <hora>`), coerente com
+     o campo "5h window" da sessão.
+   - Sessão por API key (sem janela): título `API key`, valor `$<custo da sessão>`, legenda
+     `No 5-hour window (paid per token)`. Variante `Auth=API key` do card no Figma.
+   - Sessão sem IA selecionada (ex.: `run_tests`, frame `117:4199`): o mock mantém a janela da última sessão
+     de IA da execução.
+
+   A API ainda não diz se a sessão foi por assinatura ou API key, então isso vira issue de backend (PER-72).
 6. **Link para o Temporal UI:** volta como link discreto ("Open in Temporal") no detalhe da execução.
    A API já devolve `links.temporal` (`assemble._links`, `TEMPORAL_UI_URL`).
 7. **"View diff":** com PR, aponta para `<pr_url>/files`. Sem PR, aponta para o compare da branch.
@@ -52,21 +61,29 @@ backend para o que o mock pede e a API ainda não entrega. Ela não escreve cód
 8. **Stop / Stopped / Failed (textos):**
    - Diálogo Stop: "Pauses the run and moves the issue to Paused. The branch and any open PR stay. Move it back to To Do to resume."
    - Bloco Stopped: "Paused. Move the issue back to To Do to resume."
-   - Failed: o texto de retomada depende da etapa (Planejamento → `To Do`, Implementação → `In Progress`,
-     Review → `In Review`) e deve vir da API. No mock, uma variante por etapa. Issue de backend:
-     a API expõe a dica de retomada da etapa que falhou.
+   - Failed: o texto de retomada (`retry_hint`) depende da etapa e vem pronto da API; o front só exibe.
+     Em falha, `retry_hint` nunca é `null`. Textos exatos, uma variante do `Failed block` por etapa no mock:
+
+     | Etapa | `retry_hint` |
+     |---|---|
+     | Planning | `Move the issue back to To Do to retry.` |
+     | Implementation | `Move the issue back to In Progress to retry.` |
+     | Review | `Move the issue back to In Review to retry.` |
+     | Unknown (falha antes de a etapa ser gravada) | `Check the run in Temporal before retrying.` |
+
+     Issue de backend: PER-71.
 
 ## Pendências do Figma (o que muda em cada frame)
 
 | Pendência | Frame(s) | Mudança |
 |---|---|---|
 | Projects ainda é v2 | Projects `117:562` | Tirar "Export projects" e "Sample data". Preencher o "7-day cost" de cada card com valor e sparkline (a API já devolve a série de 7 dias). |
-| Overview · Temporal unreachable | `144:3954` | Refazer sobre o Overview v3 (`172:4147`): os cards da semana da v3, sem "Needs you"/"Claude window" antigos, sem filtros e sem gráfico diário, com o `Alert` de Temporal fora do ar. |
+| Overview · Temporal unreachable | `312:5088` (era `144:3954`) | Refeito sobre o Overview v3 (`172:4147`), sem "Claude window" antigo, sem filtros e sem gráfico diário. `Alert` vermelho de Temporal fora do ar no topo. Card "Active issues" em `—` e tabela de ativas em estado vazio com o motivo (Temporal fora). Custo e merges com valor (vêm do SQLite). "Needs you" com a lista de perguntas, contador e badge âmbar (as perguntas vêm do SQLite, `events`); as ações de cada item (Answer e Approve merge) ficam desabilitadas, porque responder e aprovar são sinais ao workflow no Temporal. |
 | Stepper do Project detail | `117:5149` ("Recent issues") | Usar o stepper da v3 (componente de pipeline das Executions) e estados variados por linha (não repetir "Running · attempt 3/5"). |
 | Stop / Stopped | diálogo e bloco nas Executions (`214:5120`) e no detalhe (`117:4199` e variantes `141:*`) | Textos do item 8. |
 | Failed | bloco Failed nas mesmas telas | Variante por etapa com o texto do item 8. |
 | Textos da Usage | Usage v4 `237:5303` | Anotação "texto por regra (issue X)" ao lado dos textos. |
-| Card 5h | detalhe `117:4199` | Variante "API key · $X". |
+| Card 5h | detalhe `117:4199`, `117:4519`, `117:4841` | Segue a sessão selecionada (decisão 5): variante `Auth=API key` em `117:4519`, assinatura Codex em `117:4841`. |
 | Temporal UI | detalhe `117:4199` | Link "Open in Temporal" discreto (menu "⋯" ou rodapé do cabeçalho). |
 | View diff | onde aparece | Anotação: `<pr>/files` com PR, compare sem PR. |
 
