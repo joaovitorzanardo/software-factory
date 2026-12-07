@@ -833,8 +833,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   mais recente (maior `started_at`) entre todas decide estado, etapa e dica. Estados `STATE_*`:
   `waiting`, `running`, `merged`, `stopped`, `failed`, `queued`, `idle` (a última execução fechou
   passando a vez: `planned`, `resumed`, `pr_opened`, `no_plan`, `skipped`, `split`, `no_pr`; a UI usa
-  o `outcome`) e `legacy` (execução sem `FactoryStage`, iniciada antes do deploy; a UI mostra o
-  `temporal_status`). A ordem da tabela é a ordem de avaliação.
+  o `outcome`) e `legacy` (execução sem `FactoryStage` que não falhou, iniciada antes do deploy; a UI mostra o
+  `temporal_status`; sem `FactoryStage` com status `failed`/`timed_out` é `failed`). A ordem da tabela é a ordem de avaliação.
 
   | Última execução | Estado | Dica (`action`, `move_to`) |
   |---|---|---|
@@ -867,7 +867,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `attempt_limit` = `MAX_FIX_ATTEMPTS` no implement e `MAX_REVIEW_ROUNDS` no review, `None` nas outras.
   **Deploy PER-27:** upserts novos em `plan-`, `implement-` e `review-issue-*` (comandos novos na
   sequência) e signal novo enviado por `pause-`/`cancel-issue-*`: deploy sem nenhum deles rodando.
-  Workflows de antes do deploy aparecem como `legacy`.
+  Workflows de antes do deploy aparecem como `legacy`, exceto os que falharam ou expiraram
+  (`failed`/`timed_out`), que aparecem como `failed` com a dica de etapa desconhecida (PER-71).
 - **API de leitura da UI (PER-29, parte 1):** pacote `ui/`, montado em `create_private_app` com
   `FACTORY_API_TOKEN` (Bearer ou cookie `factory_session`, pelo `http_auth.auth_dependency`; sem token
   o app privado não sobe e as rotas não existem). Só `GET`, sem efeito colateral: o SQLite é lido por `connect_readonly` (os

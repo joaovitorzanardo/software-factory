@@ -174,8 +174,6 @@ class StageExecutionTest(unittest.TestCase):
         self.assertIsNone(stage_execution(self.fake("pause-issue-u1", WorkflowExecutionStatus.RUNNING)))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RetryHintTest(unittest.TestCase):
@@ -189,7 +187,17 @@ class RetryHintTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 self.assertEqual(retry_hint(view(execution(stage, outcome="failed"))), text)
                 self.assertEqual(RETRY_HINTS[stage], text)
-        self.assertIsNone(retry_hint(view(execution("implement", outcome="paused"))))
+        for stopped in (
+            execution("implement", outcome="paused"),
+            execution("plan", "canceled"),
+            execution("review", "canceled", outcome="canceled"),
+            execution("implement", outcome="stopped"),
+            execution("review", "terminated"),
+        ):
+            with self.subTest(stopped=(stopped.status, stopped.outcome)):
+                result = view(stopped)
+                self.assertEqual(result.state, STATE_STOPPED)
+                self.assertIsNone(retry_hint(result))
         self.assertIsNone(retry_hint(view(execution("review", outcome="merged"))))
         self.assertIsNone(retry_hint(view(execution("implement", "running"))))
         self.assertIsNone(retry_hint(None))
@@ -207,7 +215,7 @@ class RetryHintTest(unittest.TestCase):
         self.assertEqual(RETRY_HINT_UNKNOWN, "Check the run in Temporal before retrying.")
 
     def test_legado_sem_falha_continua_legacy(self):
-        for status in ("running", "completed", "canceled"):
+        for status in ("running", "completed", "canceled", "terminated"):
             with self.subTest(status=status):
                 result = view(execution("implement", status, published=False))
                 self.assertEqual(result.state, STATE_LEGACY)
@@ -219,3 +227,7 @@ class RetryHintTest(unittest.TestCase):
             execution("plan", "running", started_at=at(10)),
         )
         self.assertIsNone(retry_hint(result))
+
+
+if __name__ == "__main__":
+    unittest.main()
