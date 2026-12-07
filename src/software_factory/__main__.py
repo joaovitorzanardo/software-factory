@@ -34,7 +34,17 @@ async def run_servers(servers: Sequence[Any]) -> None:
     O uvicorn marca `should_exit` no sinal, mas só o último servidor a instalar o handler o recebe.
     Por isso, quando um servidor sai (sinal, fim do `serve()` ou exceção), os outros são parados.
     """
-    tasks = [asyncio.ensure_future(server.serve()) for server in servers]
+
+    async def serve_one(server: Any) -> None:
+        # Falha de bind ou de lifespan: o uvicorn chama `sys.exit(3)`, e um SystemExit dentro de Task
+        # escapa do loop sem passar por wait/gather (cancelaria o outro servidor sem shutdown).
+        # Vira exceção comum para a coordenação abaixo rodar.
+        try:
+            await server.serve()
+        except SystemExit as exc:
+            raise RuntimeError(f"servidor não subiu (código {exc.code})") from exc
+
+    tasks = [asyncio.ensure_future(serve_one(server)) for server in servers]
 
     async def watch_exit_flag() -> None:
         while not any(server.should_exit for server in servers):

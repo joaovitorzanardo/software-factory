@@ -12,7 +12,7 @@ class FakeServer:
 
     async def serve(self) -> None:
         if self.fail:
-            raise OSError("porta ocupada")
+            raise SystemExit(3)  # o uvicorn faz sys.exit(3) em falha de bind/lifespan
         while not self.should_exit:
             await asyncio.sleep(0.01)
         self.stopped = True
@@ -29,6 +29,6 @@ class RunServersTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_falha_de_um_para_o_outro_e_propaga(self) -> None:
         a = FakeServer()
-        with self.assertRaises(OSError):
+        with self.assertRaises(RuntimeError):
             await asyncio.wait_for(run_servers([a, FakeServer(fail=True)]), 1)
         self.assertTrue(a.stopped)

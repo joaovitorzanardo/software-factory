@@ -741,7 +741,7 @@ Requisitos e ressalvas da review:
 
 ```bash
 software-factory          # lê .env; sobe o público em HOST:PORT (default 0.0.0.0:8000) e, com FACTORY_API_TOKEN, o privado em UI_HOST:UI_PORT (default 127.0.0.1:8001)
-# ou
+# ou, só o app público (webhook e /health; sem /api/* nem UI):
 uvicorn software_factory.api:create_app --factory --env-file .env --reload
 ```
 

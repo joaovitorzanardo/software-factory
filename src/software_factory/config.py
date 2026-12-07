@@ -105,7 +105,7 @@ class Settings:
     trigger_labels: frozenset[str] = field(default=DEFAULT_TRIGGER_LABELS)
     temporal_address: str = DEFAULT_TEMPORAL_ADDRESS
     task_queue: str = DEFAULT_TASK_QUEUE
-    # Bearer da API de provedores (/api/providers); None = rotas desligadas.
+    # FACTORY_API_TOKEN: liga o app privado (UI_PORT: /api/*, UI e login); None = app privado desligado.
     api_token: str | None = field(default=None, repr=False)
     credentials_key: str | None = field(default=None, repr=False)
     token_usage_db: str = "token_usage.db"
