@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from fastapi import Depends, FastAPI
@@ -70,7 +71,15 @@ class SessionRouteTest(AppTestCase):
         self.assertNotIn("set-cookie", r.headers)
 
     def test_login_corpo_invalido_400_sem_eco(self):
-        for body in (b"nao-json", b"[]", b"{}", b'{"token": 1}'):
+        corpos = (
+            b"nao-json",
+            b"[]",
+            b"{}",
+            b'{"token": 1}',
+            json.dumps([TOKEN]).encode(),
+            json.dumps({"tok": TOKEN}).encode(),
+        )
+        for body in corpos:
             with self.subTest(body=body):
                 r = self.client.post("/api/session", content=body, headers={"content-type": "application/json"})
                 self.assertEqual(r.status_code, 400)
@@ -81,6 +90,9 @@ class SessionRouteTest(AppTestCase):
         self.assertEqual(self.client.get("/api/session").status_code, 401)
         self.login()
         self.assertEqual(self.client.get("/api/session").status_code, 204)
+
+    def test_get_session_com_bearer(self):
+        self.assertEqual(self.client.get("/api/session", headers=BEARER).status_code, 204)
 
     def test_logout_apaga_cookie(self):
         self.login()

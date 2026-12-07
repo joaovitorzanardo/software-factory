@@ -481,7 +481,8 @@ A UI autentica pelo app privado. `POST /api/session` com `{"token": "<FACTORY_AP
 `factory_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, 30 dias; sem `Secure`, porque o app privado é
 HTTP local). `GET /api/session` diz se a sessão é válida e `DELETE /api/session` a encerra. Nas ações
 (`POST`, `PUT`, `PATCH`, `DELETE`) autenticadas por cookie, o cabeçalho `X-Factory-UI: 1` é obrigatório (sem
-ele, 403); com Bearer não precisa. Trocar o `FACTORY_API_TOKEN` derruba todas as sessões.
+ele, 403); com Bearer não precisa. Trocar o `FACTORY_API_TOKEN` derruba todas as sessões. O navegador ignora a porta ao enviar cookies, então o
+`factory_session` vai para todo serviço em `localhost` (o Temporal UI na :8233, por exemplo, também o recebe).
 
 ### Aviso de uso da sessão
 

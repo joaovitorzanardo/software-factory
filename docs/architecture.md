@@ -724,7 +724,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   handler do Linear grava a hora (`asyncio.to_thread`) depois de validar a assinatura e o
   `webhookTimestamp`, antes de decidir o tipo do evento, então o webhook ignorado também conta; assinatura
   inválida ou timestamp vencido não grava. Falha na gravação só gera warning e não muda a resposta. O store
-  fica em `app.state.webhook_store` (`create_app(..., webhook_store=...)`, default a partir de
+  fica em `app.state.webhook_store` (`create_app(..., webhook_store=...)` e `create_private_app(..., webhook_store=...)`, default a partir de
   `settings.token_usage_db`; o construtor não toca no disco). `WebhookStore.last_received()` lê por
   `connect_readonly` e devolve `None` sem banco, sem tabela ou sem linha; serve ao aviso "No events from
   Linear" da Overview (PER-29).

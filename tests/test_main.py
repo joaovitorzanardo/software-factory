@@ -1,7 +1,10 @@
 import asyncio
+import signal
 import unittest
 
-from software_factory.__main__ import run_servers
+import uvicorn
+
+from software_factory.__main__ import _Server, run_servers
 
 
 class FakeServer:
@@ -16,6 +19,16 @@ class FakeServer:
         while not self.should_exit:
             await asyncio.sleep(0.01)
         self.stopped = True
+
+
+class CaptureSignalsTest(unittest.TestCase):
+    def test_override_nao_mexe_nos_handlers(self) -> None:
+        # `capture_signals` é API interna do uvicorn: se sumir, o override deixa de valer.
+        self.assertTrue(hasattr(uvicorn.Server, "capture_signals"))
+        antes = signal.getsignal(signal.SIGINT)
+        with _Server(uvicorn.Config(lambda *a: None)).capture_signals():
+            self.assertIs(signal.getsignal(signal.SIGINT), antes)
+        self.assertIs(signal.getsignal(signal.SIGINT), antes)
 
 
 class RunServersTest(unittest.IsolatedAsyncioTestCase):

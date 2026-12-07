@@ -56,6 +56,9 @@ class TestAppSplit(unittest.TestCase):
             ("POST", "/api/session"),
             ("GET", "/api/projects"),
             ("GET", "/api/usage"),
+            ("GET", "/docs"),
+            ("GET", "/redoc"),
+            ("GET", "/openapi.json"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(client.request(method, path, headers=AUTH).status_code, 404)
@@ -69,6 +72,12 @@ class TestAppSplit(unittest.TestCase):
         with TestClient(create_private_app(self.settings, temporal_client=temporal)):
             pass
         self.assertEqual(temporal.started, [])
+
+    def test_privado_nao_serve_docs(self) -> None:
+        client = TestClient(create_private_app(self.settings, temporal_client=FakeTemporalClient()))
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            with self.subTest(path=path):
+                self.assertEqual(client.get(path, headers=AUTH).status_code, 404)
 
     def test_privado_nao_serve_webhook_nem_health(self) -> None:
         client = TestClient(create_private_app(self.settings, temporal_client=FakeTemporalClient()))

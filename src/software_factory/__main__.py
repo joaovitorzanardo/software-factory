@@ -47,6 +47,7 @@ async def run_servers(servers: Sequence[Any]) -> None:
     tasks = [asyncio.ensure_future(serve_one(server)) for server in servers]
 
     async def watch_exit_flag() -> None:
+        # Poll: o uvicorn não expõe evento para `should_exit`, só o booleano.
         while not any(server.should_exit for server in servers):
             await asyncio.sleep(0.1)
 

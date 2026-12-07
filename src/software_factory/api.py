@@ -58,7 +58,14 @@ def create_app(
         await start_reconcile(app.state.temporal, settings)
         yield
 
-    app = FastAPI(title="software-factory", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="software-factory",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.settings = settings
     app.state.temporal = temporal_client
     app.state.webhook_store = webhook_store or WebhookStore(settings.token_usage_db)
@@ -91,7 +98,14 @@ def create_private_app(
             app.state.temporal = await Client.connect(settings.temporal_address)
         yield
 
-    app = FastAPI(title="software-factory (privado)", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="software-factory (privado)",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.settings = settings
     app.state.temporal = temporal_client
     app.state.webhook_store = webhook_store or WebhookStore(settings.token_usage_db)
