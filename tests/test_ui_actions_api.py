@@ -54,6 +54,7 @@ class ActionsTestCase(unittest.TestCase):
         self.temporal = FakeVisibilityClient([running("implement-issue-abc", "implement")])
         self.with_linear = True
         self.linear_key: str | None = None
+        self.api_key = "lin_api_SECRET_TEST"
         seed(
             self.db,
             issues=[issue_snapshot("abc", "PER-1")],
@@ -84,7 +85,7 @@ class ActionsTestCase(unittest.TestCase):
             webhook_store=WebhookStore(self.db),
         )
         linear = (
-            LinearClient("lin", transport=httpx.MockTransport(self.handler))
+            LinearClient(self.api_key, transport=httpx.MockTransport(self.handler))
             if self.with_linear
             else None
         )
@@ -132,6 +133,23 @@ class AnswerTest(ActionsTestCase):
     def test_answer_workflow_parado_recusa(self):
         self.temporal = FakeVisibilityClient(
             [fake_execution("implement-issue-abc", status=COMPLETED, stage="implement")]
+        )
+        r = self.post(self.URL, {"text": "x"})
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self.linear_requests, [])
+
+    def test_answer_pergunta_orfa_de_run_anterior_recusa(self):
+        # terminate + restart: a pergunta q1 ficou aberta no run "r1"; o run "new" não perguntou nada
+        self.temporal = FakeVisibilityClient(
+            [
+                fake_execution(
+                    "implement-issue-abc",
+                    run_id="new",
+                    status=RUNNING,
+                    stage="implement",
+                    start=datetime(2026, 12, 5, 9, tzinfo=UTC),
+                )
+            ]
         )
         r = self.post(self.URL, {"text": "x"})
         self.assertEqual(r.status_code, 409)
@@ -208,7 +226,7 @@ class AnswerTest(ActionsTestCase):
         r = self.post(self.URL, {"text": "x"})
         self.assertEqual(r.status_code, 502)
         self.assertTrue(r.json()["detail"].startswith("Linear: "))
-        self.assertNotIn("lin", r.json()["detail"].replace("Linear", ""))
+        self.assertNotIn("SECRET_TEST", r.text)
 
     def test_answer_cookie_sem_cabecalho_403(self):
         cookie = make_session_cookie(TOKEN, time.time())
@@ -287,10 +305,6 @@ class ApproveMergeTest(ActionsTestCase):
         r = self.post(self.URL, {"sha": 1})
         self.assertEqual(r.status_code, 422)
         self.assertEqual(r.json()["detail"], 'corpo inválido: envie {"sha": "..."}')
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 def states_response(current: str, names=("To Do", "In Progress", "Paused", "Canceled")) -> dict:
@@ -377,9 +391,14 @@ class StopTest(ActionsTestCase):
         r = self.post(self.URL)
         self.assertEqual(r.status_code, 502)
         self.assertTrue(r.json()["detail"].startswith("Linear: "))
+        self.assertNotIn("SECRET_TEST", r.text)
 
     def test_stop_cookie_sem_cabecalho_403(self):
         cookie = make_session_cookie(TOKEN, time.time())
         r = self.client().post(self.URL, cookies={"factory_session": cookie})
         self.assertEqual(r.status_code, 403)
         self.assertEqual(self.linear_requests, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

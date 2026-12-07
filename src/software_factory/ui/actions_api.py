@@ -82,13 +82,15 @@ def _open_questions(backend: UiBackend, issue_id: str) -> list[dict]:
 
 
 async def _waiting_question(request: Request, backend: UiBackend, issue_id: str) -> dict[str, Any]:
-    """Pergunta aberta mais recente da issue cujo workflow tem run `running`; senão 409."""
+    """Pergunta aberta mais recente da issue cujo run (workflow_id e run_id) está `running`; senão 409."""
     questions = await asyncio.to_thread(_open_questions, backend, issue_id)
     if questions:
         runs = await runs_for_issue(request.app.state.temporal, issue_id)
-        running = {r.workflow_id for r in runs if r.execution.status == STATUS_RUNNING}
+        running = {
+            (r.workflow_id, r.run_id) for r in runs if r.execution.status == STATUS_RUNNING
+        }
         for question in reversed(questions):
-            if question["workflow_id"] in running:
+            if (question["workflow_id"], question.get("run_id")) in running:
                 return question
     raise HTTPException(409, "a issue não está aguardando resposta")
 
