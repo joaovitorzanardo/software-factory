@@ -22,11 +22,13 @@ from software_factory.linear.actions import (
     UI_FOOTER,
     LinearActionError,
     action_comment_id,
+    issue_states,
+    move_issue_to,
     reply_comment,
 )
 from software_factory.linear.client import LinearClient
 from software_factory.orchestration.issue_view import STATUS_RUNNING
-from software_factory.orchestration.models import QuestionReason
+from software_factory.orchestration.models import STATE_PAUSED, QuestionReason
 from software_factory.ui import reads
 from software_factory.ui.http_api import UiBackend
 from software_factory.ui.temporal_reads import TemporalUnavailable, runs_for_issue
@@ -138,5 +140,25 @@ def build_actions_router(token: str, backend: UiBackend, linear: LinearClient | 
             body = f"Confirmo o merge do sha `{asked}`." + UI_FOOTER
             status = await post_reply(client, issue_id, question, comment_id, body)
         return {"status": status, "comment_id": comment_id, "sha": asked}
+
+    @router.post("/executions/{ref}/stop")
+    async def stop(ref: str, request: Request) -> dict[str, Any]:
+        client = require_linear()
+        issue_id = await asyncio.to_thread(_find_issue, backend, ref)
+        with _linear_errors():
+            states = await issue_states(client, issue_id)
+            if states.current.lower() == STATE_PAUSED.lower():
+                return {"status": "already_paused"}
+            if not any(s["name"].lower() == STATE_PAUSED.lower() for s in states.states):
+                # Antes do Temporal: sem o status não há o que fazer, rode ou não uma execução.
+                available = ", ".join(s["name"] for s in states.states)
+                raise HTTPException(
+                    409, f"status {STATE_PAUSED!r} não existe no time da issue (há: {available})"
+                )
+            runs = await runs_for_issue(request.app.state.temporal, issue_id)
+            if not any(r.execution.status == STATUS_RUNNING for r in runs):
+                raise HTTPException(409, "nenhuma execução rodando para esta issue")
+            await move_issue_to(client, issue_id, states, STATE_PAUSED)
+        return {"status": "paused"}
 
     return router

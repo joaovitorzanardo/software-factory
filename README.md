@@ -481,6 +481,7 @@ o Temporal, e o webhook devolve o reply ao workflow pelo caminho de sempre. `{re
 | Rota | Corpo | 200 | Recusas |
 |---|---|---|---|
 | `POST /api/executions/{ref}/answer` | `{"text": "..."}` (1 a 10000 caracteres após `strip()`) | `{"status": "posted" \| "already_posted", "comment_id"}` | 404 issue; 409 sem pergunta aberta, workflow parado ou pergunta de merge sensível; 422 corpo |
+| `POST /api/executions/{ref}/stop` | nenhum | `{"status": "paused" \| "already_paused"}` | 404 issue; 409 sem execução rodando ou status `Paused` inexistente no time |
 | `POST /api/executions/{ref}/approve-merge` | `{"sha": "<sha completo>"}` | `{"status": "posted" \| "already_posted", "comment_id", "sha"}` | 404 issue; 409 sem pergunta de merge sensível aberta, workflow parado ou sha diferente do perguntado; 422 corpo |
 
 O reply entra no thread da pergunta aberta mais recente (a de um workflow ainda `running`) com um id
@@ -488,10 +489,15 @@ determinístico: repetir a chamada devolve `already_posted` sem comentar de novo
 "Enviado pela UI da software-factory.". Sem `LINEAR_API_KEY` ou com o Temporal fora: 503; falha do Linear: 502
 (`"Linear: <mensagem>"`).
 
+`stop` move a issue para `Paused` (PER-36): o webhook dispara o `PauseIssueWorkflow`, que para as etapas e comenta
+na issue. A branch `factory/<ID>` e a PR ficam; para retomar, volte a issue para `To Do`. O status `Paused`
+precisa existir no time (senão 409, sem consultar o Temporal).
+
 ```bash
 H="Authorization: Bearer $FACTORY_API_TOKEN"
 curl -X POST -H "$H" -d '{"text": "use o caminho A"}' localhost:8001/api/executions/PER-1/answer
 curl -X POST -H "$H" -d '{"sha": "<sha da pergunta>"}' localhost:8001/api/executions/PER-1/approve-merge
+curl -X POST -H "$H" localhost:8001/api/executions/PER-1/stop
 ```
 
 O túnel ngrok só encaminha a porta `8000` (`/webhooks/linear` e `/health`). Todo `/api/*` vive no app

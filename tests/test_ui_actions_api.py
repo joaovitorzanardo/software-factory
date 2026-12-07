@@ -291,3 +291,95 @@ class ApproveMergeTest(ActionsTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def states_response(current: str, names=("To Do", "In Progress", "Paused", "Canceled")) -> dict:
+    nodes = [{"id": "state-" + n.lower().replace(" ", "-"), "name": n} for n in names]
+    return {
+        "data": {"issue": {"state": {"id": "x", "name": current}, "team": {"states": {"nodes": nodes}}}}
+    }
+
+
+UPDATE_OK = {"data": {"issueUpdate": {"success": True}}}
+
+
+class StopTest(ActionsTestCase):
+    URL = "/api/executions/PER-1/stop"
+
+    def linear_variables(self, index: int) -> dict:
+        return self.linear_requests[index]["variables"]
+
+    def test_stop_move_para_paused(self):
+        self.linear_responses = [states_response("In Progress"), UPDATE_OK]
+        r = self.post(self.URL)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json(), {"status": "paused"})
+        self.assertEqual(self.linear_variables(1), {"id": "abc", "stateId": "state-paused"})
+
+    def test_stop_ja_pausada(self):
+        self.temporal = FakeVisibilityClient(
+            error=RPCError("fora", RPCStatusCode.UNAVAILABLE, b"")
+        )
+        self.linear_responses = [states_response("paused")]
+        r = self.post(self.URL)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json(), {"status": "already_paused"})
+        self.assertEqual(len(self.linear_requests), 1)
+
+    def test_stop_sem_execucao_rodando_409(self):
+        self.temporal = FakeVisibilityClient(
+            [fake_execution("implement-issue-abc", status=COMPLETED, stage="implement")]
+        )
+        self.linear_responses = [states_response("In Progress")]
+        r = self.post(self.URL)
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.json()["detail"], "nenhuma execução rodando para esta issue")
+        self.assertEqual(len(self.linear_requests), 1)
+
+    def test_stop_status_paused_inexistente_409(self):
+        self.temporal = FakeVisibilityClient(
+            error=RPCError("fora", RPCStatusCode.UNAVAILABLE, b"")
+        )
+        self.linear_responses = [states_response("In Progress", ("To Do", "In Progress"))]
+        r = self.post(self.URL)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("não existe no time", r.json()["detail"])
+        self.assertEqual(len(self.linear_requests), 1)
+
+    def test_stop_nunca_usa_status_de_cancelamento(self):
+        self.linear_responses = [states_response("In Progress"), UPDATE_OK]
+        self.post(self.URL)
+        self.assertEqual(self.linear_variables(1)["stateId"], "state-paused")
+        self.assertNotEqual(self.linear_variables(1)["stateId"], "state-canceled")
+
+    def test_stop_issue_inexistente_404(self):
+        r = self.post("/api/executions/PER-99/stop")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(self.linear_requests, [])
+
+    def test_stop_sem_linear_key_503(self):
+        self.with_linear = False
+        r = self.post(self.URL)
+        self.assertEqual(r.status_code, 503)
+        self.assertIn("LINEAR_API_KEY", r.json()["detail"])
+
+    def test_stop_temporal_fora_503(self):
+        self.temporal = FakeVisibilityClient(
+            error=RPCError("fora", RPCStatusCode.UNAVAILABLE, b"")
+        )
+        self.linear_responses = [states_response("In Progress")]
+        r = self.post(self.URL)
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(len(self.linear_requests), 1)
+
+    def test_stop_linear_falha_502(self):
+        self.linear_responses = [500]
+        r = self.post(self.URL)
+        self.assertEqual(r.status_code, 502)
+        self.assertTrue(r.json()["detail"].startswith("Linear: "))
+
+    def test_stop_cookie_sem_cabecalho_403(self):
+        cookie = make_session_cookie(TOKEN, time.time())
+        r = self.client().post(self.URL, cookies={"factory_session": cookie})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.linear_requests, [])
