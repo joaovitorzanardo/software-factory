@@ -181,8 +181,10 @@ src/software_factory/
     usage_reads.py    # parte 3: load_sessions (recorded_at no período), total_costs, merged_between, review_rounds_between, questions_between
     usage.py          # parte 3: funções puras da Usage (resolve_period com 30d, UsageFilter, cards, by_project, by_kind, token_mix, options, issue_rows)
     usage_http.py     # parte 3: build_usage_router (/api/usage e /api/usage/issues), montado ao lado do router da UI
+    actions_api.py    # PER-53: build_actions_router (POST /api/executions/{ref}/answer, /approve-merge e /stop); só o app privado; escreve no Linear
   linear/
     client.py         # LinearClient: POST GraphQL com httpx; erros → ApplicationError (retentável ou não)
+    actions.py        # PER-53: escrita no Linear fora de activity (id determinístico do comentário, reply idempotente, status, Paused)
     signature.py      # validação HMAC do Linear-Signature + anti-replay
     events.py         # LinearIssue, should_process (filtro por label), should_implement/should_review, should_unblock, should_cancel (+ `CANCELED_STATE_TYPE`), should_pause, parse_issue,
                       # CommentReply e parse_reply (reply de comentário → HumanAnswer)
@@ -958,6 +960,22 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     review da issue no período (0 sem nenhum). Correções = `implement_fix`/`implement_review_fix`;
     perguntas = `events` `question` criados no período, abertos ou fechados.
   - **Sem deploy coordenado:** nenhum workflow, activity ou schema mudou.
+- **Ações pela UI (PER-53):** `linear/actions.py` e `ui/actions_api.py`, montado só em `create_private_app`
+  (com `LinearClient` da `LINEAR_API_KEY`; sem a chave, 503). As rotas escrevem no Linear e nunca sinalizam o
+  Temporal: o reply volta ao workflow pelo webhook, como se fosse digitado no Linear.
+  - **`/answer` e `/approve-merge`:** respondem no thread da pergunta aberta mais recente da issue cujo
+    workflow tem run `running` (pergunta de workflow que morreu → 409). O comentário tem id determinístico
+    (`action_comment_id`), então repetir a chamada, ou dois cliques simultâneos, não duplica
+    (`already_posted`). Texto de `/answer` + rodapé da UI; pergunta `sensitive_merge` só aceita `/approve-merge`.
+  - **Decisão 1 (merge sensível):** qualquer reply ao thread confirma o sha perguntado; por isso
+    `/approve-merge` exige o sha completo (sem diferenciar maiúsculas) igual ao do evento aberto e responde
+    "Confirmo o merge do sha `<sha>`.". Sem mudança de workflow, sem restrição de deploy.
+  - **Decisão 5 (`/stop`):** mover a issue para `Paused` (`STATE_PAUSED`), nunca para o status de cancelamento.
+    Caminho: `stop` → Linear `Paused` → webhook `should_pause` → `PauseIssueWorkflow`, que para as etapas e
+    comenta (a rota não comenta). Ordem: `Paused` já é o status atual → `already_paused`; status `Paused`
+    ausente no time → 409 (antes do Temporal); sem run `running` → 409; senão move. Branch e PR ficam;
+    retomar = voltar a issue para `To Do`. Sem mudança de workflow, sem restrição de deploy.
+  - **Falhas:** recusa de negócio → 409; Linear fora ou chave inválida → 502 sem a chave; Temporal fora → 503.
 - **Perguntas humanas:** se a análise gera `question.md`, ou após `MAX_FIX_ATTEMPTS = 5` correções
   seguidas sem verde (o próprio workflow pergunta; a resposta zera o contador), o workflow posta
   um comentário no Linear (`post_comment`, id gerado com `workflow.uuid4()`; vale o id devolvido) e
