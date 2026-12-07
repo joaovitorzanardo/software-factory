@@ -548,6 +548,16 @@ async def prepare_with_heartbeat(provider: AIProvider, sandbox: Any) -> None:
         await provider.prepare_sandbox(sandbox)
 
 
+def _auth_kind(provider: AIProvider) -> str | None:
+    """`auth_kind` do provedor como texto do banco (PER-72); nunca levanta (None = desconhecido)."""
+    try:
+        value = getattr(provider, "auth_kind", None)
+    except Exception:
+        activity.logger.warning("falha ao ler o tipo de credencial da sessão", exc_info=True)
+        return None
+    return str(value) if value is not None else None
+
+
 def _plausible_reset(resets_at: int | None, now: datetime) -> int | None:
     """`resets_at` ausente, passado ou além de `USAGE_LIMIT_MAX_AHEAD` (ms, lixo) vira None."""
     if resets_at is not None and now.timestamp() < resets_at <= (now + USAGE_LIMIT_MAX_AHEAD).timestamp():
@@ -669,7 +679,7 @@ class SandboxActivities:
         round: int | None = None,
     ) -> Any:
         """Roda uma sessão de IA, avisa quando o uso da sessão passa do limiar e grava os tokens
-        com o tipo (`access.kind`) e a rodada da sessão.
+        com o tipo (`access.kind`), a rodada e o `auth_kind` da credencial.
 
         O log ao vivo (PER-25) e a linha de `sessions` usam a mesma `key`; o log fecha (gzip e
         status) também em erro, timeout e cancelamento, e nunca derruba a sessão.
@@ -951,6 +961,7 @@ class SandboxActivities:
                 failover_from=session.failover_from,
                 kind=access.kind.value,
                 round=round,
+                auth_kind=_auth_kind(session.provider),
             )
             await asyncio.to_thread(self.token_store.record, record)
         except Exception:

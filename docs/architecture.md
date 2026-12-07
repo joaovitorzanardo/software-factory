@@ -232,7 +232,7 @@ src/software_factory/
                       # clone_branch, implement_plan, analyze_failure, implement_fix, run_tests,
                       # commit_implementation (commit de merge se há MERGE_HEAD), stop_session (encerra a IA antes do
                       # checkpoint de sessão interrompida), resolve_conflicts, kill_sandbox;
-                      # perfis plan_access/ANALYZE_ACCESS/WRITE_ACCESS; _run_session (sessão do provedor + aviso de uso + registro de tokens);
+                      # perfis plan_access/ANALYZE_ACCESS/WRITE_ACCESS; _run_session (sessão do provedor + aviso de uso + registro de tokens e `auth_kind`);
                       # _run_session_or_checkpoint (checkpoint `wip` da sessão cancelada por shutdown do worker); RESUME_NOTE
     interruptions.py  # InterruptionPolicy, INTERRUPTION_POLICIES (WORKER_DOWN, WORKER_SHUTDOWN), SessionInterruption, classify, execute_session
     usage.py          # usage_alert_workflow_id
