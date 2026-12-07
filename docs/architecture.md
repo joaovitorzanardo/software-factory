@@ -116,14 +116,17 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
   `.gitignore`, o nome não mudou). Premissa de escrita (PER-28): o worker (e a CLI) grava a execução; a `api` grava só a config/credenciais de provedores (PER-40/PER-42) e `factory_state` (hora do último webhook). Escritas por `storage.connect` (WAL, `timeout=30`); as leituras da UI usam `storage.connect_readonly` (`mode=ro`, não cria o arquivo, banco ausente levanta `DatabaseMissing`). Tudo
   no mesmo host e volume local (no compose, o volume `token-data` já é compartilhado com o serviço `api`).
-  Schema v4 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
+  Schema v5 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
   `session_windows` (v2), `failover_from` em `sessions` (v3, PER-41: o primário pulado por limite,
   `NULL` se a sessão rodou no primário) e, na v4 (PER-45), `session_kind` e `round` em `sessions` mais
-  as tabelas `review_rounds` e `issue_merges`; colunas adicionadas por `ALTER TABLE` em banco antigo,
+  as tabelas `review_rounds` e `issue_merges` e, na v5 (PER-72), `auth_kind` em `sessions` (`subscription`
+  ou `api_key`, da credencial do provedor usada na sessão; registro anterior fica `NULL`); colunas adicionadas por `ALTER TABLE` em banco antigo,
   tabelas por `CREATE TABLE IF NOT EXISTS`. Registro anterior à v4 fica com `session_kind`/`round`
   `NULL` (= desconhecido). O comentário de tokens rotula o
   provedor "(Codex)" e a parcela "% da sessão do Codex". **Deploy:** não há downgrade para código
   anterior ao schema v2 (o `INSERT` antigo em `session_windows` falha sem a coluna `provider`).
+  **Deploy PER-72:** só schema (coluna nova anulável, `INSERT` nomeia as colunas); nenhuma activity ou
+  workflow muda, então não precisa esperar workflows terminarem.
   **Deploy PER-40:** muda a assinatura interna das activities de sessão (sem mudar entradas/saídas) e onde
   a credencial entra no sandbox: só com nenhum `plan-`, `implement-` ou `review-issue-*` rodando. Quem usava
   `FACTORY_PROVIDER=codex`: remover a variável e rodar `software-factory-providers set-config --primary

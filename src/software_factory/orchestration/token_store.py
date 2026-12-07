@@ -18,7 +18,7 @@ from software_factory.orchestration.token_usage import (
 )
 from software_factory.storage import connect
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS sessions(
     model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
     cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL,
     provider TEXT NOT NULL DEFAULT 'claude', failover_from TEXT,
-    session_kind TEXT, round INTEGER);
+    session_kind TEXT, round INTEGER, auth_kind TEXT);
 CREATE TABLE IF NOT EXISTS session_windows(
     session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
     provider TEXT NOT NULL DEFAULT 'claude',
@@ -58,6 +58,7 @@ class SessionRecord:
     failover_from: str | None = None  # primário pulado por limite (PER-41)
     kind: str | None = None  # SessionKind da sessão (PER-45); None = desconhecido
     round: int | None = None  # rodada/tentativa da sessão (PER-45); None = sem rodada
+    auth_kind: str | None = None  # AuthKind da credencial da sessão (PER-72); None = desconhecido
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,7 @@ class TokenStore:
             columns = [row[1] for row in conn.execute("PRAGMA table_info(sessions)")]
             if "failover_from" not in columns:
                 conn.execute("ALTER TABLE sessions ADD COLUMN failover_from TEXT")
-            for column, kind in (("session_kind", "TEXT"), ("round", "INTEGER")):
+            for column, kind in (("session_kind", "TEXT"), ("round", "INTEGER"), ("auth_kind", "TEXT")):
                 if column not in columns:
                     conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} {kind}")
             # Gancho para migrações futuras; PRAGMA não aceita parâmetros.
@@ -138,14 +139,14 @@ class TokenStore:
                 "INSERT OR IGNORE INTO sessions(key, issue_id, stage, workflow_id, run_id, activity,"
                 " attempt, recorded_at, model, complete, input_tokens, output_tokens,"
                 " cache_creation_tokens, cache_read_tokens, cost_usd, provider, failover_from,"
-                " session_kind, round) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " session_kind, round, auth_kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     record.key, record.issue_id, record.stage, record.workflow_id,
                     record.run_id, record.activity, record.attempt, record.recorded_at,
                     usage.model, int(usage.complete), usage.tokens.input_tokens,
                     usage.tokens.output_tokens, usage.tokens.cache_creation_tokens,
                     usage.tokens.cache_read_tokens, usage.cost_usd, record.provider,
-                    record.failover_from, record.kind, record.round,
+                    record.failover_from, record.kind, record.round, record.auth_kind,
                 ),
             ).rowcount  # fmt: skip
             if inserted:

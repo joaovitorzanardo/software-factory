@@ -232,7 +232,33 @@ class TestTokenStore(unittest.TestCase):
         )
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"review_rounds", "issue_merges"} <= tables)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+
+    def test_records_auth_kind(self) -> None:
+        self.store.record(dataclasses.replace(record("k1", "plan", usage()), auth_kind="api_key"))
+        self.store.record(record("k2", "plan", usage()))
+        conn = sqlite3.connect(self.path)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            conn.execute("SELECT key, auth_kind FROM sessions ORDER BY key").fetchall(),
+            [("k1", "api_key"), ("k2", None)],
+        )
+
+    def test_migrates_v4_database_adding_auth_kind(self) -> None:
+        # Banco v4: cria pelo store atual, tira a coluna e volta o user_version.
+        path = str(Path(self._tmp.name) / "v4.db")
+        TokenStore(path).record(record("old", "plan", usage()))
+        conn = sqlite3.connect(path)
+        conn.execute("ALTER TABLE sessions DROP COLUMN auth_kind")
+        conn.execute("PRAGMA user_version = 4")
+        conn.commit()
+        conn.close()
+        TokenStore(path)
+        TokenStore(path)  # idempotente
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT key, auth_kind FROM sessions").fetchall(), [("old", None)])
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
 
     def test_review_round_same_key_replaces(self) -> None:
         def round_record(fix: int) -> ReviewRoundRecord:
