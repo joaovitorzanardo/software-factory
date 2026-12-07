@@ -875,7 +875,10 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `/api/executions` (`state` repetível, `type`, `period=today|week|14d|range` com `from`/`to`,
     `page`, `page_size` ≤ 100; parâmetro inválido → 422), `/api/executions/{identifier ou issue_id}`,
     `/api/search?q=`, `/api/sessions/{key}`, `/api/sessions/{key}/log?cursor=` e
-    `/api/sessions/{key}/log/download`.
+    `/api/sessions/{key}/log/download`. `/api/sessions/{key}` e os nós de sessão de IA da árvore do
+    detalhe trazem `auth_kind` (`subscription`, `api_key` ou `null` = sessão anterior à PER-72, ainda
+    rodando ou banco sem a coluna); o card "5-hour window" (PER-60) escolhe por ele entre a janela da
+    assinatura e o custo da sessão.
   - **Abordagem B (lista em memória):** o estado só existe no Temporal, então a lista lê tudo do
     período e filtra, ordena e pagina em Python (paginação e total certos, nenhum workflow muda; com
     ~5 projetos são centenas de issues). Duas consultas ao visibility: (1) quem entra:
