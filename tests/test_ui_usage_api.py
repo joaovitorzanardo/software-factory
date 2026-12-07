@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from software_factory.api import create_app
+from software_factory.api import create_private_app
 from software_factory.config import Settings
 from software_factory.orchestration.metadata import ProjectSnapshot
 from software_factory.orchestration.models import PullRecord
@@ -58,11 +58,11 @@ class UsageApiTestCase(unittest.TestCase):
         self.db = os.path.join(tmp.name, "token_usage.db")
         self.now = NOW
 
-    def client(self, token: str | None = TOKEN) -> TestClient:
+    def client(self) -> TestClient:
         # O ProvidersBackend cria as tabelas dele ao montar o app; num banco à parte, o da UI
         # continua ausente nos testes de "sem banco".
         providers_db = os.path.join(self.dir, "providers.db")
-        settings = Settings(linear_webhook_secret="s", api_token=token, token_usage_db=providers_db)
+        settings = Settings(linear_webhook_secret="s", api_token=TOKEN, token_usage_db=providers_db)
         backend = UiBackend(
             db_path=self.db,
             log_dir=os.path.join(self.dir, "session-logs"),
@@ -70,7 +70,7 @@ class UsageApiTestCase(unittest.TestCase):
             webhook_store=WebhookStore(self.db),
             clock=lambda: self.now,
         )
-        app = create_app(settings, temporal_client=FakeVisibilityClient(), ui_backend=backend)
+        app = create_private_app(settings, temporal_client=FakeVisibilityClient(), ui_backend=backend)
         return TestClient(app)
 
     def get(self, path: str, **params) -> dict:
@@ -84,12 +84,6 @@ class AuthTest(UsageApiTestCase):
         for path in ("/api/usage", "/api/usage/issues"):
             with self.subTest(path):
                 self.assertEqual(self.client().get(path).status_code, 401)
-
-    def test_sem_token_configurado_rotas_nao_existem(self) -> None:
-        client = self.client(token=None)
-        for path in ("/api/usage", "/api/usage/issues"):
-            with self.subTest(path):
-                self.assertEqual(client.get(path).status_code, 404)
 
 
 class UsageTest(UsageApiTestCase):

@@ -1,8 +1,8 @@
-"""Rotas `GET /api/...` da UI (PER-29), atrás do Bearer de `FACTORY_API_TOKEN`.
+"""Rotas `GET /api/...` da UI (PER-29), atrás de Bearer ou cookie de sessão (`http_auth.auth_dependency`).
 
 Rotas `def` rodam no threadpool (SQLite); as que falam com o Temporal são `async` e levam o SQLite
 para `asyncio.to_thread`. O client do Temporal é lido de `request.app.state.temporal` a cada
-requisição, porque o lifespan o cria depois de `create_app`.
+requisição, porque o lifespan o cria depois de `create_private_app`.
 """
 
 import asyncio
@@ -19,7 +19,7 @@ from typing import Any, BinaryIO
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from software_factory.http_auth import bearer_dependency
+from software_factory.http_auth import auth_dependency
 from software_factory.orchestration import issue_view
 from software_factory.orchestration.issue_view import derive_issue_view
 from software_factory.orchestration.log_reader import read_log
@@ -127,7 +127,7 @@ def _namespace(temporal: Any) -> str:
 
 
 def build_router(token: str, backend: UiBackend) -> APIRouter:
-    router = APIRouter(prefix="/api", dependencies=[Depends(bearer_dependency(token))])
+    router = APIRouter(prefix="/api", dependencies=[Depends(auth_dependency(token))])
 
     def full_row(item, now: datetime, temporal: Any) -> dict[str, Any]:
         return {

@@ -225,13 +225,13 @@ docker compose up --build
 ```
 
 Sobe o Temporal (dev server com SQLite em volume; Web UI em http://localhost:8233), ajusta a
-retenção do namespace `default` para 30 dias, o worker e o servidor de webhooks (porta `8000`).
+retenção do namespace `default` para 30 dias, o worker e o servidor de webhooks (porta `8000`) e, com `FACTORY_API_TOKEN`, a API privada e a UI (porta `8001`, publicada só em `127.0.0.1`).
 O compose sobrescreve `TEMPORAL_ADDRESS`, `GITHUB_APP_PRIVATE_KEY_PATH` e `TOKEN_USAGE_DB` (o worker e a `api` compartilham o volume `token-data` e o mesmo SQLite; a CLI de provedores roda no
 container do worker, ver "Provedores de IA"); o resto
 vem do `.env`. Para expor o webhook ao Linear, `docker compose --profile tunnel up` sobe também um
 túnel ngrok com domínio fixo: defina `NGROK_AUTHTOKEN` e `NGROK_DOMAIN` (o domínio estático do painel
 do ngrok) no `.env` e cadastre `https://<NGROK_DOMAIN>/webhooks/linear` no Linear uma vez só; a URL
-não muda entre subidas. As requisições recebidas aparecem em http://localhost:4040.
+não muda entre subidas. As requisições recebidas aparecem em http://localhost:4040. O túnel só encaminha a porta `8000` (`/webhooks/linear` e `/health`); a `8001` nunca passa por ele.
 
 Parar com `docker compose down` (ou `stop`) salva o trabalho das sessões em andamento: o worker
 recebe SIGTERM, encerra a IA e empurra um checkpoint `wip` (cabe nos 90 s de `stop_grace_period`).
@@ -280,7 +280,8 @@ temporal workflow list --query 'FactoryWaiting = true'
 | Variável | Usada por | Descrição |
 | --- | --- | --- |
 | `LINEAR_WEBHOOK_SECRET` | webhook | signing secret do webhook do Linear |
-| `HOST` / `PORT` | webhook | bind do servidor (default `0.0.0.0:8000`) |
+| `HOST` / `PORT` | webhook | bind do app público: `/webhooks/linear` e `/health` (default `0.0.0.0:8000`; é o que o túnel encaminha) |
+| `UI_HOST` / `UI_PORT` | webhook | bind do app privado, com todo `/api/*` (default `127.0.0.1:8001`). `UI_PORT` igual a `PORT` impede o servidor de subir. No compose, `UI_HOST` é `0.0.0.0` dentro do container e a porta é publicada só em `127.0.0.1` |
 | `TEMPORAL_ADDRESS` | ambos | default `localhost:7233` |
 | `TASK_QUEUE` | ambos | default `software-factory` |
 | `E2B_API_KEY` | worker | chave da API do E2B |
@@ -288,7 +289,7 @@ temporal workflow list --query 'FactoryWaiting = true'
 | `ANTHROPIC_API_KEY` | worker | opcional: auth do Claude Code via API (cobrança por token). Vence a credencial do banco; veja "Provedores de IA" |
 | `CLAUDE_CODE_OAUTH_TOKEN` | worker | opcional: alternativa, token da assinatura Claude (`claude setup-token`); defina só uma das duas |
 | `FACTORY_CREDENTIALS_KEY` | worker, CLI, webhook | opcional: chave mestra Fernet que cifra as credenciais guardadas no banco (gere com `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Sem ela só valem as credenciais do ambiente; chave inválida impede o worker de subir |
-| `FACTORY_API_TOKEN` | webhook | opcional: liga a API de provedores (`/api/providers`, ver "Provedores de IA") e a API de leitura da UI (`/api/...`, PER-29) e é o token Bearer das duas; 32+ caracteres (gere com `python -c "import secrets; print(secrets.token_urlsafe(32))"`). Sem ela as rotas não existem; token curto impede o servidor de subir |
+| `FACTORY_API_TOKEN` | webhook | opcional: liga o app privado na `UI_PORT` (`/api/providers`, ver "Provedores de IA", a API de leitura da UI, PER-29, e o login `/api/session`); é o token Bearer e a senha do login da UI; 32+ caracteres (gere com `python -c "import secrets; print(secrets.token_urlsafe(32))"`). Sem ela a `UI_PORT` não sobe (só o app público); token curto impede o servidor de subir |
 | `TEMPORAL_UI_URL` | webhook | opcional: base dos links para o Temporal UI na API de leitura da UI; default `http://localhost:8233` |
 | `FACTORY_PROVIDER` | worker | **removida**: se ainda estiver definida, o worker não sobe. Escolha o provedor com `software-factory-providers set-config --primary ...` |
 | `CODEX_API_KEY` | worker | opcional: auth do Codex via API; defina só uma entre esta e `CODEX_AUTH_FILE` |
@@ -417,7 +418,7 @@ docker compose run --rm -T worker software-factory-providers set-credential code
 Rodar a CLI no host grava um `./token_usage.db` diferente, que o worker não lê (e o
 `CODEX_AUTH_FILE=/codex/auth.json` do `.env` do compose não vale fora do container).
 
-**API REST.** Com `FACTORY_API_TOKEN` definida, o servidor de webhooks expõe as mesmas operações
+**API REST.** Com `FACTORY_API_TOKEN` definida, o app privado (`localhost:8001`) expõe as mesmas operações
 em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 sem ele):
 
 | Método e caminho | Corpo | Resposta |
@@ -433,7 +434,7 @@ em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 s
 | `DELETE /api/providers/{id}/signin/{signin_id}` | — | 204; 404 id desconhecido |
 
 ```bash
-curl -H "Authorization: Bearer $FACTORY_API_TOKEN" localhost:8000/api/providers
+curl -H "Authorization: Bearer $FACTORY_API_TOKEN" localhost:8001/api/providers
 ```
 
 Cada provedor traz `status` (`connected`, `disconnected`, `expired`, `test_failed`), papel
@@ -456,23 +457,32 @@ API (um restart no meio obriga a recomeçar) e expiram em 10 min (Claude) ou 15 
 H="Authorization: Bearer $FACTORY_API_TOKEN"
 
 # Claude: abra `url`, autorize e cole o código `código#state` que a página mostra
-curl -X POST -H "$H" localhost:8000/api/providers/claude/signin          # -> signin_id, url
+curl -X POST -H "$H" localhost:8001/api/providers/claude/signin          # -> signin_id, url
 curl -X POST -H "$H" -H 'Content-Type: application/json' -d '{"code": "<código>#<state>"}' \
-  localhost:8000/api/providers/claude/signin/<signin_id>/code            # -> {"state": "connected", ...}
+  localhost:8001/api/providers/claude/signin/<signin_id>/code            # -> {"state": "connected", ...}
 
 # Codex: abra `url`, digite o `user_code` e consulte até conectar (no máximo a cada `interval` s)
-curl -X POST -H "$H" localhost:8000/api/providers/codex/signin           # -> signin_id, user_code, url
-curl -H "$H" localhost:8000/api/providers/codex/signin/<signin_id>       # pending | connected | denied | expired
+curl -X POST -H "$H" localhost:8001/api/providers/codex/signin           # -> signin_id, user_code, url
+curl -H "$H" localhost:8001/api/providers/codex/signin/<signin_id>       # pending | connected | denied | expired
 
-curl -X DELETE -H "$H" localhost:8000/api/providers/codex/signin/<signin_id>   # cancelar
+curl -X DELETE -H "$H" localhost:8001/api/providers/codex/signin/<signin_id>   # cancelar
 ```
 
 O estado é `pending`, `connected` (com `provider`: conta e plano), `expired`, `denied` ou `failed`.
 O token do Claude dura cerca de 1 ano e a data aparece em `expires_at`; o do Codex é renovado pelo
 worker. Para colar um token ou `auth.json` direto, use `PUT /api/providers/{id}/credential`.
 
-Com o túnel ngrok ligado, essas rotas ficam públicas na internet, protegidas só pelo token (PER-30):
-use um token forte e não o reaproveite.
+O túnel ngrok só encaminha a porta `8000` (`/webhooks/linear` e `/health`). Todo `/api/*` vive no app
+privado da `UI_PORT` (default `127.0.0.1:8001`), que o túnel não alcança; no app público essas rotas dão 404 (PER-30).
+
+### Login da UI
+
+A UI autentica pelo app privado. `POST /api/session` com `{"token": "<FACTORY_API_TOKEN>"}` grava o cookie
+`factory_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, 30 dias; sem `Secure`, porque o app privado é
+HTTP local). `GET /api/session` diz se a sessão é válida e `DELETE /api/session` a encerra. Nas ações
+(`POST`, `PUT`, `PATCH`, `DELETE`) autenticadas por cookie, o cabeçalho `X-Factory-UI: 1` é obrigatório (sem
+ele, 403); com Bearer não precisa. Trocar o `FACTORY_API_TOKEN` derruba todas as sessões. O navegador ignora a porta ao enviar cookies, então o
+`factory_session` vai para todo serviço em `localhost` (o Temporal UI na :8233, por exemplo, também o recebe).
 
 ### Aviso de uso da sessão
 
@@ -731,8 +741,8 @@ Requisitos e ressalvas da review:
 ## Executar (servidor de webhooks)
 
 ```bash
-software-factory          # lê .env; sobe em HOST:PORT (default 0.0.0.0:8000)
-# ou
+software-factory          # lê .env; sobe o público em HOST:PORT (default 0.0.0.0:8000) e, com FACTORY_API_TOKEN, o privado em UI_HOST:UI_PORT (default 127.0.0.1:8001)
+# ou, só o app público (webhook e /health; sem /api/* nem UI):
 uvicorn software_factory.api:create_app --factory --env-file .env --reload
 ```
 

@@ -14,7 +14,7 @@ import httpx
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from software_factory.api import create_app
+from software_factory.api import create_private_app
 from software_factory.config import Settings
 from software_factory.orchestration.token_store import TokenStore
 from software_factory.providers.config_store import ProviderStore
@@ -115,7 +115,7 @@ class SignInApiTests(unittest.TestCase):
             signins=self.signins,
         )
         settings = Settings(linear_webhook_secret="s", api_token=TOKEN)
-        app = create_app(settings, temporal_client=FakeTemporalClient(), providers_backend=self.backend)
+        app = create_private_app(settings, temporal_client=FakeTemporalClient(), providers_backend=self.backend)
         return TestClient(app)
 
     def respond(self, url: str, *responses: httpx.Response) -> None:

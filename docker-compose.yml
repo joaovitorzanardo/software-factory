@@ -64,6 +64,8 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       HOST: 0.0.0.0
       PORT: "8000"
+      UI_HOST: 0.0.0.0
+      UI_PORT: "8001"
       TOKEN_USAGE_DB: /data/token_usage.db
       FACTORY_LOG_DIR: /data/session-logs
     # Os dois processos gravam no mesmo SQLite (WAL exige o mesmo host e volume local).
@@ -76,6 +78,8 @@ services:
       - ./secrets/codex:/codex
     ports:
       - "${PORT:-8000}:8000"
+      # App privado (UI e /api/*): só o host local alcança; o túnel não encaminha a 8001.
+      - "127.0.0.1:${UI_PORT:-8001}:8001"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s

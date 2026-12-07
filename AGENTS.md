@@ -51,7 +51,7 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 - Banco compartilhado (`TOKEN_USAGE_DB`, WAL): o worker grava a execução; a `api` grava só config/credenciais de provedores e `factory_state` (último webhook); leituras da UI via `storage.connect_readonly`.
 - Limite de cada provedor (motivos `five_hour`/`seven_day`/`api_credit`/`unknown`) fica em `provider_limits` no `TOKEN_USAGE_DB`; gravado e limpo só por `_run_session` (`providers/limit_store.py`).
 - Provedor de cada sessão sai de `choose_provider` (`providers/selection.py`: config + `provider_limits`); limite sem `resetsAt` vira espera indefinida a cada `CREDIT_RETRY_INTERVAL`, sem teto.
-- API de provedores em `/api/providers` (`providers/http_api.py`), ligada por `FACTORY_API_TOKEN` (Bearer); nunca devolve segredo e nunca renova o auth.json do Codex.
+- Dois apps no processo `software-factory`: o público (`api.create_app`, `PORT`, túnel) só com `/webhooks/linear` e `/health`; o privado (`api.create_private_app`, `UI_PORT`, só local) com todo `/api/*`, ligado por `FACTORY_API_TOKEN`. Rota nova de UI/API vai no app privado, com `Depends(http_auth.auth_dependency(token))` (Bearer ou cookie `factory_session`; ação por cookie exige `X-Factory-UI: 1`); nunca devolve segredo e nunca renova o auth.json do Codex.
 - Docs, comentários de issue e commits em português.
 
 ## Git

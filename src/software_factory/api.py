@@ -9,6 +9,7 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from software_factory import __version__
 from software_factory.config import Settings
+from software_factory.http_auth import build_session_router
 from software_factory.linear.webhook import router as linear_router
 from software_factory.orchestration.models import ReconcileInput
 from software_factory.orchestration.webhook_store import WebhookStore
@@ -45,14 +46,10 @@ async def start_reconcile(client: Any, settings: Settings) -> None:
 def create_app(
     settings: Settings | None = None,
     temporal_client: Any = None,
-    providers_backend: ProvidersBackend | None = None,
     webhook_store: WebhookStore | None = None,
-    ui_backend: UiBackend | None = None,
 ) -> FastAPI:
+    """App público (túnel): só o webhook do Linear e `/health`; reconcilia ao subir."""
     settings = settings or Settings.from_env()
-    # Montado já aqui: credencial do ambiente inválida (CODEX_AUTH_FILE) falha na subida.
-    if settings.api_token and providers_backend is None:
-        providers_backend = ProvidersBackend.from_settings(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -61,28 +58,66 @@ def create_app(
         await start_reconcile(app.state.temporal, settings)
         yield
 
-    app = FastAPI(title="software-factory", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="software-factory",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.settings = settings
     app.state.temporal = temporal_client
     app.state.webhook_store = webhook_store or WebhookStore(settings.token_usage_db)
     app.include_router(linear_router)
-    if settings.api_token and providers_backend is not None:
-        app.include_router(build_router(settings.api_token, providers_backend))
-    if settings.api_token:
-        ui_backend = ui_backend or UiBackend(
-            db_path=settings.token_usage_db,
-            log_dir=settings.log_dir,
-            temporal_ui_url=settings.temporal_ui_url,
-            webhook_store=app.state.webhook_store,
-        )
-        app.include_router(build_ui_router(settings.api_token, ui_backend))
-        app.include_router(
-            build_projects_router(settings.api_token, ui_backend, UpNext.from_settings(settings))
-        )
-        app.include_router(build_usage_router(settings.api_token, ui_backend))
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    return app
+
+
+def create_private_app(
+    settings: Settings,
+    temporal_client: Any = None,
+    providers_backend: ProvidersBackend | None = None,
+    webhook_store: WebhookStore | None = None,
+    ui_backend: UiBackend | None = None,
+) -> FastAPI:
+    """App privado (só local): sessão, `/api/*` da UI e dos provedores; sem webhook nem reconciliação."""
+    token = settings.api_token
+    if token is None:
+        raise ValueError("FACTORY_API_TOKEN ausente: API privada desligada")
+    # Montado já aqui: credencial do ambiente inválida (CODEX_AUTH_FILE) falha na subida.
+    providers_backend = providers_backend or ProvidersBackend.from_settings(settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if app.state.temporal is None:
+            app.state.temporal = await Client.connect(settings.temporal_address)
+        yield
+
+    app = FastAPI(
+        title="software-factory (privado)",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = settings
+    app.state.temporal = temporal_client
+    app.state.webhook_store = webhook_store or WebhookStore(settings.token_usage_db)
+    ui_backend = ui_backend or UiBackend(
+        db_path=settings.token_usage_db,
+        log_dir=settings.log_dir,
+        temporal_ui_url=settings.temporal_ui_url,
+        webhook_store=app.state.webhook_store,
+    )
+    app.include_router(build_session_router(token))
+    app.include_router(build_router(token, providers_backend))
+    app.include_router(build_ui_router(token, ui_backend))
+    app.include_router(build_projects_router(token, ui_backend, UpNext.from_settings(settings)))
+    app.include_router(build_usage_router(token, ui_backend))
     return app

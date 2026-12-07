@@ -10,7 +10,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 from temporalio.service import RPCError, RPCStatusCode
 
-from software_factory.api import create_app
+from software_factory.api import create_private_app
 from software_factory.config import Settings
 from software_factory.orchestration.metadata import ProjectSnapshot
 from software_factory.orchestration.metadata_store import MetadataStore
@@ -57,11 +57,11 @@ class UiApiTestCase(unittest.TestCase):
         self.now = NOW
         self.temporal = FakeVisibilityClient()
 
-    def client(self, token: str | None = TOKEN) -> TestClient:
+    def client(self) -> TestClient:
         # O ProvidersBackend cria as tabelas dele ao montar o app; num banco à parte, o da UI
         # continua ausente nos testes de "sem banco".
         providers_db = os.path.join(self.dir, "providers.db")
-        settings = Settings(linear_webhook_secret="s", api_token=token, token_usage_db=providers_db)
+        settings = Settings(linear_webhook_secret="s", api_token=TOKEN, token_usage_db=providers_db)
         backend = UiBackend(
             db_path=self.db,
             log_dir=self.log_dir,
@@ -69,7 +69,7 @@ class UiApiTestCase(unittest.TestCase):
             webhook_store=WebhookStore(self.db),
             clock=lambda: self.now,
         )
-        app = create_app(settings, temporal_client=self.temporal, ui_backend=backend)
+        app = create_private_app(settings, temporal_client=self.temporal, ui_backend=backend)
         return TestClient(app)
 
     def get(self, path: str, **params) -> dict:
@@ -87,14 +87,6 @@ class AuthTest(UiApiTestCase):
     def test_token_errado_401(self) -> None:
         response = self.client().get("/api/header", headers={"Authorization": "Bearer x"})
         self.assertEqual(response.status_code, 401)
-
-    def test_sem_token_configurado_rotas_nao_existem(self) -> None:
-        self.assertEqual(self.client(token=None).get("/api/header").status_code, 404)
-
-    def test_webhook_continua_sem_auth(self) -> None:
-        # Sem assinatura o próprio webhook recusa; o que não pode aparecer é o desafio do Bearer.
-        response = self.client().post("/webhooks/linear", content=b"{}")
-        self.assertNotIn("www-authenticate", response.headers)
 
 
 class HeaderTest(UiApiTestCase):

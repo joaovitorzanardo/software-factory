@@ -154,6 +154,16 @@ class TestApiSettings(unittest.TestCase):
         self.assertEqual(self.load(TOKEN_USAGE_DB="/data/token_usage.db").log_dir, "/data/session-logs")
         self.assertEqual(self.load().log_dir, str(Path("token_usage.db").resolve().parent / "session-logs"))
 
+    def test_ui_port_default_e_env(self) -> None:
+        default = self.load()
+        self.assertEqual((default.ui_host, default.ui_port), ("127.0.0.1", 8001))
+        custom = self.load(UI_HOST="0.0.0.0", UI_PORT="9001")
+        self.assertEqual((custom.ui_host, custom.ui_port), ("0.0.0.0", 9001))
+
+    def test_ui_port_igual_a_port_falha(self) -> None:
+        with self.assertRaises(RuntimeError):
+            Settings(linear_webhook_secret="s", port=8000, ui_port=8000)
+
     def test_log_dir_from_env(self) -> None:
         settings = self.load(TOKEN_USAGE_DB="/data/token_usage.db", FACTORY_LOG_DIR="/logs")
         self.assertEqual(settings.log_dir, "/logs")

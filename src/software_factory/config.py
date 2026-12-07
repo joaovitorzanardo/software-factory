@@ -99,10 +99,13 @@ class Settings:
     linear_webhook_secret: str
     host: str = "0.0.0.0"
     port: int = 8000
+    # Interface e porta do app privado (/api/*, UI): só local por padrão, fora do túnel.
+    ui_host: str = "127.0.0.1"
+    ui_port: int = 8001
     trigger_labels: frozenset[str] = field(default=DEFAULT_TRIGGER_LABELS)
     temporal_address: str = DEFAULT_TEMPORAL_ADDRESS
     task_queue: str = DEFAULT_TASK_QUEUE
-    # Bearer da API de provedores (/api/providers); None = rotas desligadas.
+    # FACTORY_API_TOKEN: liga o app privado (UI_PORT: /api/*, UI e login); None = app privado desligado.
     api_token: str | None = field(default=None, repr=False)
     credentials_key: str | None = field(default=None, repr=False)
     token_usage_db: str = "token_usage.db"
@@ -118,6 +121,8 @@ class Settings:
     codex_models: dict[SessionKind, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if self.ui_port == self.port:
+            raise RuntimeError("UI_PORT igual a PORT: a API privada precisa de outra porta")
         if self.api_token is not None and len(self.api_token) < MIN_API_TOKEN_LENGTH:
             raise RuntimeError(
                 f"FACTORY_API_TOKEN curta: use {MIN_API_TOKEN_LENGTH}+ caracteres"
@@ -131,6 +136,8 @@ class Settings:
             linear_webhook_secret=_required("LINEAR_WEBHOOK_SECRET"),
             host=os.environ.get("HOST", "0.0.0.0"),
             port=int(os.environ.get("PORT", "8000")),
+            ui_host=os.environ.get("UI_HOST", "127.0.0.1"),
+            ui_port=int(os.environ.get("UI_PORT", "8001")),
             temporal_address=os.environ.get("TEMPORAL_ADDRESS", DEFAULT_TEMPORAL_ADDRESS),
             task_queue=os.environ.get("TASK_QUEUE", DEFAULT_TASK_QUEUE),
             api_token=os.environ.get("FACTORY_API_TOKEN") or None,
