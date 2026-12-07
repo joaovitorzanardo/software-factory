@@ -138,3 +138,25 @@ def questions_between(
         return {}
     rows = conn.execute("SELECT issue_id, created_at FROM events WHERE kind = 'question'")
     return _count_by_issue(rows, start, end)
+
+
+def question_reasons_between(
+    conn: sqlite3.Connection | None, start: datetime, end: datetime
+) -> dict[str, list[str | None]]:
+    """`reason` de cada pergunta (aberta ou fechada) criada em `[start, end)`, por issue, em ordem
+    de `created_at` (PER-70). Sem a coluna `reason` (banco antigo), `None` em cada pergunta."""
+    if "events" not in tables(conn):
+        return {}
+    reason = _column(columns(conn, "events"), "reason")
+    rows = conn.execute(
+        f"SELECT issue_id, created_at, {reason} FROM events WHERE kind = 'question'"
+    ).fetchall()
+    found = []
+    for issue_id, created_at, value in rows:
+        when = _inside(created_at, start, end)
+        if when is not None:
+            found.append((when, issue_id, value))
+    result: dict[str, list[str | None]] = {}
+    for _, issue_id, value in sorted(found, key=lambda item: item[0]):
+        result.setdefault(issue_id, []).append(value)
+    return result

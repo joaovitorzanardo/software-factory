@@ -12,6 +12,7 @@ from software_factory.ui import reads
 from software_factory.ui.usage_reads import (
     load_sessions,
     merged_between,
+    question_reasons_between,
     questions_between,
     review_rounds_between,
     total_costs,
@@ -151,6 +152,40 @@ class RoundsAndQuestionsTest(UsageReadsTestCase):
         TokenStore(self.db)
         with reads.readonly(self.db) as conn:
             self.assertEqual(review_rounds_between(conn, START, END), {})
+
+
+class QuestionReasonsTest(UsageReadsTestCase):
+    def test_motivos_das_perguntas(self) -> None:
+        seed(
+            self.db,
+            events=[
+                question_event(
+                    "q1", "a", created_at="2026-12-02T10:00:00+00:00", reason="sensitive_merge"
+                ),
+                question_event("q2", "a", created_at="2026-12-03T10:00:00+00:00", reason=None),
+                question_event("q3", "a", created_at="2026-11-20T10:00:00+00:00"),
+                question_event("f1", "a", kind="failure", created_at="2026-12-03T11:00:00+00:00"),
+            ],
+        )
+        with reads.readonly(self.db) as conn:
+            self.assertEqual(
+                question_reasons_between(conn, START, END), {"a": ["sensitive_merge", None]}
+            )
+
+    def test_motivos_banco_antigo(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.executescript(OLD_DDL)
+        with reads.readonly(self.db) as conn:
+            self.assertEqual(question_reasons_between(conn, START, END), {})
+
+    def test_motivos_banco_sem_reason(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("CREATE TABLE events(key TEXT, issue_id TEXT, kind TEXT, created_at TEXT)")
+            conn.execute(
+                "INSERT INTO events VALUES ('q1', 'a', 'question', '2026-12-02T10:00:00+00:00')"
+            )
+        with reads.readonly(self.db) as conn:
+            self.assertEqual(question_reasons_between(conn, START, END), {"a": [None]})
 
 
 class OldDatabaseTest(UsageReadsTestCase):

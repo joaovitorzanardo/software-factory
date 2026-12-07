@@ -12,7 +12,7 @@ from software_factory.api import create_private_app
 from software_factory.config import Settings
 from software_factory.orchestration.metadata import ProjectSnapshot
 from software_factory.orchestration.models import PullRecord
-from software_factory.orchestration.token_usage import WindowSample
+from software_factory.orchestration.token_usage import TokenCounts, WindowSample
 from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.ui.http_api import UiBackend
 
@@ -122,6 +122,46 @@ class UsageTest(UsageApiTestCase):
         body = self.get("/api/usage", period="week")
         self.assertEqual(body["cards"]["cost"]["cost_usd"], 3.0)
 
+    def test_usage_textos(self) -> None:
+        heavy = TokenCounts(1, 1, 1, 10)
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1", project=P1)],
+            sessions=[
+                session_record(
+                    "a1", "a", activity="implement_plan", recorded_at=ago(days=2), tokens=heavy
+                ),
+                session_record(
+                    "a2", "a", activity="implement_fix", recorded_at=ago(days=2), tokens=heavy
+                ),
+            ],
+        )
+        body = self.get("/api/usage")
+        self.assertTrue(body["summary"].startswith("Implementation takes"), body["summary"])
+        self.assertIsNotNone(body["notes"]["by_kind"])
+        self.assertIsNotNone(body["notes"]["token_mix"])
+
+    def test_usage_textos_com_filtro(self) -> None:
+        seed(
+            self.db,
+            issues=[
+                issue_snapshot("a", "PER-1", project=P1),
+                issue_snapshot("b", "OUT-1", project=P2),
+            ],
+            sessions=[
+                session_record("a1", "a", recorded_at=ago(days=2), cost_usd=1.0),
+                session_record("b1", "b", recorded_at=ago(days=2), cost_usd=2.0),
+            ],
+        )
+        self.assertIn("most expensive project", self.get("/api/usage")["summary"])
+        self.assertNotIn("most expensive project", self.get("/api/usage", project="p1")["summary"])
+
+    def test_usage_textos_periodo_vazio(self) -> None:
+        seed(self.db, sessions=[session_record("a1", "a", recorded_at=ago(days=10))])
+        body = self.get("/api/usage", period="today")
+        self.assertIsNone(body["summary"])
+        self.assertEqual(body["notes"], {"by_kind": None, "token_mix": None})
+
     def test_usage_window(self) -> None:
         resets = int((NOW + timedelta(hours=2)).timestamp())
         seed(
@@ -180,6 +220,24 @@ class IssuesTest(UsageApiTestCase):
         body = self.get("/api/usage/issues")
         self.assertEqual([item["identifier"] for item in body["items"]], ["PER-1", "PER-2", "PER-3"])
 
+    def test_issues_drivers(self) -> None:
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1")],
+            sessions=[
+                session_record("a1", "a", activity="implement_fix", recorded_at=ago(days=1)),
+                session_record("a2", "a", activity="implement_fix", recorded_at=ago(days=1)),
+            ],
+            events=[
+                question_event("q1", "a", created_at=ago(days=1), reason="sensitive_merge"),
+            ],
+        )
+        body = self.get("/api/usage/issues")
+        self.assertEqual(
+            body["items"][0]["drivers"],
+            ["2 red-test fix attempts", "Sensitive file change needed confirmation before merge"],
+        )
+
 
 class ParamsTest(UsageApiTestCase):
     def test_parametros_invalidos(self) -> None:
@@ -213,6 +271,8 @@ class EmptyTest(UsageApiTestCase):
         self.assertEqual(body["by_kind"], [])
         self.assertEqual(body["token_mix"], [])
         self.assertEqual(body["options"], {"projects": [], "types": [], "epics": []})
+        self.assertIsNone(body["summary"])
+        self.assertEqual(body["notes"], {"by_kind": None, "token_mix": None})
         body = self.get("/api/usage/issues")
         self.assertEqual((body["items"], body["total"], body["median_usd"]), ([], 0, None))
         self.assertFalse(os.path.exists(self.db))

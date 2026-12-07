@@ -179,8 +179,9 @@ src/software_factory/
     up_next.py        # parte 2: "Up next" do Linear (UP_NEXT_QUERY, parse_up_next, UpNext com cache 60 s/15 s, up_next_json)
     projects.py       # parte 2: funções puras project_cards/cost_series e project_detail
     projects_api.py   # parte 2: build_projects_router (/api/projects, /api/projects/{project_id})
-    usage_reads.py    # parte 3: load_sessions (recorded_at no período), total_costs, merged_between, review_rounds_between, questions_between
+    usage_reads.py    # parte 3: load_sessions (recorded_at no período), total_costs, merged_between, review_rounds_between, questions_between, question_reasons_between
     usage.py          # parte 3: funções puras da Usage (resolve_period com 30d, UsageFilter, cards, by_project, by_kind, token_mix, options, issue_rows)
+    usage_texts.py    # PER-70: textos por regra da Usage (drivers por issue, summary, notes)
     usage_http.py     # parte 3: build_usage_router (/api/usage e /api/usage/issues), montado ao lado do router da UI
     actions_api.py    # PER-53: build_actions_router (POST /api/executions/{ref}/answer, /approve-merge e /stop); só o app privado; escreve no Linear
   linear/
@@ -942,8 +943,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`reads.readonly`, uma conexão por requisição) e não fala com o Temporal.
   - **Rotas:** `/api/usage` (`period`, `cards` com `cost`, `cost_per_merged_issue`, `cost_per_issue`
     e a `window` de 5h do Claude igual à do `/api/header`; `by_project` com as etapas e o `share`;
-    `by_kind` por etapa; `token_mix`; `options` dos filtros) e `/api/usage/issues` (tabela "Issues
-    por custo", `page`/`page_size` ≤ 100, com `median_usd`). Filtros comuns: `project` (id), `type` e
+    `by_kind` por etapa; `token_mix`; `options` dos filtros; `summary` e `notes` por regra) e
+    `/api/usage/issues` (tabela "Issues por custo", `page`/`page_size` ≤ 100, com `median_usd`; cada
+    item com `drivers`). Filtros comuns: `project` (id), `type` e
     `epic` (sem diferenciar maiúsculas) e `period=today|week|14d|30d|range` com `from`/`to`. Default
     `30d` (`now − 30d`, tratado em `usage.resolve_period`, sem mexer no `parse_period`). Parâmetro
     inválido → 422.
@@ -960,7 +962,21 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     Rodadas = linhas de `review_rounds` no período; banco sem a tabela → maior `round` das sessões de
     review da issue no período (0 sem nenhum). Correções = `implement_fix`/`implement_review_fix`;
     perguntas = `events` `question` criados no período, abertos ou fechados.
-  - **Sem deploy coordenado:** nenhum workflow, activity ou schema mudou.
+  - **Textos por regra (PER-70):** `ui/usage_texts.py`, regras determinísticas sobre as sessões
+    **filtradas** (as mesmas dos cards), sem IA, em inglês. `drivers` de cada item da página (no
+    máximo 2, em ordem de prioridade): correções `implement_fix`; rodadas de review (limite de
+    `MAX_REVIEW_ROUNDS` ou ≥ 2); `implement_review_fix`; pergunta `sensitive_merge`; conflito
+    (sessão `resolve_conflicts`, senão pergunta `merge_conflict`); pergunta `fix_limit`
+    (`MAX_FIX_ATTEMPTS`); demais perguntas (inclusive `reason` nulo); sem nenhuma dessas, "Straight
+    path" primeiro; depois etapa com ≥ 60% do custo da issue (≥ 2 etapas com custo conhecido) e pouco reuso de cache
+    (< 50% da entrada vindo de `cache_read`). Tipos de sessão por `activity` ou `session_kind`; o
+    `reason` vem de `usage_reads.question_reasons_between`. `summary`: etapa mais cara e o fix loop
+    (`analyze_failure` + `implement_fix`), projeto mais caro (com ≥ 2 projetos conhecidos) e issue
+    com custo ≥ 2× a mediana; `null` sem custo conhecido. `notes.by_kind`: custo do fix loop contra
+    o da primeira implementação (`implement_plan`; "nearly as much" a partir de 75%);
+    `notes.token_mix`: aviso quando `cache_read` ≥ 50% dos tokens. Sem dados → `summary: null` e
+    notas `null`.
+  - **Sem deploy coordenado:** nenhum workflow, activity ou schema mudou (nem na PER-70).
 - **Ações pela UI (PER-53):** `linear/actions.py` e `ui/actions_api.py`, montado só em `create_private_app`
   (com `LinearClient` da `LINEAR_API_KEY`; sem a chave, 503). As rotas escrevem no Linear e nunca sinalizam o
   Temporal: o reply volta ao workflow pelo webhook, como se fosse digitado no Linear.
