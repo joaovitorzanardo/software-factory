@@ -298,7 +298,7 @@ temporal workflow list --query 'FactoryWaiting = true'
 | `CODEX_MODELS` | worker, CLI, webhook | opcional: o mesmo para o Codex; tipo fora do mapa usa `CODEX_MODEL`. Modelo sem preço em `codex_stream.PRICES_USD_PER_MTOK` gera aviso na subida do worker e fica sem custo na tela Usage |
 | `GITHUB_APP_ID` | worker | id do GitHub App (ver "GitHub App") |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | worker | caminho do arquivo `.pem` com a private key do GitHub App |
-| `LINEAR_API_KEY` | worker | personal API key do Linear, com escrita em issues (muda o status) |
+| `LINEAR_API_KEY` | worker, webhook | personal API key do Linear, com escrita em issues (muda o status); na `api`, opcional: liga o Up next da API da UI (só leitura) |
 | `SMTP_HOST` | worker | opcional: servidor SMTP do aviso de uso (ex.: `smtp.gmail.com`); sem ele o aviso fica desligado |
 | `SMTP_PORT` | worker | porta SMTP com STARTTLS (default `587`) |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | worker | login SMTP (no Gmail, senha de app; exige 2FA); obrigatórias com `SMTP_HOST` |
