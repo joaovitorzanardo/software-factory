@@ -16,6 +16,7 @@ from software_factory.providers.http_api import ProvidersBackend, build_router
 from software_factory.ui.http_api import UiBackend
 from software_factory.ui.http_api import build_router as build_ui_router
 from software_factory.ui.projects_api import UpNext, build_projects_router
+from software_factory.ui.usage_http import build_usage_router
 from software_factory.orchestration.reconcile_workflow import (
     RECONCILE_WORKFLOW_ID,
     ReconcileIssuesWorkflow,
@@ -78,6 +79,7 @@ def create_app(
         app.include_router(
             build_projects_router(settings.api_token, ui_backend, UpNext.from_settings(settings))
         )
+        app.include_router(build_usage_router(settings.api_token, ui_backend))
 
     @app.get("/health")
     def health() -> dict[str, str]:
