@@ -838,7 +838,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
 
   | Última execução | Estado | Dica (`action`, `move_to`) |
   |---|---|---|
-  | sem `FactoryStage` (qualquer status) | `legacy` | `none` |
+  | sem `FactoryStage`, status `failed`/`timed_out` | `failed` | `retry`, sem `move_to` (etapa não gravada) |
+  | sem `FactoryStage` (outro status) | `legacy` | `none` |
   | rodando, `waiting` | `waiting` | `answer` |
   | rodando | `running` | `auto` |
   | outcome `merged` ou `delivered` | `merged` (etapa `done`) | `none` |
@@ -848,6 +849,12 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   | outcome `canceled`, ou status `canceled` | `stopped` | `restart`, `To Do` (branch e PR desfeitas: replaneja) |
   | outcome `stopped`, ou status `terminated` | `stopped` | `resume`, gatilho da etapa |
   | outro outcome | `idle` | `none` |
+
+  **Dica de retomada** (`issue_view.retry_hint(view)`, PER-71): texto pronto só em `failed`, `None`
+  nos outros estados. `plan` → `Move the issue back to To Do to retry.`, `implement` → `Move the issue
+  back to In Progress to retry.`, `review` → `Move the issue back to In Review to retry.`; execução sem
+  `FactoryStage` (falhou antes do `publish_start`) ou etapa fora do mapa → `Check the run in Temporal
+  before retrying.`
 
   Gatilho da etapa (`TRIGGER_STATES`): `plan` → `To Do`, `implement` → `In Progress`, `review` → `In
   Review`. **Stepper** (`IssueView.steps`, sempre 4: `plan`, `implement`, `review`, `done`): cada
@@ -893,6 +900,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `stale` (o banco não muda). `run_tests` fica fora de custo e tokens (só aparece na árvore e como
     "último teste"). Tokens sempre em quatro partes + `total` e `cost_usd` (`null` sem custo
     conhecido; a soma usa só os conhecidos).
+  - **Dica de retomada (PER-71):** `status_block.retry_hint` na linha expandida e no `header` do
+    detalhe; texto pronto (`issue_view.retry_hint`), nunca `null` com `state: failed`, `null` nos
+    outros estados; sem estado (`status_block: null`) não há dica.
   - **Temporal fora:** no meio da requisição, as rotas respondem 200 com o que o SQLite tem,
     `state: null` e `temporal_available: false` (o aviso é da `/api/health`). Na subida nada muda: o
     lifespan continua exigindo o Temporal.

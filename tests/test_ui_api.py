@@ -33,6 +33,8 @@ from tests.ui_fixtures import (
 
 RUNNING = WorkflowExecutionStatus.RUNNING
 COMPLETED = WorkflowExecutionStatus.COMPLETED
+FAILED = WorkflowExecutionStatus.FAILED
+TIMED_OUT = WorkflowExecutionStatus.TIMED_OUT
 
 
 def ago(**delta) -> datetime:
@@ -411,6 +413,34 @@ class DetailTest(UiApiTestCase):
     def test_sem_banco_404(self) -> None:
         self.assertEqual(self.client().get("/api/executions/PER-1", headers=AUTH).status_code, 404)
         self.assertFalse(os.path.exists(self.db))
+
+
+class RetryHintApiTest(UiApiTestCase):
+    def seed_failed(self, execution) -> None:
+        seed(self.db,
+             issues=[issue_snapshot("a", "PER-1", "Primeira", now=ago(hours=1).isoformat())],
+             sessions=[session_record("s1", "a", recorded_at=ago(hours=1).isoformat())])
+        self.temporal = FakeVisibilityClient([execution])
+
+    def test_detalhe_e_lista_trazem_retry_hint(self) -> None:
+        self.seed_failed(fake_execution("implement-issue-a", "r1", FAILED, ago(hours=3), ago(hours=2),
+                                        stage="implement", outcome="failed"))
+        text = "Move the issue back to In Progress to retry."
+        self.assertEqual(self.get("/api/executions/PER-1")["header"]["status_block"]["retry_hint"], text)
+        (row,) = self.get("/api/executions")["items"]
+        self.assertEqual(row["status_block"]["retry_hint"], text)
+
+    def test_detalhe_etapa_desconhecida(self) -> None:
+        self.seed_failed(fake_execution("plan-issue-a", "r1", TIMED_OUT, ago(hours=3), ago(hours=2)))
+        header = self.get("/api/executions/PER-1")["header"]
+        self.assertEqual(header["state"], "failed")
+        self.assertEqual(header["status_block"]["retry_hint"], "Check the run in Temporal before retrying.")
+
+    def test_temporal_fora_sem_retry_hint(self) -> None:
+        self.seed_failed(fake_execution("implement-issue-a", "r1", FAILED, ago(hours=3), ago(hours=2),
+                                        stage="implement", outcome="failed"))
+        self.temporal = FakeVisibilityClient(error=rpc_error())
+        self.assertIsNone(self.get("/api/executions/PER-1")["header"]["status_block"])
 
 
 def log_line(i: int) -> str:

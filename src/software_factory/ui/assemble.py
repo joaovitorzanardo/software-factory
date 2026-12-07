@@ -13,6 +13,7 @@ from software_factory.orchestration.issue_view import (
     STEP_NOT_STARTED,
     IssueView,
     derive_issue_view,
+    retry_hint,
 )
 from software_factory.orchestration.review_workflow import MAX_REVIEW_ROUNDS
 from software_factory.orchestration.sessions import MAX_FIX_ATTEMPTS
@@ -220,6 +221,7 @@ def _status_block(view: IssueView | None) -> dict | None:
         "outcome": view.outcome or None,
         "activity": (view.activity or None) if view.state in _ACTIVE_STATES else None,
         "temporal_status": view.temporal_status,
+        "retry_hint": retry_hint(view),
     }
 
 
