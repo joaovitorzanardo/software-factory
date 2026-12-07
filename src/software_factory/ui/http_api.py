@@ -2,7 +2,7 @@
 
 Rotas `def` rodam no threadpool (SQLite); as que falam com o Temporal são `async` e levam o SQLite
 para `asyncio.to_thread`. O client do Temporal é lido de `request.app.state.temporal` a cada
-requisição, porque o lifespan o cria depois de `create_app`.
+requisição, porque o lifespan o cria depois de `create_private_app`.
 """
 
 import asyncio

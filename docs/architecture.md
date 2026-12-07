@@ -163,10 +163,10 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 ```
 src/software_factory/
   __init__.py         # __version__
-  __main__.py         # entrypoint (script `software-factory`): carrega .env e sobe o uvicorn
-  api.py              # create_app(): FastAPI com /health e routers (+ /api/providers e a API de leitura da UI em /api, com FACTORY_API_TOKEN)
+  __main__.py         # entrypoint (script `software-factory`): carrega .env, conecta o Temporal uma vez e sobe dois uvicorn no mesmo loop (`run_servers`)
+  api.py              # create_app(): app público (túnel) com /webhooks/linear e /health; create_private_app(): app privado (UI_PORT, só local) com todo /api/* (providers, UI, sessão)
   config.py           # Settings (webhook + API de provedores) e FactorySettings (worker) lidas de env
-  http_auth.py        # PER-29: bearer_dependency(token), o Bearer comum de /api/providers e da API da UI
+  http_auth.py        # PER-30: auth_dependency(token) (Bearer ou cookie factory_session) e build_session_router (/api/session)
   storage.py          # connect(path): SQLite com WAL e timeout=30, usado pelo token_store e pelo config_store; connect_readonly(path): mode=ro, DatabaseMissing se o banco não existe
   ui/                 # PER-29: API de leitura da UI (GET /api/...), só leitura
     reads.py          # consultas SQL por connect_readonly (issues, uso, eventos, testes, sessões, janela); tolera banco/tabela/coluna ausente
@@ -604,7 +604,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   pode ter rodado no fallback. **Deploy PER-41:** muda a sequência do `_with_interruptions` (activity
   nova depois de um limite) e o `PlanIssueWorkflow` passa a usar `_create_sandbox`: drenar antes, sem
   nenhum `plan-issue-*`, `implement-issue-*` ou `review-issue-*` rodando (sem `workflow.patched`).
-- **API de provedores (PER-42):** `providers/http_api.py` monta em `create_app` o router
+- **API de provedores (PER-42):** `providers/http_api.py` monta em `create_private_app` o router
   `/api/providers` só quando `FACTORY_API_TOKEN` (32+ caracteres; comparada com
   `hmac.compare_digest`) está definida; sem ela as rotas não existem (404). Rotas: `GET` (config +
   cada provedor), `PUT /config`, `PUT|DELETE /{id}/credential` e `POST /{id}/test`. Usa o mesmo
@@ -858,9 +858,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   **Deploy PER-27:** upserts novos em `plan-`, `implement-` e `review-issue-*` (comandos novos na
   sequência) e signal novo enviado por `pause-`/`cancel-issue-*`: deploy sem nenhum deles rodando.
   Workflows de antes do deploy aparecem como `legacy`.
-- **API de leitura da UI (PER-29, parte 1):** pacote `ui/`, montado em `create_app` com
-  `FACTORY_API_TOKEN` (mesmo Bearer da `/api/providers`, pelo `http_auth.bearer_dependency`; sem token
-  as rotas não existem). Só `GET`, sem efeito colateral: o SQLite é lido por `connect_readonly` (os
+- **API de leitura da UI (PER-29, parte 1):** pacote `ui/`, montado em `create_private_app` com
+  `FACTORY_API_TOKEN` (Bearer ou cookie `factory_session`, pelo `http_auth.auth_dependency`; sem token
+  o app privado não sobe e as rotas não existem). Só `GET`, sem efeito colateral: o SQLite é lido por `connect_readonly` (os
   stores de escrita criam tabela no construtor e não são usados), e banco, tabela ou coluna ausente
   (banco antigo) viram "sem dados" (listas vazias e zeros; detalhe e sessão respondem 404).
   - **Rotas:** `/api/header` (janela de 5h do Claude: `utilization`, `resets_at`, `alert` ≥ 0,8),
@@ -897,12 +897,12 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     linhas); o bruto (`raw_path`) nunca. Caminho fora do `FACTORY_LOG_DIR` → 404; arquivo apagado →
     `lines: []`, `done: true`. Sessão encerrada ou `stale` cujo `.jsonl` nunca virou `.gz` também
     termina (`done: true` quando a página não veio cheia), senão o front faria polling para sempre. `.gz`
-    truncado ou corrompido dá `lines: []`, `done: true` (e o download manda o que deu para ler). O download é `application/x-ndjson` (descomprimido se `.gz`) com o
-    mesmo Bearer: até a PER-30 trazer o login com cookie, o front baixa com `fetch` + blob (nada de
+    truncado ou corrompido dá `lines: []`, `done: true` (e o download manda o que deu para ler). O download é `application/x-ndjson` (descomprimido se `.gz`) com
+    Bearer ou cookie de sessão (PER-30); o front baixa com `fetch` + blob (nada de
     token na query string). Links do Temporal UI usam `TEMPORAL_UI_URL` e o namespace do client.
   - **Sem deploy coordenado:** nenhum workflow ou activity mudou.
-- **API de leitura da UI (PER-29, parte 2): Projects:** `ui/projects_api.py`, montado em `create_app`
-  logo depois do router da parte 1 (mesmo Bearer, mesmo `UiBackend`, mesmo `collect`). Só `GET`.
+- **API de leitura da UI (PER-29, parte 2): Projects:** `ui/projects_api.py`, montado em `create_private_app`
+  logo depois do router da parte 1 (mesma autenticação, mesmo `UiBackend`, mesmo `collect`). Só `GET`.
   - **Rotas:** `/api/projects?q=&state=&type=&period=&from=&to=` (cards; `q` é trecho do nome sem
     diferenciar maiúsculas, `state` repetível, parâmetro inválido → 422) e
     `/api/projects/{project_id}?period=&from=&to=` (detalhe; projeto fora da tabela `projects` → 404).
@@ -935,7 +935,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     erro GraphQL: 200 com `available: false`, `reason: "unavailable"`. Nada é gravado.
   - **Sem deploy coordenado:** nenhum workflow ou activity mudou.
 - **API de leitura da UI (PER-29, parte 3: Usage):** `ui/usage_http.py`, router próprio montado em
-  `create_app` logo depois do da parte 2, com o mesmo `UiBackend` e o mesmo Bearer. Só lê o SQLite
+  `create_private_app` logo depois do da parte 2, com o mesmo `UiBackend` e a mesma autenticação. Só lê o SQLite
   (`reads.readonly`, uma conexão por requisição) e não fala com o Temporal.
   - **Rotas:** `/api/usage` (`period`, `cards` com `cost`, `cost_per_merged_issue`, `cost_per_issue`
     e a `window` de 5h do Claude igual à do `/api/header`; `by_project` com as etapas e o `share`;
@@ -1074,6 +1074,48 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   visibility. Dev server em memória reiniciado → runs falhos voltam a rodar. A varredura cobre todos
   os times que a `LINEAR_API_KEY` enxerga.
 
+
+## Dois apps, uma autenticação (PER-30)
+
+O processo `software-factory` (`__main__.py`) conecta o Temporal uma vez e sobe dois servidores uvicorn
+no mesmo loop (`run_servers`), com o mesmo cliente em `app.state.temporal`:
+
+- **Público** (`api.create_app`, `HOST:PORT`, default `0.0.0.0:8000`): só `/webhooks/linear` e `/health`.
+  É o único que o túnel ngrok encaminha; `/api/*` dá 404 aqui. O `lifespan` dele dispara a reconciliação.
+- **Privado** (`api.create_private_app`, `UI_HOST:UI_PORT`, default `127.0.0.1:8001`): todo `/api/*`
+  (`/api/providers`, a API de leitura da UI e `/api/session`). Só sobe com `FACTORY_API_TOKEN`; sem ela
+  o processo loga `FACTORY_API_TOKEN ausente: API privada desligada` e sobe só o público.
+  `UI_PORT == PORT` impede a subida (`RuntimeError`). No compose, a 8001 é publicada só em `127.0.0.1`.
+
+`run_servers` para os dois quando um sai (sinal, fim do `serve()` ou exceção; a exceção é propagada).
+Os sinais SIGINT/SIGTERM são capturados uma vez por `serve()` (o `capture_signals` do uvicorn é
+desligado nos dois servidores), porque o encadeamento de handlers do uvicorn reemite o sinal e
+cancelaria o loop no meio do desligamento do outro servidor. Um segundo sinal força a saída.
+
+**Autenticação** (`http_auth.py`): `auth_dependency(token)` aceita `Authorization: Bearer <token>` ou o
+cookie `factory_session` (HMAC do token, validade de 30 dias; trocar o token invalida as sessões). O
+cookie é `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age` de 30 dias e **sem `Secure`**, porque o app
+privado é HTTP local. `POST /api/session` (`{"token": ...}`) cria a sessão, `GET` consulta e `DELETE`
+encerra. Método inseguro (`POST`, `PUT`, `PATCH`, `DELETE`) autenticado por cookie exige o cabeçalho
+`X-Factory-UI: 1` (anti-CSRF); com Bearer não. Corpo inválido no login dá 400 com mensagem fixa e o
+token nunca é ecoado. Sem credencial válida: 401 com `WWW-Authenticate: Bearer`.
+
+Não muda workflow nem activity: sem restrição de deploy.
+
+### Contrato para a PER-53 (router de ações)
+
+- **Onde montar:** em `create_private_app`, com `app.include_router(build_actions_router(settings.api_token, ...))`.
+  Nunca em `create_app`, o app do túnel. Há um teste que garante que o app público não serve `/api/*`; a
+  PER-53 acrescenta a rota dela a esse teste.
+- **Como proteger:** `APIRouter(prefix="/api", dependencies=[Depends(auth_dependency(token))])`, o mesmo
+  padrão dos routers atuais (`auth_dependency(token: str) -> Callable[[Request], None]`, em `http_auth`).
+- **O que a dependência garante:** Bearer válido ou cookie `factory_session` válido e não expirado. Sem
+  credencial, 401 com `WWW-Authenticate: Bearer`; `POST` por cookie sem `X-Factory-UI: 1`, 403. O front
+  manda o cabeçalho em toda ação; `curl` com Bearer não precisa.
+- **Estado do app:** `request.app.state.temporal` (cliente compartilhado), `request.app.state.settings`
+  e `request.app.state.webhook_store` existem no app privado, como no público.
+- **Testes:** `create_private_app(Settings(linear_webhook_secret="s", api_token=TOKEN, ...), temporal_client=fake)`
+  e `AUTH = {"Authorization": f"Bearer {TOKEN}"}`, como os testes atuais.
 
 ## Sign-in dos provedores (PER-43)
 
