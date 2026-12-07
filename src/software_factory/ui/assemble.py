@@ -341,6 +341,7 @@ def _node_json(node: dict, now: datetime) -> dict:
     else:
         tokens = node.get("tokens")
         data["tokens"] = tokens_json(tokens, node.get("cost_usd")) if tokens is not None else None
+        data["auth_kind"] = node.get("auth_kind")
     return data
 
 

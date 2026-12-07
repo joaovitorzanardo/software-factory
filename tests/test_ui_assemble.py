@@ -250,6 +250,17 @@ def node(key: str, run_id: str = "r1", stage: str = "implement", start: datetime
 
 
 class RunTreeTest(unittest.TestCase):
+    def test_no_de_sessao_expoe_auth_kind(self) -> None:
+        tests = [{"key": "t1", "stage": "implement", "workflow_id": "implement-issue-a", "run_id": "r1",
+                  "activity": "run_tests", "kind": "run_tests", "started_at": at(1).isoformat(),
+                  "finished_at": at(0.5).isoformat(), "status": "failed", "exit_code": 1,
+                  "failing_count": 3, "failure_summary": "s", "has_log": False}]
+        tree = run_tree([], [node("s1", auth_kind="api_key"), node("s2", start=at(1.5))], tests, NOW)
+        by_key = {s["key"]: s for s in tree[0]["runs"][0]["sessions"]}
+        self.assertEqual(by_key["s1"]["auth_kind"], "api_key")
+        self.assertIsNone(by_key["s2"]["auth_kind"])
+        self.assertNotIn("auth_kind", by_key["t1"])
+
     def test_run_tree_numera_tentativas(self) -> None:
         runs = [
             issue_run("a", "implement", run_id="r2", start=at(2)),

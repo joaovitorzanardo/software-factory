@@ -1,3 +1,4 @@
+import dataclasses
 import gzip
 import hashlib
 import json
@@ -440,6 +441,11 @@ class SessionTest(UiApiTestCase):
                               finished_at=finished, log_path=path, raw_path="/segredo/raw.jsonl",
                               activity="implement_issue")],
         )
+
+    def test_cabecalho_auth_kind(self) -> None:
+        seed(self.db, issues=[issue_snapshot("a", "PER-1", "Primeira")],
+             sessions=[dataclasses.replace(session_record("s-key", "a"), auth_kind="subscription")])
+        self.assertEqual(self.get("/api/sessions/s-key")["auth_kind"], "subscription")
 
     def test_cabecalho(self) -> None:
         self.seed_session()
