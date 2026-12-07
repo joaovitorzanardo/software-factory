@@ -2,13 +2,16 @@ import unittest
 from datetime import UTC, datetime, timedelta
 
 from software_factory.orchestration.token_usage import TokenCounts
+from software_factory.ui.reads import IssueRow
 from software_factory.ui.usage_reads import UsageSession
 from software_factory.ui.usage_texts import (
     STRAIGHT_PATH,
     drivers,
     money,
+    notes,
     percent,
     stage_name,
+    summary,
     with_drivers,
 )
 
@@ -143,6 +146,108 @@ class DriversTest(unittest.TestCase):
             ["Sensitive file change needed confirmation before merge"],
         )
         self.assertNotIn("drivers", rows[0])
+
+
+ISSUES = {
+    "a": IssueRow("a", "PER-1", "A", project_id="p1", project_name="Atlas"),
+    "b": IssueRow("b", "PER-2", "B", project_id="p2", project_name="Commerce"),
+    "c": IssueRow("c", "PER-3", "C", project_id="p2", project_name="Commerce"),
+}
+
+FIX_LOOP = [
+    us("a3", "a", "implement", 3.0, activity="implement_fix"),
+    us("a4", "a", "implement", 2.0, activity="analyze_failure"),
+]
+SUMMARY_SESSIONS = [
+    us("a1", "a", "plan", 1.0, activity="plan_issue"),
+    us("a2", "a", "implement", 2.0, activity="implement_plan"),
+    *FIX_LOOP,
+    us("b1", "b", "review", 1.0, activity="review_lens"),
+    us("c1", "c", "implement", 1.0, activity="implement_plan"),
+]
+CACHE_NOTE = (
+    "Cache reads are most of the tokens but the cheapest kind, so stages are ranked by cost,"
+    " not by token volume."
+)
+
+
+class SummaryTest(unittest.TestCase):
+    def test_summary_completo(self) -> None:
+        self.assertEqual(
+            summary(SUMMARY_SESSIONS, ISSUES),
+            "Implementation takes 80% of the estimated cost, and the red-test fix loop alone"
+            " $5.00 (50%). Atlas is the most expensive project at 80%."
+            " PER-1 cost $8.00, 8.0× the median issue.",
+        )
+
+    def test_summary_sem_fix_loop(self) -> None:
+        sessions = [s for s in SUMMARY_SESSIONS if s not in FIX_LOOP]
+        text = summary(sessions, ISSUES)
+        self.assertTrue(text.startswith("Implementation takes 60% of the estimated cost. "), text)
+        self.assertNotIn("fix loop", text)
+
+    def test_summary_um_projeto(self) -> None:
+        sessions = [s for s in SUMMARY_SESSIONS if s.issue_id != "a"]
+        self.assertNotIn("most expensive project", summary(sessions, ISSUES))
+
+    def test_summary_sem_outlier(self) -> None:
+        sessions = [us(i, i, "implement", 1.0, activity="implement_plan") for i in "abc"]
+        self.assertNotIn("the median issue", summary(sessions, ISSUES))
+
+    def test_summary_issue_sem_backfill(self) -> None:
+        sessions = [
+            us("x1", "x", "implement", 9.0, activity="implement_plan"),
+            us("b1", "b", "implement", 1.0, activity="implement_plan"),
+            us("c1", "c", "implement", 1.0, activity="implement_plan"),
+        ]
+        text = summary(sessions, ISSUES)
+        self.assertTrue(text.endswith("x cost $9.00, 9.0× the median issue."), text)
+        self.assertNotIn("most expensive project", text)
+        self.assertNotIn("None", text)
+
+    def test_summary_vazio(self) -> None:
+        self.assertIsNone(summary([], {}))
+
+    def test_summary_sem_custo(self) -> None:
+        sessions = [us("a1", "a", "implement", None), us("b1", "b", "review", None)]
+        self.assertIsNone(summary(sessions, ISSUES))
+
+
+class NotesTest(unittest.TestCase):
+    def by_kind(self, fix: float, first: float | None) -> str | None:
+        sessions = [
+            us("f1", "a", "implement", fix / 2, activity="analyze_failure"),
+            us("f2", "a", "implement", fix / 2, activity="implement_fix"),
+        ]
+        if first is not None:
+            sessions.append(us("p", "a", "implement", first, activity="implement_plan"))
+        return notes(sessions)["by_kind"]
+
+    def test_nota_fix_loop(self) -> None:
+        self.assertEqual(
+            notes(SUMMARY_SESSIONS)["by_kind"],
+            "Fix loop (analyze_failure + implement_fix) costs $5.00 across 2 sessions,"
+            " more than the first implementation pass.",
+        )
+        self.assertTrue(
+            self.by_kind(2.4, 3.0).endswith(", nearly as much as the first implementation pass.")
+        )
+        self.assertTrue(self.by_kind(1.5, 3.0).endswith(", 50% of the first implementation pass."))
+        self.assertEqual(
+            self.by_kind(1.5, None),
+            "Fix loop (analyze_failure + implement_fix) costs $1.50 across 2 sessions.",
+        )
+        plain = [s for s in SUMMARY_SESSIONS if s not in FIX_LOOP]
+        self.assertIsNone(notes(plain)["by_kind"])
+
+    def test_nota_cache(self) -> None:
+        heavy = [us("a", "a", "implement", 1.0, tokens=TokenCounts(1, 1, 1, 10))]
+        self.assertEqual(notes(heavy)["token_mix"], CACHE_NOTE)
+        light = [us("a", "a", "implement", 1.0, tokens=TokenCounts(1, 2, 3, 4))]
+        self.assertIsNone(notes(light)["token_mix"])
+
+    def test_notas_vazias(self) -> None:
+        self.assertEqual(notes([]), {"by_kind": None, "token_mix": None})
 
 
 if __name__ == "__main__":

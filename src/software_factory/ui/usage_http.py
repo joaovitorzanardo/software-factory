@@ -37,7 +37,7 @@ from software_factory.ui.usage_reads import (
     review_rounds_between,
     total_costs,
 )
-from software_factory.ui.usage_texts import with_drivers
+from software_factory.ui.usage_texts import notes, summary, with_drivers
 
 
 @dataclass
@@ -108,6 +108,8 @@ def build_usage_router(token: str, backend: UiBackend) -> APIRouter:
             "by_kind": by_kind(chosen),
             "token_mix": token_mix(chosen),
             "options": options(data.sessions, data.issues),
+            "summary": summary(chosen, data.issues),
+            "notes": notes(chosen),
         }
 
     @router.get("/usage/issues")
