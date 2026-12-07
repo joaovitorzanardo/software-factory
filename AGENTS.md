@@ -28,6 +28,14 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 | Spike do Codex CLI | `docs/codex-cli-spike.md` |
 | Planos e specs | `docs/superpowers/plans/`, `docs/superpowers/specs/` |
 
+## Stack definida
+- Front: SPA React + Vite (TypeScript). O `vite build` gera estáticos servidos pelo FastAPI (`StaticFiles` + fallback para `index.html`) no app privado, nunca no túnel público; em dev o Vite faz proxy de `/api` para o uvicorn.
+- O front só fala com `/api/*`; nada de SQLite, Temporal ou Linear direto do browser.
+- Ao vivo: polling. Log pelo cursor de `GET /api/sessions/{key}/log?cursor=` (`next_cursor`, `done`); listas e detalhe recarregam em intervalo fixo enquanto houver issue rodando. Sem SSE/WebSocket.
+- Gráficos: componentes próprios em CSS/SVG (barra horizontal, barra empilhada, sparkline) com a paleta do DS; sem biblioteca de gráficos.
+- Textos derivados (Usage, dica de retomada do Failed) vêm prontos da API; o front não monta regra de negócio.
+- Decisões e pendências do mock: `docs/superpowers/specs/2026-12-07-per-31-stack-do-front-design.md`.
+
 ## Temporal
 - Workflows determinísticos: sem I/O, rede, `datetime.now()`, `random` ou threads; use `workflow.now()`/`workflow.random()`.
 - Todo efeito externo (Linear, GitHub, E2B, Claude/Codex) fica em activity, com timeout e retry policy explícitos.
