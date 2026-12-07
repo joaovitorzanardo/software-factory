@@ -75,12 +75,14 @@ def _stage_costs(sessions: list[UsageSession]) -> dict[str, float | None]:
 
 
 def _dominant_stage(sessions: list[UsageSession]) -> str | None:
+    """Só etapas com custo conhecido contam: etapa só com sessões Codex (custo `None`) não vale
+    como segunda etapa."""
     total = sum_cost(sessions)[1]
-    costs = _stage_costs(sessions)
+    costs = {stage: cost for stage, cost in _stage_costs(sessions).items() if cost is not None}
     if not total or len(costs) < 2:
         return None
-    stage, cost = max(costs.items(), key=lambda item: item[1] or 0)
-    share = (cost or 0) / total
+    stage, cost = max(costs.items(), key=lambda item: item[1])
+    share = cost / total
     if share < DOMINANT_STAGE_SHARE:
         return None
     return f"{stage_name(stage)} took {percent(share)} of the cost"

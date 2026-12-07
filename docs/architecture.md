@@ -968,7 +968,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `MAX_REVIEW_ROUNDS` ou ≥ 2); `implement_review_fix`; pergunta `sensitive_merge`; conflito
     (sessão `resolve_conflicts`, senão pergunta `merge_conflict`); pergunta `fix_limit`
     (`MAX_FIX_ATTEMPTS`); demais perguntas (inclusive `reason` nulo); sem nenhuma dessas, "Straight
-    path" primeiro; depois etapa com ≥ 60% do custo da issue (≥ 2 etapas) e pouco reuso de cache
+    path" primeiro; depois etapa com ≥ 60% do custo da issue (≥ 2 etapas com custo conhecido) e pouco reuso de cache
     (< 50% da entrada vindo de `cache_read`). Tipos de sessão por `activity` ou `session_kind`; o
     `reason` vem de `usage_reads.question_reasons_between`. `summary`: etapa mais cara e o fix loop
     (`analyze_failure` + `implement_fix`), projeto mais caro (com ≥ 2 projetos conhecidos) e issue

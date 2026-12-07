@@ -114,6 +114,14 @@ class DriversTest(unittest.TestCase):
         ]
         self.assertFalse(has(drivers(even, 0, []), "took"))
 
+    def test_driver_etapa_sem_custo_nao_conta(self) -> None:
+        # Plan no Codex (custo desconhecido) + implement no Claude: só uma etapa com custo.
+        sessions = [
+            us("p", "a", "plan", None, activity="plan_issue"),
+            us("i", "a", "implement", 9.0, activity="implement_plan"),
+        ]
+        self.assertFalse(has(drivers(sessions, 0, []), "took"))
+
     def test_driver_cache(self) -> None:
         low = [us("i", "a", "implement", 1.0, tokens=TokenCounts(8, 1, 1, 1))]
         self.assertIn("Low cache reuse (10% of input read from cache)", drivers(low, 0, []))
