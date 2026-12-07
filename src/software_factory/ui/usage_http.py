@@ -32,10 +32,12 @@ from software_factory.ui.usage_reads import (
     UsageSession,
     load_sessions,
     merged_between,
+    question_reasons_between,
     questions_between,
     review_rounds_between,
     total_costs,
 )
+from software_factory.ui.usage_texts import with_drivers
 
 
 @dataclass
@@ -48,6 +50,7 @@ class _Snapshot:
     totals: dict[str, float | None]
     rounds: dict[str, int] | None
     questions: dict[str, int]
+    reasons: dict[str, list[str | None]]
     window: dict | None
 
 
@@ -82,6 +85,7 @@ def build_usage_router(token: str, backend: UiBackend) -> APIRouter:
                 totals=total_costs(conn, merged),
                 rounds=review_rounds_between(conn, start, end),
                 questions=questions_between(conn, start, end),
+                reasons=question_reasons_between(conn, start, end),
                 window=_window(reads.latest_window(conn, "claude", now)),
             )
 
@@ -122,7 +126,7 @@ def build_usage_router(token: str, backend: UiBackend) -> APIRouter:
         rows = issue_rows(chosen, data.issues, data.rounds, data.questions)
         offset = (page - 1) * page_size
         return {
-            "items": rows[offset : offset + page_size],
+            "items": with_drivers(rows[offset : offset + page_size], chosen, data.reasons),
             "total": len(rows),
             "page": page,
             "page_size": page_size,

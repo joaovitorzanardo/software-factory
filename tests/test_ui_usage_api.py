@@ -180,6 +180,24 @@ class IssuesTest(UsageApiTestCase):
         body = self.get("/api/usage/issues")
         self.assertEqual([item["identifier"] for item in body["items"]], ["PER-1", "PER-2", "PER-3"])
 
+    def test_issues_drivers(self) -> None:
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1")],
+            sessions=[
+                session_record("a1", "a", activity="implement_fix", recorded_at=ago(days=1)),
+                session_record("a2", "a", activity="implement_fix", recorded_at=ago(days=1)),
+            ],
+            events=[
+                question_event("q1", "a", created_at=ago(days=1), reason="sensitive_merge"),
+            ],
+        )
+        body = self.get("/api/usage/issues")
+        self.assertEqual(
+            body["items"][0]["drivers"],
+            ["2 red-test fix attempts", "Sensitive file change needed confirmation before merge"],
+        )
+
 
 class ParamsTest(UsageApiTestCase):
     def test_parametros_invalidos(self) -> None:
