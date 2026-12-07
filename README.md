@@ -299,7 +299,7 @@ temporal workflow list --query 'FactoryWaiting = true'
 | `CODEX_MODELS` | worker, CLI, webhook | opcional: o mesmo para o Codex; tipo fora do mapa usa `CODEX_MODEL`. Modelo sem preço em `codex_stream.PRICES_USD_PER_MTOK` gera aviso na subida do worker e fica sem custo na tela Usage |
 | `GITHUB_APP_ID` | worker | id do GitHub App (ver "GitHub App") |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | worker | caminho do arquivo `.pem` com a private key do GitHub App |
-| `LINEAR_API_KEY` | worker, webhook | personal API key do Linear, com escrita em issues (muda o status); na `api`, opcional: liga o Up next da API da UI (só leitura) |
+| `LINEAR_API_KEY` | worker, webhook | personal API key do Linear, com escrita em issues (muda o status); na `api`, opcional: liga o Up next (leitura) e as ações pela UI (escrita: comentários e status) |
 | `SMTP_HOST` | worker | opcional: servidor SMTP do aviso de uso (ex.: `smtp.gmail.com`); sem ele o aviso fica desligado |
 | `SMTP_PORT` | worker | porta SMTP com STARTTLS (default `587`) |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | worker | login SMTP (no Gmail, senha de app; exige 2FA); obrigatórias com `SMTP_HOST` |
@@ -471,6 +471,34 @@ curl -X DELETE -H "$H" localhost:8001/api/providers/codex/signin/<signin_id>   #
 O estado é `pending`, `connected` (com `provider`: conta e plano), `expired`, `denied` ou `failed`.
 O token do Claude dura cerca de 1 ano e a data aparece em `expires_at`; o do Codex é renovado pelo
 worker. Para colar um token ou `auth.json` direto, use `PUT /api/providers/{id}/credential`.
+
+### Ações pela UI
+
+Com `LINEAR_API_KEY` na `api`, o app privado aceita ações que escrevem **só no Linear**; nenhuma sinaliza
+o Temporal, e o webhook devolve o reply ao workflow pelo caminho de sempre. `{ref}` é o identifier
+(`PER-1`) ou o `issue_id`.
+
+| Rota | Corpo | 200 | Recusas |
+|---|---|---|---|
+| `POST /api/executions/{ref}/answer` | `{"text": "..."}` (1 a 10000 caracteres após `strip()`) | `{"status": "posted" \| "already_posted", "comment_id"}` | 404 issue; 409 sem pergunta aberta, workflow parado ou pergunta de merge sensível; 422 corpo |
+| `POST /api/executions/{ref}/stop` | nenhum | `{"status": "paused" \| "already_paused"}` | 404 issue; 409 sem execução rodando ou status `Paused` inexistente no time |
+| `POST /api/executions/{ref}/approve-merge` | `{"sha": "<sha completo>"}` | `{"status": "posted" \| "already_posted", "comment_id", "sha"}` | 404 issue; 409 sem pergunta de merge sensível aberta, workflow parado ou sha diferente do perguntado; 422 corpo |
+
+O reply entra no thread da pergunta aberta mais recente (a de um workflow ainda `running`) com um id
+determinístico: repetir a chamada devolve `already_posted` sem comentar de novo. O texto termina com o rodapé
+"Enviado pela UI da software-factory.". Sem `LINEAR_API_KEY` ou com o Temporal fora: 503; falha do Linear: 502
+(`"Linear: <mensagem>"`).
+
+`stop` move a issue para `Paused` (PER-36): o webhook dispara o `PauseIssueWorkflow`, que para as etapas e comenta
+na issue. A branch `factory/<ID>` e a PR ficam; para retomar, volte a issue para `To Do`. O status `Paused`
+precisa existir no time (senão 409, sem consultar o Temporal).
+
+```bash
+H="Authorization: Bearer $FACTORY_API_TOKEN"
+curl -X POST -H "$H" -d '{"text": "use o caminho A"}' localhost:8001/api/executions/PER-1/answer
+curl -X POST -H "$H" -d '{"sha": "<sha da pergunta>"}' localhost:8001/api/executions/PER-1/approve-merge
+curl -X POST -H "$H" localhost:8001/api/executions/PER-1/stop
+```
 
 O túnel ngrok só encaminha a porta `8000` (`/webhooks/linear` e `/health`). Todo `/api/*` vive no app
 privado da `UI_PORT` (default `127.0.0.1:8001`), que o túnel não alcança; no app público essas rotas dão 404 (PER-30).
