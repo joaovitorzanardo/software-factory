@@ -156,6 +156,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   `log_dir`. Serve também ao `.raw.jsonl`. Na `api`, `Settings.log_dir` vem de `FACTORY_LOG_DIR` com o mesmo
   default do worker (`config.default_log_dir`). A API dos logs fica para a PER-29; retenção não existe (sem
   limpeza).
+- **Front (PER-31):** SPA React + Vite servido como estático pelo FastAPI no app privado; consome só `/api/*`, com polling (cursor no log) e gráficos em CSS/SVG. Detalhes em `AGENTS.md` › Stack definida.
 
 
 ## Estrutura
