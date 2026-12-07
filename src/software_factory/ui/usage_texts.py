@@ -192,7 +192,11 @@ def summary(sessions: list[UsageSession], issues: dict[str, IssueRow]) -> str | 
     total = sum_cost(sessions)[1]
     if not total:
         return None
-    parts = [_top_stage(sessions, total), _top_project(sessions, issues), _outlier(sessions, issues)]
+    parts = [
+        _top_stage(sessions, total),
+        _top_project(sessions, issues),
+        _outlier(sessions, issues),
+    ]
     return " ".join(part for part in parts if part)
 
 
