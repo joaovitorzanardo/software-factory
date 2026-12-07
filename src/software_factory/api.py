@@ -10,10 +10,12 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 from software_factory import __version__
 from software_factory.config import Settings
 from software_factory.http_auth import build_session_router
+from software_factory.linear.client import LinearClient
 from software_factory.linear.webhook import router as linear_router
 from software_factory.orchestration.models import ReconcileInput
 from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.providers.http_api import ProvidersBackend, build_router
+from software_factory.ui.actions_api import build_actions_router
 from software_factory.ui.http_api import UiBackend
 from software_factory.ui.http_api import build_router as build_ui_router
 from software_factory.ui.projects_api import UpNext, build_projects_router
@@ -84,6 +86,7 @@ def create_private_app(
     providers_backend: ProvidersBackend | None = None,
     webhook_store: WebhookStore | None = None,
     ui_backend: UiBackend | None = None,
+    linear_client: LinearClient | None = None,
 ) -> FastAPI:
     """App privado (só local): sessão, `/api/*` da UI e dos provedores; sem webhook nem reconciliação."""
     token = settings.api_token
@@ -120,4 +123,7 @@ def create_private_app(
     app.include_router(build_ui_router(token, ui_backend))
     app.include_router(build_projects_router(token, ui_backend, UpNext.from_settings(settings)))
     app.include_router(build_usage_router(token, ui_backend))
+    if linear_client is None and settings.linear_api_key:
+        linear_client = LinearClient(settings.linear_api_key)
+    app.include_router(build_actions_router(token, ui_backend, linear_client))
     return app

@@ -193,6 +193,7 @@ def question_event(
     text: str = "Qual caminho?",
     files: tuple[str, ...] = (),
     question_key: str | None = None,
+    sha: str | None = None,
 ) -> ExecutionEvent:
     return ExecutionEvent(
         key=key,
@@ -208,6 +209,7 @@ def question_event(
         expires_at=None,
         files=files,
         question_key=question_key,
+        sha=sha,
     )
 
 
