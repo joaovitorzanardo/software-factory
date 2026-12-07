@@ -32,7 +32,7 @@ from software_factory.orchestration.review_activities import (
     TRIAGE_ACCESS,
     TRIAGE_PROMPT_PATH,
 )
-from software_factory.providers.base import SessionKind, Tool, no_tools, read_only, write
+from software_factory.providers.base import AuthKind, SessionKind, Tool, no_tools, read_only, write
 from software_factory.providers.codex import CODEX_HOME, SKILLS_DIR, CodexProvider
 from software_factory.providers.codex_auth import CodexAuthFile
 from software_factory.providers import codex_stream
@@ -166,6 +166,12 @@ class TestCredentials(unittest.TestCase):
             p = provider(api_key=None, auth=CodexAuthFile(Path(d) / "auth.json"))
             self.assertEqual(p.sandbox_env(), {"CODEX_HOME": CODEX_HOME})
             self.assertEqual(p.secret_values(), ())
+
+    def test_auth_kind_from_credential(self) -> None:
+        self.assertEqual(provider(api_key="k").auth_kind, AuthKind.API_KEY)
+        with TemporaryDirectory() as d:
+            p = provider(api_key=None, auth=CodexAuthFile(Path(d) / "auth.json"))
+            self.assertEqual(p.auth_kind, AuthKind.SUBSCRIPTION)
 
     def test_secret_values_skip_codex_home(self) -> None:
         self.assertEqual(provider().secret_values(), ("k",))

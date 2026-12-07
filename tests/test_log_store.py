@@ -124,7 +124,6 @@ class LogStoreTest(unittest.TestCase):
                     finally:
                         conn.close()
                     self.assertEqual(version, SCHEMA_VERSION)
-                    self.assertEqual(version, 4)
                     self.assertTrue({"sessions", "session_logs", "test_runs"} <= tables)
 
 

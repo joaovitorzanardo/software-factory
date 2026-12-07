@@ -11,6 +11,7 @@ from software_factory.orchestration.models import SessionResult
 from software_factory.providers import codex_stream
 from software_factory.providers.base import (
     Access,
+    AuthKind,
     SessionKind,
     SessionMeter,
     Tool,
@@ -63,6 +64,11 @@ class CodexProvider:
         self.repo_dir = repo_dir
         self._api_key = api_key
         self._auth = auth
+
+    @property
+    def auth_kind(self) -> AuthKind:
+        # O construtor garante exatamente um de api_key/auth (auth = conta ChatGPT).
+        return AuthKind.API_KEY if self._api_key is not None else AuthKind.SUBSCRIPTION
 
     def sandbox_env(self) -> dict[str, str]:
         env = {"CODEX_HOME": CODEX_HOME}

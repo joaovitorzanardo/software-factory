@@ -1611,6 +1611,64 @@ class TestSandboxActivities(unittest.IsolatedAsyncioTestCase):
             [row[0] for row in conn.execute("SELECT provider FROM sessions")], ["codex"]
         )
 
+    def stored_auth_kinds(self, store: TokenStore) -> list[str | None]:
+        conn = sqlite3.connect(store._path)
+        self.addCleanup(conn.close)
+        return [row[0] for row in conn.execute("SELECT auth_kind FROM sessions")]
+
+    async def run_claude_session(self, store: TokenStore, provider: ClaudeCodeProvider) -> SessionResult:
+        FakeSandbox.instance.commands.stdout = stream(INIT_EVENT, ASSISTANT_EVENT, RESULT_EVENT_OK)
+        activities, env = self.with_store(store, provider=provider)
+        return await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+
+    async def run_codex_session(self, store: TokenStore, provider: CodexProvider) -> None:
+        FakeSandbox.instance.commands.responses = {"codex exec": CODEX_SESSION_OK}
+        activities, env = self.with_store(store, provider=provider)
+        await env.run(activities.implement_plan, ImplementRequest("sbx-1", ISSUE, TARGET))
+
+    async def test_auth_kind_claude_api_key(self) -> None:
+        store = self.new_store()
+        await self.run_claude_session(store, ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, REPO_DIR))
+        self.assertEqual(self.stored_auth_kinds(store), ["api_key"])
+
+    async def test_auth_kind_claude_subscription(self) -> None:
+        store = self.new_store()
+        await self.run_claude_session(
+            store, ClaudeCodeProvider({"CLAUDE_CODE_OAUTH_TOKEN": "oat"}, REPO_DIR)
+        )
+        self.assertEqual(self.stored_auth_kinds(store), ["subscription"])
+
+    async def test_auth_kind_codex_api_key(self) -> None:
+        store = self.new_store()
+        await self.run_codex_session(
+            store, CodexProvider(model="gpt-6.2-sol", repo_dir=REPO_DIR, api_key="ck")
+        )
+        self.assertEqual(self.stored_auth_kinds(store), ["api_key"])
+
+    async def test_auth_kind_codex_subscription(self) -> None:
+        class FakeCodexAuth:
+            async def current_text(self) -> str:
+                return "{}"
+
+            async def write_back(self, text: str) -> None:
+                pass
+
+        store = self.new_store()
+        provider = CodexProvider(model="gpt-6.2-sol", repo_dir=REPO_DIR, auth=FakeCodexAuth())  # type: ignore[arg-type]
+        await self.run_codex_session(store, provider)
+        self.assertEqual(self.stored_auth_kinds(store), ["subscription"])
+
+    async def test_auth_kind_failure_still_records_session(self) -> None:
+        store = self.new_store()
+        with mock.patch.object(
+            ClaudeCodeProvider, "auth_kind", new_callable=mock.PropertyMock, side_effect=RuntimeError("x")
+        ):
+            result = await self.run_claude_session(
+                store, ClaudeCodeProvider({"ANTHROPIC_API_KEY": "k"}, REPO_DIR)
+            )
+        self.assertEqual(result, SessionResult("Ok."))
+        self.assertEqual(self.stored_auth_kinds(store), [None])
+
     async def test_session_record_uses_kind_model_on_codex(self) -> None:
         store = self.new_store()
         provider = CodexProvider(

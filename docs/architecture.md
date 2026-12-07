@@ -116,14 +116,17 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   config/credenciais de provedores (PER-40); arquivo em `TOKEN_USAGE_DB` (default `token_usage.db`, no
   `.gitignore`, o nome não mudou). Premissa de escrita (PER-28): o worker (e a CLI) grava a execução; a `api` grava só a config/credenciais de provedores (PER-40/PER-42) e `factory_state` (hora do último webhook). Escritas por `storage.connect` (WAL, `timeout=30`); as leituras da UI usam `storage.connect_readonly` (`mode=ro`, não cria o arquivo, banco ausente levanta `DatabaseMissing`). Tudo
   no mesmo host e volume local (no compose, o volume `token-data` já é compartilhado com o serviço `api`).
-  Schema v4 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
+  Schema v5 (`PRAGMA user_version`): coluna `provider` (default `claude`) em `sessions` e
   `session_windows` (v2), `failover_from` em `sessions` (v3, PER-41: o primário pulado por limite,
   `NULL` se a sessão rodou no primário) e, na v4 (PER-45), `session_kind` e `round` em `sessions` mais
-  as tabelas `review_rounds` e `issue_merges`; colunas adicionadas por `ALTER TABLE` em banco antigo,
+  as tabelas `review_rounds` e `issue_merges` e, na v5 (PER-72), `auth_kind` em `sessions` (`subscription`
+  ou `api_key`, da credencial do provedor usada na sessão; registro anterior fica `NULL`); colunas adicionadas por `ALTER TABLE` em banco antigo,
   tabelas por `CREATE TABLE IF NOT EXISTS`. Registro anterior à v4 fica com `session_kind`/`round`
   `NULL` (= desconhecido). O comentário de tokens rotula o
   provedor "(Codex)" e a parcela "% da sessão do Codex". **Deploy:** não há downgrade para código
   anterior ao schema v2 (o `INSERT` antigo em `session_windows` falha sem a coluna `provider`).
+  **Deploy PER-72:** só schema (coluna nova anulável, `INSERT` nomeia as colunas); nenhuma activity ou
+  workflow muda, então não precisa esperar workflows terminarem.
   **Deploy PER-40:** muda a assinatura interna das activities de sessão (sem mudar entradas/saídas) e onde
   a credencial entra no sandbox: só com nenhum `plan-`, `implement-` ou `review-issue-*` rodando. Quem usava
   `FACTORY_PROVIDER=codex`: remover a variável e rodar `software-factory-providers set-config --primary
@@ -230,7 +233,7 @@ src/software_factory/
                       # clone_branch, implement_plan, analyze_failure, implement_fix, run_tests,
                       # commit_implementation (commit de merge se há MERGE_HEAD), stop_session (encerra a IA antes do
                       # checkpoint de sessão interrompida), resolve_conflicts, kill_sandbox;
-                      # perfis plan_access/ANALYZE_ACCESS/WRITE_ACCESS; _run_session (sessão do provedor + aviso de uso + registro de tokens);
+                      # perfis plan_access/ANALYZE_ACCESS/WRITE_ACCESS; _run_session (sessão do provedor + aviso de uso + registro de tokens e `auth_kind`);
                       # _run_session_or_checkpoint (checkpoint `wip` da sessão cancelada por shutdown do worker); RESUME_NOTE
     interruptions.py  # InterruptionPolicy, INTERRUPTION_POLICIES (WORKER_DOWN, WORKER_SHUTDOWN), SessionInterruption, classify, execute_session
     usage.py          # usage_alert_workflow_id
@@ -881,7 +884,10 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `/api/executions` (`state` repetível, `type`, `period=today|week|14d|range` com `from`/`to`,
     `page`, `page_size` ≤ 100; parâmetro inválido → 422), `/api/executions/{identifier ou issue_id}`,
     `/api/search?q=`, `/api/sessions/{key}`, `/api/sessions/{key}/log?cursor=` e
-    `/api/sessions/{key}/log/download`.
+    `/api/sessions/{key}/log/download`. `/api/sessions/{key}` e os nós de sessão de IA da árvore do
+    detalhe trazem `auth_kind` (`subscription`, `api_key` ou `null` = sessão anterior à PER-72, ainda
+    rodando ou banco sem a coluna); o card "5-hour window" (PER-60) escolhe por ele entre a janela da
+    assinatura e o custo da sessão.
   - **Abordagem B (lista em memória):** o estado só existe no Temporal, então a lista lê tudo do
     período e filtra, ordena e pagina em Python (paginação e total certos, nenhum workflow muda; com
     ~5 projetos são centenas de issues). Duas consultas ao visibility: (1) quem entra:

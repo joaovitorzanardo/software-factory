@@ -44,6 +44,14 @@ class Tool(StrEnum):
     SHELL = "shell"
 
 
+class AuthKind(StrEnum):
+    """Tipo da credencial com que a sessão rodou (PER-72): assinatura (token OAuth do Claude,
+    `auth.json` da conta ChatGPT do Codex) ou API key. Vai para `sessions.auth_kind`."""
+
+    SUBSCRIPTION = "subscription"
+    API_KEY = "api_key"
+
+
 class SessionKind(StrEnum):
     """Tipo da sessão de IA: escolhe o modelo de cada provedor (PER-51) e vai para o registro
     da sessão (PER-45)."""
@@ -138,10 +146,12 @@ class AIProvider(Protocol):
     `log_formatter` devolve um formatter novo do log legível da sessão.
     `secret_values` são só os valores de credencial do `sandbox_env` (sem caminhos como o
     `CODEX_HOME`), que a redação do log troca por `[redigido]`.
+    `auth_kind` diz se a credencial é de assinatura ou API key (None = desconhecido).
     """
 
     name: str
     skills_dir: str
+    auth_kind: AuthKind | None
 
     def sandbox_env(self) -> dict[str, str]: ...
 

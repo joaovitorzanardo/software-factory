@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import sqlite3
 import tempfile
@@ -384,6 +385,40 @@ class SessionHeaderTest(ReadTestCase):
     def test_session_header_sem_banco(self) -> None:
         with readonly(self.db) as conn:
             self.assertIsNone(session_header(conn, "s1"))
+
+
+
+class AuthKindReadsTest(ReadTestCase):
+    def test_auth_kind_no_no_e_no_header(self) -> None:
+        seed(
+            self.db,
+            sessions=[
+                dataclasses.replace(session_record("s1"), auth_kind="api_key"),
+                dataclasses.replace(session_record("s2"), auth_kind="subscription"),
+                session_record("s3"),
+            ],
+            logs=[
+                session_log("s1", log_path="/l/s1.jsonl"),
+                session_log("viva", started_at="2026-12-05T11:00:00+00:00", finished_at=None),
+            ],
+        )
+        with readonly(self.db) as conn:
+            nodes = {n["key"]: n for n in session_nodes(conn, "abc")}
+            self.assertEqual(session_header(conn, "s1")["auth_kind"], "api_key")  # ramo session_logs
+            self.assertEqual(session_header(conn, "s2")["auth_kind"], "subscription")  # só sessions
+            self.assertIsNone(session_header(conn, "viva")["auth_kind"])  # ainda rodando
+        self.assertEqual(
+            {k: n["auth_kind"] for k, n in nodes.items()},
+            {"s1": "api_key", "s2": "subscription", "s3": None, "viva": None},
+        )
+
+    def test_auth_kind_banco_sem_coluna(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.executescript(OLD_DDL)
+        with readonly(self.db) as conn:
+            (node,) = session_nodes(conn, "abc")
+            self.assertIsNone(node["auth_kind"])
+            self.assertIsNone(session_header(conn, "s1")["auth_kind"])
 
 
 OLD_DDL = """

@@ -412,7 +412,7 @@ def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
             "SELECT key, stage, workflow_id, run_id, activity, model, recorded_at, complete,"
             " input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd,"
             f" {_optional(cols, 'provider', repr('claude'))}, {_optional(cols, 'session_kind')},"
-            f" {_optional(cols, 'round')} FROM sessions WHERE issue_id = ?",
+            f" {_optional(cols, 'round')}, {_optional(cols, 'auth_kind')} FROM sessions WHERE issue_id = ?",
             (issue_id,),
         ):
             nodes[row["key"]] = {
@@ -424,6 +424,7 @@ def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
                 "kind": row["session_kind"],
                 "round": row["round"],
                 "provider": row["provider"],
+                "auth_kind": row["auth_kind"],
                 "model": row["model"],
                 "started_at": row["recorded_at"],
                 "finished_at": None,
@@ -445,7 +446,9 @@ def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
             " FROM session_logs WHERE issue_id = ?",
             (issue_id,),
         ):
-            node = nodes.setdefault(row["session_key"], {"tokens": None, "cost_usd": None})
+            node = nodes.setdefault(
+                row["session_key"], {"auth_kind": None, "tokens": None, "cost_usd": None}
+            )
             node.update(
                 key=row["session_key"],
                 stage=row["stage"] or node.get("stage"),
@@ -500,6 +503,7 @@ _HEADER_EMPTY = {
     "command": None, "exit_code": None, "failing_count": None, "failure_summary": None,
     "skills": [], "outputs": [], "error": None, "tokens": None, "cost_usd": None,
     "round": None, "provider": None, "model": None, "finished_at": None, "log_path": None,
+    "auth_kind": None,
 }  # fmt: skip
 
 
@@ -511,7 +515,7 @@ def _session_usage(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
         "SELECT key, issue_id, stage, workflow_id, run_id, activity, model, recorded_at, complete,"
         " input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd,"
         f" {_optional(cols, 'provider', repr('claude'))}, {_optional(cols, 'session_kind')},"
-        f" {_optional(cols, 'round')} FROM sessions WHERE key = ?",
+        f" {_optional(cols, 'round')}, {_optional(cols, 'auth_kind')} FROM sessions WHERE key = ?",
         (key,),
     ).fetchone()
 
@@ -556,6 +560,7 @@ def session_header(conn: sqlite3.Connection | None, key: str) -> dict | None:
                 "finished_at": row["finished_at"],
                 "tokens": _row_tokens(usage) if usage else None,
                 "cost_usd": usage["cost_usd"] if usage else None,
+                "auth_kind": usage["auth_kind"] if usage else None,
                 "skills": _json_list(row["skills"]),
                 "outputs": _json_list(row["outputs"]),
                 "error": row["error"],
@@ -591,5 +596,6 @@ def session_header(conn: sqlite3.Connection | None, key: str) -> dict | None:
             "started_at": usage["recorded_at"],
             "tokens": _row_tokens(usage),
             "cost_usd": usage["cost_usd"],
+            "auth_kind": usage["auth_kind"],
         }
     return None
