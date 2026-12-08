@@ -27,6 +27,7 @@ from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.ui import reads
 from software_factory.ui.assemble import (
     OVERVIEW_ACTIVE_STATES,
+    SORTS,
     active_between,
     build_items,
     detail_cards,
@@ -39,6 +40,8 @@ from software_factory.ui.assemble import (
     project_json,
     row_json,
     select,
+    sort_items,
+    type_options,
 )
 from software_factory.ui.collect import collect
 from software_factory.ui.temporal_reads import (
@@ -179,23 +182,29 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
         to: str | None = None,
         page: int = Query(1, ge=1),
         page_size: int = Query(25, ge=1, le=100),
+        sort: str = "updated",
     ) -> dict[str, Any]:
         now = backend.clock()
         unknown = sorted(set(state or ()) - STATES)
         if unknown:
             raise HTTPException(422, f"state desconhecido: {', '.join(unknown)}")
+        if sort not in SORTS:
+            raise HTTPException(422, f"sort deve ser um de {', '.join(SORTS)}")
         try:
             start, end = parse_period(period, from_, to, now)
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         temporal = request.app.state.temporal
         collected = await collect(backend.db_path, temporal, start, now)
-        chosen = select(collected.items, start, end, frozenset(state) if state else None, type_)
+        chosen = sort_items(
+            select(collected.items, start, end, frozenset(state) if state else None, type_), sort
+        )
         return {
             "items": [full_row(item, now, temporal) for item in paginate(chosen, page, page_size)],
             "total": len(chosen),
             "page": page,
             "page_size": page_size,
+            "options": {"types": type_options(select(collected.items, start, end, None, None))},
             "temporal_available": collected.temporal_available,
             "truncated": collected.truncated,
         }

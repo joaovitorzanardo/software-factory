@@ -190,6 +190,23 @@ class ExecutionsTest(UiApiTestCase):
             ]
         )
 
+    def test_options_types(self) -> None:
+        self.seed_two()
+        self.assertEqual(self.get("/api/executions")["options"], {"types": ["bug", "feature"]})
+        filtered = self.get("/api/executions", state="running")
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["options"], {"types": ["bug", "feature"]})
+
+    def test_sort_cost(self) -> None:
+        self.seed_two()
+        record_sessions(self.db, session_record("s3", "b", recorded_at=ago(hours=5).isoformat(), cost_usd=2.0))
+        ids = lambda data: [i["identifier"] for i in data["items"]]
+        self.assertEqual(ids(self.get("/api/executions")), ["PER-1", "PER-2"])
+        self.assertEqual(ids(self.get("/api/executions", sort="cost")), ["PER-2", "PER-1"])
+
+    def test_sort_invalido_422(self) -> None:
+        self.assertEqual(self.client().get("/api/executions?sort=x", headers=AUTH).status_code, 422)
+
     def test_lista(self) -> None:
         self.seed_two()
         data = self.get("/api/executions")
