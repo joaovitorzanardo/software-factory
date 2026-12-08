@@ -429,9 +429,15 @@ em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 s
 | `DELETE /api/providers/{id}/credential` | — | 204 (também se não existia); 409 credencial do ambiente |
 | `POST /api/providers/{id}/test` | — | 200 `{ok, auth_error, error_code, http_status, message, tested_at, account, plan}`; 409 sem credencial |
 | `POST /api/providers/{id}/signin` | — | 200 `{signin_id, method, url, expires_at, ...}`; 409 credencial do ambiente; 502 provedor fora ou resposta inesperada (com o status HTTP ou tipo do erro; Codex 404 = device code não habilitado); 503 sem `FACTORY_CREDENTIALS_KEY` |
-| `GET /api/providers/{id}/signin/{signin_id}` | — | 200 `{state, message, provider?}`; 404 id desconhecido |
+| `GET /api/providers/{id}/signin/{signin_id}` | — | 200 `{state, message, error, provider?}`; 404 id desconhecido |
 | `POST /api/providers/claude/signin/{signin_id}/code` | `{code}` | 200 como o GET; 400 `invalid_code` (continua `pending`); 422 corpo inválido |
 | `DELETE /api/providers/{id}/signin/{signin_id}` | — | 204; 404 id desconhecido |
+
+Todo erro de `/api/providers*` (exceto o 401 da autenticação) vem como `{detail, error}`: `detail` é a
+mensagem de sempre e `error` um código estável: `unknown_provider` (404), `env_managed` (409),
+`master_key_missing` (503; 409 no `POST /test`), `undecryptable` e `no_credential` (409 no
+`POST /test`), `invalid_body` (422), `provider_unavailable` (502), `signin_not_found` (404),
+`code_not_supported` (404) e `invalid_code` (400, com `detail` = `{state, error, message}`).
 
 ```bash
 curl -H "Authorization: Bearer $FACTORY_API_TOKEN" localhost:8001/api/providers
@@ -490,6 +496,9 @@ curl -X DELETE -H "$H" localhost:8001/api/providers/codex/signin/<signin_id>   #
 ```
 
 O estado é `pending`, `connected` (com `provider`: conta e plano), `expired`, `denied` ou `failed`.
+O `error` do sign-in diz o motivo: `expired`, `denied`, `provider_error`, `provider_unavailable`
+(continua `pending`), `unexpected_response`, `network`, `env_managed`, `master_key_missing` ou
+`invalid_credential`; `null` em `pending` normal e em `connected`.
 O token do Claude dura cerca de 1 ano e a data aparece em `expires_at`; o do Codex é renovado pelo
 worker. Para colar um token ou `auth.json` direto, use `PUT /api/providers/{id}/credential`.
 

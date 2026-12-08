@@ -297,6 +297,37 @@ class ProvidersApiTests(unittest.TestCase):
         client = self.client(env=EnvCredentials(anthropic_api_key=SECRET))
         self.assertIsNone(self.providers(client)["claude"]["disconnect_impact"])
 
+    def test_errors_carry_stable_code_next_to_detail(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key=SECRET))
+        r = client.post("/api/providers/nope/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (404, "unknown_provider"))
+        self.assertEqual(r.json()["detail"], "provedor desconhecido: nope")
+        r = client.delete("/api/providers/claude/credential", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "env_managed"))
+        r = client.put("/api/providers/claude/credential", headers=AUTH, json={"kind": "api_key", "value": "x"})
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "env_managed"))
+        r = client.put("/api/providers/config", headers=AUTH, json={"primary": 1})
+        self.assertEqual((r.status_code, r.json()["error"]), (422, "invalid_body"))
+        r = client.post("/api/providers/codex/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "no_credential"))
+
+    def test_master_key_missing_codes(self) -> None:
+        client = self.client(key=None)
+        r = self.set_secret(client)
+        self.assertEqual((r.status_code, r.json()["error"]), (503, "master_key_missing"))
+
+    def test_test_with_unreadable_credential_codes(self) -> None:
+        self.set_secret(self.client())
+        r = self.client(key=None).post("/api/providers/claude/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "master_key_missing"))
+        r = self.client(key=Fernet.generate_key().decode()).post("/api/providers/claude/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "undecryptable"))
+
+    def test_auth_401_keeps_plain_shape(self) -> None:
+        r = self.client().get("/api/providers")
+        self.assertEqual(r.status_code, 401)
+        self.assertNotIn("error", r.json())
+
 
 if __name__ == "__main__":
     unittest.main()

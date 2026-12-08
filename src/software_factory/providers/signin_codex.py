@@ -140,7 +140,7 @@ class CodexDeviceSignIn:
 
     async def poll(self, http: httpx.AsyncClient, now: datetime) -> SignInResult:
         if now >= self.expires_at:
-            return SignInResult(SignInState.EXPIRED)
+            return SignInResult(SignInState.EXPIRED, error="expired")
         if self._last_poll is not None and now < self._last_poll + timedelta(seconds=self.interval):
             return SignInResult(SignInState.PENDING)
         # Marcado antes da requisição de propósito: nunca consulta mais rápido que o `interval`,
@@ -153,21 +153,21 @@ class CodexDeviceSignIn:
                 timeout=TIMEOUT_S,
             )
         except httpx.HTTPError:
-            return SignInResult(SignInState.PENDING, _MSG_UNAVAILABLE)
+            return SignInResult(SignInState.PENDING, _MSG_UNAVAILABLE, error="provider_unavailable")
         status = response.status_code
         if status in (403, 404):
             return SignInResult(SignInState.PENDING)
         if status >= 500 or status == 429:
-            return SignInResult(SignInState.PENDING, _MSG_UNAVAILABLE)
+            return SignInResult(SignInState.PENDING, _MSG_UNAVAILABLE, error="provider_unavailable")
         if status != 200:
             # A CLI não define sinal de negado/expirado (qualquer outro status é falha); este
             # mapeamento pelo código de erro é best effort, a confirmar com conta real.
             code = _error_code(response)
             if "denied" in code:
-                return SignInResult(SignInState.DENIED)
+                return SignInResult(SignInState.DENIED, error="denied")
             if "expired" in code:
-                return SignInResult(SignInState.EXPIRED)
-            return SignInResult(SignInState.FAILED, f"HTTP {status}")
+                return SignInResult(SignInState.EXPIRED, error="expired")
+            return SignInResult(SignInState.FAILED, f"HTTP {status}", error="provider_error")
         return await self._exchange(http, response, now)
 
     async def _exchange(
@@ -178,9 +178,9 @@ class CodexDeviceSignIn:
             code = data["authorization_code"]
             verifier = data["code_verifier"]
         except (ValueError, KeyError, TypeError, AttributeError):
-            return SignInResult(SignInState.FAILED, _MSG_RESPONSE)
+            return SignInResult(SignInState.FAILED, _MSG_RESPONSE, error="unexpected_response")
         if not (isinstance(code, str) and code and isinstance(verifier, str) and verifier):
-            return SignInResult(SignInState.FAILED, _MSG_RESPONSE)
+            return SignInResult(SignInState.FAILED, _MSG_RESPONSE, error="unexpected_response")
         form = {
             "grant_type": "authorization_code",
             "code": code,
@@ -191,9 +191,13 @@ class CodexDeviceSignIn:
         try:
             response = await http.post(EXCHANGE_URL, data=form, timeout=TIMEOUT_S)
         except httpx.HTTPError as exc:
-            return SignInResult(SignInState.FAILED, f"{_MSG_NETWORK} ({type(exc).__name__})")
+            return SignInResult(
+                SignInState.FAILED, f"{_MSG_NETWORK} ({type(exc).__name__})", error="network"
+            )
         if response.status_code != 200:
-            return SignInResult(SignInState.FAILED, f"HTTP {response.status_code}")
+            return SignInResult(
+                SignInState.FAILED, f"HTTP {response.status_code}", error="provider_error"
+            )
         try:
             tokens = response.json()
             if not isinstance(tokens, dict):
@@ -203,5 +207,5 @@ class CodexDeviceSignIn:
             )
             validate_codex_account(auth_json)
         except ValueError:
-            return SignInResult(SignInState.FAILED, _MSG_RESPONSE)
+            return SignInResult(SignInState.FAILED, _MSG_RESPONSE, error="unexpected_response")
         return SignInResult(SignInState.CONNECTED, credential=auth_json, expires_at=None)

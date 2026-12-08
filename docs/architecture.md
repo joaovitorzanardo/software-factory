@@ -699,6 +699,15 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     que tem o mesmo critério de `activities._usable` (duplicado porque a API não importa o worker).
     `disconnect_impact` é `null` sem credencial ou com credencial do ambiente (o DELETE dá 409).
     O conector sempre fala em "usage limit".
+  - Erros com código: as rotas levantam `http_api.ApiError(status, error, detail)`, e o router usa
+    `route_class=_ErrorRoute` (um `APIRoute` que devolve `{detail, error}`), sem mexer em `api.py`.
+    A `HTTPException` comum (o 401 de `auth_dependency`) não é capturada e mantém `{detail}`.
+    Códigos: `unknown_provider`, `env_managed`, `master_key_missing`, `undecryptable`,
+    `no_credential`, `invalid_body`, `provider_unavailable`, `signin_not_found`,
+    `code_not_supported` e `invalid_code` (com o `detail` em dicionário de antes).
+    `SignInResult.error` (constante, nunca segredo) vai no corpo do sign-in: `expired`, `denied`,
+    `provider_error`, `provider_unavailable`, `unexpected_response`, `network`, `env_managed`,
+    `master_key_missing`, `invalid_credential`; `None` em `pending` normal e `connected`.
   - **Deploy PER-74 (PR 4):** sem restrição (nenhum workflow nem assinatura de activity muda; a
     coluna nova de `provider_tests` só é lida e gravada pela `api`).
 - **Orçamento por etapa (PER-49):** `_with_interruptions` chama `_check_budget` antes de cada
