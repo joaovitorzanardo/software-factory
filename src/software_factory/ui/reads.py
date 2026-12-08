@@ -58,6 +58,7 @@ def tokens_json(tokens: TokenCounts, cost_usd: float | None) -> dict:
         "output": tokens.output_tokens,
         "cache_write": tokens.cache_creation_tokens,
         "cache_read": tokens.cache_read_tokens,
+        "in": tokens.input_tokens + tokens.cache_creation_tokens + tokens.cache_read_tokens,
         "total": tokens.total,
         "cost_usd": cost_usd,
     }
@@ -83,6 +84,26 @@ def latest_window(
     if row is None or now.timestamp() >= row[0]:
         return None
     return WindowSample(row[0], row[1], row[2])
+
+
+def session_windows(
+    conn: sqlite3.Connection | None, keys: Iterable[str]
+) -> dict[str, tuple[str, list[WindowSample]]]:
+    """Amostras da janela de 5h por sessão: `chave -> (provedor, amostras)`, numa só consulta.
+    Sem tabela ou sem amostra a chave não aparece; sem a coluna `provider`, vale `"claude"`."""
+    keys = list(dict.fromkeys(keys))
+    if not keys or "session_windows" not in tables(conn):
+        return {}
+    provider = _optional(columns(conn, "session_windows"), "provider", repr("claude"))
+    marks = ",".join("?" * len(keys))
+    result: dict[str, tuple[str, list[WindowSample]]] = {}
+    for key, resets_at, first, last, name in conn.execute(
+        f"SELECT session_key, resets_at, util_first, util_last, {provider}"
+        f" FROM session_windows WHERE session_key IN ({marks}) ORDER BY resets_at",
+        keys,
+    ):
+        result.setdefault(key, (name, []))[1].append(WindowSample(resets_at, first, last))
+    return result
 
 
 def workspace_counts(conn: sqlite3.Connection | None) -> tuple[int, int]:
@@ -460,7 +481,8 @@ def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
             "SELECT key, stage, workflow_id, run_id, activity, model, recorded_at, complete,"
             " input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd,"
             f" {_optional(cols, 'provider', repr('claude'))}, {_optional(cols, 'session_kind')},"
-            f" {_optional(cols, 'round')}, {_optional(cols, 'auth_kind')} FROM sessions WHERE issue_id = ?",
+            f" {_optional(cols, 'round')}, {_optional(cols, 'auth_kind')},"
+            f" {_optional(cols, 'failover_from')} FROM sessions WHERE issue_id = ?",
             (issue_id,),
         ):
             nodes[row["key"]] = {
@@ -473,6 +495,7 @@ def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
                 "round": row["round"],
                 "provider": row["provider"],
                 "auth_kind": row["auth_kind"],
+                "failover_from": row["failover_from"],
                 "model": row["model"],
                 "started_at": row["recorded_at"],
                 "finished_at": None,
@@ -495,7 +518,7 @@ def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
             (issue_id,),
         ):
             node = nodes.setdefault(
-                row["session_key"], {"auth_kind": None, "tokens": None, "cost_usd": None}
+                row["session_key"], {"auth_kind": None, "failover_from": None, "tokens": None, "cost_usd": None}
             )
             node.update(
                 key=row["session_key"],
@@ -513,6 +536,9 @@ def session_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
                 error=row["error"],
                 has_log=row["log_path"] is not None,
             )
+    found = session_windows(conn, nodes)
+    for key, node in nodes.items():
+        node["window_provider"], node["windows"] = found.get(key, (None, []))
     return _sort_by_start(nodes.values())
 
 
@@ -521,9 +547,11 @@ def test_nodes(conn: sqlite3.Connection | None, issue_id: str) -> list[dict]:
     if "test_runs" not in tables(conn):
         return []
     nodes = []
+    cols = columns(conn, "test_runs")
     for row in conn.execute(
         "SELECT key, stage, workflow_id, run_id, activity, started_at, finished_at, status,"
-        " exit_code, failing_count, failure_summary, log_path FROM test_runs WHERE issue_id = ?",
+        f" exit_code, failing_count, failure_summary, log_path, {_optional(cols, 'command')},"
+        f" {_optional(cols, 'round')} FROM test_runs WHERE issue_id = ?",
         (issue_id,),
     ):
         data = dict(row)
@@ -551,7 +579,7 @@ _HEADER_EMPTY = {
     "command": None, "exit_code": None, "failing_count": None, "failure_summary": None,
     "skills": [], "outputs": [], "error": None, "tokens": None, "cost_usd": None,
     "round": None, "provider": None, "model": None, "finished_at": None, "log_path": None,
-    "auth_kind": None,
+    "auth_kind": None, "failover_from": None, "windows": [], "window_provider": None,
 }  # fmt: skip
 
 
@@ -563,7 +591,8 @@ def _session_usage(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
         "SELECT key, issue_id, stage, workflow_id, run_id, activity, model, recorded_at, complete,"
         " input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd,"
         f" {_optional(cols, 'provider', repr('claude'))}, {_optional(cols, 'session_kind')},"
-        f" {_optional(cols, 'round')}, {_optional(cols, 'auth_kind')} FROM sessions WHERE key = ?",
+        f" {_optional(cols, 'round')}, {_optional(cols, 'auth_kind')},"
+        f" {_optional(cols, 'failover_from')} FROM sessions WHERE key = ?",
         (key,),
     ).fetchone()
 
@@ -583,6 +612,7 @@ def session_header(conn: sqlite3.Connection | None, key: str) -> dict | None:
     lido."""
     present = tables(conn)
     usage = _session_usage(conn, key) if conn is not None else None
+    window_provider, windows = session_windows(conn, [key]).get(key, (None, []))
     if "session_logs" in present:
         row = conn.execute(
             "SELECT session_key, issue_id, stage, workflow_id, run_id, activity, session_kind,"
@@ -609,6 +639,9 @@ def session_header(conn: sqlite3.Connection | None, key: str) -> dict | None:
                 "tokens": _row_tokens(usage) if usage else None,
                 "cost_usd": usage["cost_usd"] if usage else None,
                 "auth_kind": usage["auth_kind"] if usage else None,
+                "failover_from": usage["failover_from"] if usage else None,
+                "windows": windows,
+                "window_provider": window_provider,
                 "skills": _json_list(row["skills"]),
                 "outputs": _json_list(row["outputs"]),
                 "error": row["error"],
@@ -616,8 +649,10 @@ def session_header(conn: sqlite3.Connection | None, key: str) -> dict | None:
             }
     if "test_runs" in present:
         row = conn.execute(
-            "SELECT key, issue_id, stage, workflow_id, run_id, activity, command, started_at,"
-            " finished_at, status, exit_code, failing_count, failure_summary, log_path"
+            "SELECT key, issue_id, stage, workflow_id, run_id, activity, started_at,"
+            " finished_at, status, exit_code, failing_count, failure_summary, log_path,"
+            f" {_optional(columns(conn, 'test_runs'), 'command')},"
+            f" {_optional(columns(conn, 'test_runs'), 'round')}"
             " FROM test_runs WHERE key = ?",
             (key,),
         ).fetchone()
@@ -645,5 +680,8 @@ def session_header(conn: sqlite3.Connection | None, key: str) -> dict | None:
             "tokens": _row_tokens(usage),
             "cost_usd": usage["cost_usd"],
             "auth_kind": usage["auth_kind"],
+            "failover_from": usage["failover_from"],
+            "windows": windows,
+            "window_provider": window_provider,
         }
     return None
