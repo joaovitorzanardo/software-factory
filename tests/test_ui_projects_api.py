@@ -202,6 +202,7 @@ class ProjectsApiTest(unittest.TestCase):
         self.assertTrue(body["temporal_available"])
         self.assertTrue(body["up_next"]["available"])
         self.assertEqual([i["identifier"] for i in body["up_next"]["items"]], ["PER-10", "PER-11"])
+        self.assertEqual(body["up_next"]["total"], 2)
         self.get(client, "/api/projects/p1")
         self.assertEqual(len(self.linear_calls), 1)
 
@@ -212,7 +213,7 @@ class ProjectsApiTest(unittest.TestCase):
         self.assertEqual(
             body["up_next"],
             {"available": False, "reason": "unavailable", "items": [],
-             "fetched_at": NOW.isoformat()},
+             "fetched_at": NOW.isoformat(), "total": None},
         )  # fmt: skip
 
     def test_detalhe_temporal_fora(self) -> None:
