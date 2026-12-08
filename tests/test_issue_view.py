@@ -140,6 +140,21 @@ class StepperTest(unittest.TestCase):
         result = view(execution("plan", outcome="blocked"))
         self.assertEqual(result.steps[0].status, STEP_NOT_STARTED)
 
+    def test_inicio_e_fim_por_step(self):
+        v = view(
+            execution("plan", started_at=at(8), closed_at=at(8, 30)),
+            execution("implement", "running", started_at=at(10)),
+        )
+        plan, implement, review, done = v.steps
+        self.assertEqual((plan.started_at, plan.finished_at), (at(8), at(8, 30)))
+        self.assertEqual((implement.started_at, implement.finished_at), (at(10), None))
+        self.assertEqual((review.started_at, review.finished_at), (None, None))
+        self.assertEqual((done.started_at, done.finished_at), (None, None))
+
+    def test_parada_tem_fim(self):
+        v = view(execution("implement", "canceled", started_at=at(9), closed_at=at(9, 5)))
+        self.assertEqual(v.steps[1].finished_at, at(9, 5))
+
 
 class StageExecutionTest(unittest.TestCase):
     def fake(self, id: str, status, attributes: dict | None = None):
