@@ -14,6 +14,7 @@ from software_factory.ui.usage import (
     cards,
     issue_matches,
     issue_rows,
+    kind_label,
     options,
     resolve_period,
     session_kind,
@@ -138,6 +139,10 @@ class BreakdownTest(unittest.TestCase):
         )
         self.assertEqual(list(result[0]["stages"]), ["plan", "implement"])
         self.assertEqual(result[0]["stages"]["implement"]["cost_usd"], 3.0)
+        self.assertEqual([r["issues"] for r in result], [1, 1, 1])
+        issues = {**ISSUES, "d": IssueRow("d", "PER-4", "D", project_id="p1", project_name="Proj")}
+        more = by_project([*SESSIONS, us("d1", "d", "plan", 0.1)], issues)
+        self.assertEqual(more[0]["issues"], 2)
 
     def test_by_project_sem_custo(self) -> None:
         result = by_project([us("b2", "b", "review", None)], ISSUES)
@@ -149,14 +154,59 @@ class BreakdownTest(unittest.TestCase):
         self.assertEqual([item["stage"] for item in items], ["plan", "implement", "review"])
         implement = result["implement"]
         self.assertEqual((implement["cost"]["cost_usd"], implement["sessions"]), (3.5, 3))
+
+        def flat(kinds):
+            return [(k["kind"], k["label"], k["cost"]["cost_usd"], k["sessions"]) for k in kinds]
+
         self.assertEqual(
-            [(k["kind"], k["cost"]["cost_usd"], k["sessions"]) for k in implement["kinds"]],
-            [("implement", 2.5, 2), ("implement_fix", 1.0, 1)],
+            flat(implement["kinds"]),
+            [("implement", "Implementation", 2.5, 2), ("fix", "Fix", 1.0, 1)],
         )
+        self.assertEqual([k["members"] for k in implement["kinds"]], [[], []])
+        review = result["review"]["kinds"]
         self.assertEqual(
-            [(k["kind"], k["cost"]["cost_usd"], k["sessions"]) for k in result["review"]["kinds"]],
-            [("lens_security", 0.5, 1), ("unknown", None, 1)],
+            flat(review), [("lens", "Review lenses", 0.5, 1), ("unknown", "Unknown", None, 1)]
         )
+        self.assertEqual(flat(review[0]["members"]), [("lens_security", "Security lens", 0.5, 1)])
+        self.assertNotIn("members", review[0]["members"][0])
+
+    def test_by_kind_lentes_agrupadas(self) -> None:
+        sessions = [
+            us("l1", "a", "review", 0.5, kind="lens_security"),
+            us("l2", "a", "review", 1.0, kind="lens_correctness"),
+            us("t1", "a", "review", 0.2, kind="triage"),
+        ]
+        kinds = by_kind(sessions)[0]["kinds"]
+        self.assertEqual([(k["kind"], k["cost"]["cost_usd"], k["sessions"]) for k in kinds],
+                         [("lens", 1.5, 2), ("triage", 0.2, 1)])
+        self.assertEqual([m["kind"] for m in kinds[0]["members"]],
+                         ["lens_correctness", "lens_security"])
+
+    def test_by_kind_legados(self) -> None:
+        sessions = [
+            us("x1", "a", "implement", 1.0, activity="implement_plan"),
+            us("x2", "a", "implement", 1.0, kind="implement"),
+            us("x3", "a", "implement", 0.1, activity="analyze_failure"),
+            us("x4", "a", "review", 0.1, activity="implement_review_fix"),
+        ]
+        kinds = {item["stage"]: [k["kind"] for k in item["kinds"]] for item in by_kind(sessions)}
+        self.assertEqual(kinds, {"implement": ["implement", "analyze"], "review": ["review_fix"]})
+
+    def test_kind_label(self) -> None:
+        self.assertEqual(kind_label("foo_bar"), "Foo bar")
+        self.assertEqual(kind_label("resolve_conflicts"), "Conflict resolution")
+
+    def test_sem_custo(self) -> None:
+        sessions = [
+            us("l1", "a", "review", None, kind="lens_security"),
+            us("l2", "b", "review", None, kind="lens_correctness"),
+            us("p1", "a", "plan", None, kind="plan"),
+        ]
+        items = by_kind(sessions)
+        lens = {item["stage"]: item for item in items}["review"]["kinds"][0]
+        self.assertEqual((lens["kind"], lens["cost"]["cost_usd"]), ("lens", None))
+        rows = issue_rows(sessions, ISSUES, None, {})
+        self.assertEqual([r["outlier"] for r in rows], [False, False])
 
     def test_token_mix(self) -> None:
         result = {item["stage"]: item for item in token_mix(SESSIONS)}
@@ -198,6 +248,16 @@ class IssueRowsTest(unittest.TestCase):
         rows = issue_rows(SESSIONS, ISSUES, {"b": 1}, {})
         self.assertEqual(rows[1]["rounds"], 1)
         self.assertEqual(rows[0]["rounds"], 0)
+
+    def test_issue_rows_outlier(self) -> None:
+        sessions = [
+            us("a", "a", "plan", 1.0), us("b", "b", "plan", 1.0), us("c", "c", "plan", 1.0),
+            us("d", "d", "plan", 2.0), us("e", "e", "plan", 1.9), us("f", "f", "plan", None),
+        ]
+        rows = {r["issue_id"]: r["outlier"] for r in issue_rows(sessions, {}, None, {})}
+        self.assertEqual(
+            rows, {"a": False, "b": False, "c": False, "d": True, "e": False, "f": False}
+        )
 
     def test_issue_rows_custo_none(self) -> None:
         sessions = [*SESSIONS, us("d1", "d", "plan", None)]
