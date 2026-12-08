@@ -74,6 +74,7 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.url.path, "/v1/models")
         self.assertEqual(request.headers["x-api-key"], KEY)
         self.assertEqual(request.headers["anthropic-version"], "2023-06-01")
+        self.assertEqual((result.error_code, result.http_status), (None, None))
 
     async def test_claude_api_key_401_is_auth_error(self) -> None:
         body = {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}
@@ -81,12 +82,14 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.ok)
         self.assertTrue(result.auth_error)
         self.assertEqual(result.message, "HTTP 401: invalid x-api-key")
+        self.assertEqual((result.error_code, result.http_status), ("rejected", 401))
 
     async def test_server_error_is_not_auth_error(self) -> None:
         result = await self.run_test(cred("claude", "api_key", KEY), lambda r: httpx.Response(500, text="boom"))
         self.assertFalse(result.ok)
         self.assertFalse(result.auth_error)
         self.assertEqual(result.message, "HTTP 500")
+        self.assertEqual((result.error_code, result.http_status), ("provider_error", 500))
 
     async def test_network_error_message_is_type_name(self) -> None:
         def fail(request: httpx.Request) -> httpx.Response:
@@ -96,6 +99,7 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.ok)
         self.assertFalse(result.auth_error)
         self.assertEqual(result.message, "falha de rede: ConnectTimeout")
+        self.assertEqual((result.error_code, result.http_status), ("network", None))
 
     async def test_claude_account_reads_profile(self) -> None:
         profile = {"account": {"email": "x@y.z", "has_claude_max": True}, "organization": {}}
@@ -119,6 +123,7 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback.headers["authorization"], f"Bearer {token}")
         self.assertEqual(fallback.headers["anthropic-beta"], "oauth-2025-04-20")
         self.assertNotIn("x-api-key", fallback.headers)
+        self.assertEqual((result.error_code, result.http_status), (None, None))
 
     async def test_claude_account_refused_twice_is_auth_error(self) -> None:
         token = "sk-ant-oat01-tokentokentoken"
@@ -133,6 +138,7 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.ok)
         self.assertFalse(result.auth_error)
         self.assertEqual(result.message, "HTTP 403: bloqueado antes do provedor (resposta não JSON)")
+        self.assertEqual((result.error_code, result.http_status), ("blocked", 403))
 
     async def test_codex_api_key_ok(self) -> None:
         result = await self.run_test(cred("codex", "api_key", "sk-proj-abc"), lambda r: httpx.Response(200, json={}))
@@ -161,12 +167,14 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.ok)
         self.assertIn("renovado na próxima sessão", result.message or "")
         self.assertEqual(result.plan, "plus")
+        self.assertEqual((result.error_code, result.http_status), (None, None))
 
     async def test_codex_invalid_auth_json(self) -> None:
         result = await self.run_test(cred("codex", "account", "{nope"), lambda r: httpx.Response(200))
         self.assertFalse(result.ok)
         self.assertTrue(result.auth_error)
         self.assertEqual(result.message, "auth.json inválido")
+        self.assertEqual((result.error_code, result.http_status), ("rejected", None))
         self.assertEqual(self.requests, [])
 
     async def test_codex_env_account_reads_file(self) -> None:

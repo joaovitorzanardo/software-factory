@@ -32,6 +32,9 @@ class SignInResult:
     # Só com CONNECTED; fora do repr para não vazar em log.
     credential: str | None = field(default=None, repr=False)
     expires_at: datetime | None = None
+    # Código estável do motivo (`expired`, `denied`, `provider_error`, ...); None em pending normal
+    # e connected. Constante, nunca leva segredo.
+    error: str | None = None
 
 
 class InvalidCode(Exception):

@@ -179,5 +179,14 @@ class TestProviderRegistry(unittest.TestCase):
         registry_for(SETTINGS).ensure_writable("claude")
 
 
+    def test_usable(self) -> None:
+        reg = registry_for(SETTINGS)
+        self.assertFalse(reg.usable("claude"))
+        reg.set_credential("claude", CredentialKind.API_KEY, "db")
+        self.assertTrue(reg.usable("claude"))
+        keyless = ProviderRegistry(EnvCredentials(), type(reg.store)(reg.store._path, None), "/r", "m")
+        self.assertFalse(keyless.usable("claude"))
+
+
 if __name__ == "__main__":
     unittest.main()

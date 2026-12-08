@@ -83,6 +83,14 @@ class ProviderRegistry:
             return None
         return Credential(provider, stored.kind, CredentialSource.STORE, stored.value, stored.expires_at)
 
+    def usable(self, provider: str) -> bool:
+        """Tem credencial legível. Mesmo critério de `activities._usable` (duplicado de propósito:
+        a API não importa o worker); sem chave mestra ou sem decifrar é `False`, sem exceção."""
+        try:
+            return self.credential(provider) is not None
+        except (MasterKeyMissing, SecretDecryptError):
+            return False
+
     def _refuse_env(self, provider: str) -> None:
         if self.credentials.manages(provider):
             raise EnvManagedCredential(

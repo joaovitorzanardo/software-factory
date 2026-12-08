@@ -151,6 +151,8 @@ class _Tester:
         message: str | None = None,
         account: str | None = None,
         plan: str | None = None,
+        error_code: str | None = None,
+        http_status: int | None = None,
     ) -> ConnectionTest:
         if message is not None:
             for secret in self.secrets:
@@ -166,6 +168,8 @@ class _Tester:
             account=account,
             plan=plan,
             fingerprint=fingerprint(self.credential),
+            error_code=error_code,
+            http_status=http_status,
         )
 
     async def call(
@@ -179,17 +183,30 @@ class _Tester:
         try:
             response = await self.http.get(url, headers=headers, timeout=TIMEOUT_S)
         except httpx.HTTPError as error:
-            return self.result(False, message=f"falha de rede: {type(error).__name__}")
+            return self.result(
+                False, message=f"falha de rede: {type(error).__name__}", error_code="network"
+            )
         if response.status_code == 403 and not _is_json(response):
             # Página de bloqueio (ex.: Cloudflare na frente do chatgpt.com): não é o provedor
             # recusando a credencial.
             return self.result(
-                False, message="HTTP 403: bloqueado antes do provedor (resposta não JSON)"
+                False,
+                message="HTTP 403: bloqueado antes do provedor (resposta não JSON)",
+                error_code="blocked",
+                http_status=403,
             )
-        if response.status_code in (401, 403):
-            return self.result(False, True, _error_message(response))
+        status = response.status_code
+        if status in (401, 403):
+            return self.result(
+                False, True, _error_message(response), error_code="rejected", http_status=status
+            )
         if not response.is_success:
-            return self.result(False, message=_error_message(response))
+            return self.result(
+                False,
+                message=_error_message(response),
+                error_code="provider_error",
+                http_status=status,
+            )
         if profile:
             account, plan = _claude_profile(_json(response))
         elif plan is None:
@@ -223,10 +240,10 @@ class _Tester:
             text = credential_text(self.credential)
             tokens = _auth_tokens(text)
         except (OSError, _InvalidAuth):
-            return self.result(False, True, "auth.json inválido")
+            return self.result(False, True, "auth.json inválido", error_code="rejected")
         access = tokens.get("access_token")
         if not isinstance(access, str) or not access:
-            return self.result(False, True, "auth.json inválido")
+            return self.result(False, True, "auth.json inválido", error_code="rejected")
         self.secrets += [text, access, str(tokens.get("refresh_token") or "")]
         identity = jwt_payload(tokens.get("id_token"))
         email = identity.get("email")

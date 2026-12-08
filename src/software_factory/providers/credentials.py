@@ -91,6 +91,20 @@ class EnvCredentials:
                 )
         return None
 
+    def var_name(self, provider: str) -> str | None:
+        """Nome (nunca o valor) da variável que `for_provider` usa, com a mesma precedência."""
+        if provider == "claude":
+            if self.anthropic_api_key:
+                return "ANTHROPIC_API_KEY"
+            if self.claude_code_oauth_token:
+                return "CLAUDE_CODE_OAUTH_TOKEN"
+        elif provider == "codex":
+            if self.codex_api_key:
+                return "CODEX_API_KEY"
+            if self.codex_auth_file:
+                return "CODEX_AUTH_FILE"
+        return None
+
     def manages(self, provider: str) -> bool:
         """O ambiente tem alguma variável do provedor: o banco é ignorado para ele."""
         return self.for_provider(provider) is not None

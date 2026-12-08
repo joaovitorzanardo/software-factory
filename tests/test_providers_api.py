@@ -245,6 +245,89 @@ class ProvidersApiTests(unittest.TestCase):
         self.assertIsNone(providers["claude"]["limit"])
         self.assertIsNone(providers["codex"]["window"])
 
+    def test_test_and_last_test_carry_error_code(self) -> None:
+        client = self.client()
+        self.set_secret(client)
+        self.responses.append(httpx.Response(401, json={"error": {"message": "invalid x-api-key"}}))
+        body = client.post("/api/providers/claude/test", headers=AUTH).json()
+        self.assertEqual((body["error_code"], body["http_status"]), ("rejected", 401))
+        last = self.providers(client)["claude"]["last_test"]
+        self.assertEqual((last["error_code"], last["http_status"]), ("rejected", 401))
+
+    def test_view_has_new_fields_and_env_var_never_leaks_value(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key=SECRET))
+        claude = self.providers(client)["claude"]
+        self.assertEqual(claude["env_var"], "ANTHROPIC_API_KEY")
+        for key in ("status_reason", "expired_at", "renewal", "account_display", "plan_label"):
+            self.assertIn(key, claude)
+        self.assertIsNone(self.providers(client)["codex"]["env_var"])
+        self.assertNotIn(SECRET, client.get("/api/providers", headers=AUTH).text)
+
+    def test_listing_tasks_connector_and_disconnect_impact(self) -> None:
+        client = self.client()
+        client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": "codex", "failover": True})
+        body = client.get("/api/providers", headers=AUTH).json()
+        self.assertEqual(body["tasks"]["state"], "stopped")  # nada conectado
+        self.assertEqual(body["connector"]["title"], "If Claude Code hits its usage limit → switch to Codex")
+        self.assertIsNone(self.providers(client)["claude"]["disconnect_impact"])
+        self.set_secret(client)
+        body = client.get("/api/providers", headers=AUTH).json()
+        self.assertEqual((body["tasks"]["state"], body["tasks"]["active_provider"]), ("primary", "claude"))
+        self.assertEqual(self.providers(client)["claude"]["disconnect_impact"]["code"], "stops_tasks")
+        saved = client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": None}).json()
+        self.assertEqual(saved["connector"]["title"], "No fallback provider")
+        self.assertEqual(saved["tasks"]["state"], "primary")
+
+    def test_failover_summary_when_primary_limited(self) -> None:
+        client = self.client()
+        client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": "codex", "failover": True})
+        self.set_secret(client)
+        self.set_secret(client, "codex", "sk-proj-codexcodexcodex1234")
+        resets = int((datetime.now(UTC) + timedelta(hours=2)).timestamp())
+        ProviderLimitStore(self.path).record(ProviderLimit("claude", LimitReason.FIVE_HOUR, resets, datetime.now(UTC)))
+        tasks = client.get("/api/providers", headers=AUTH).json()["tasks"]
+        self.assertEqual((tasks["state"], tasks["active_provider"], tasks["failover_from"]), ("failover", "codex", "claude"))
+        self.assertEqual(tasks["text"], "Claude Code hit its usage limit, so tasks run on Codex.")
+        ProviderLimitStore(self.path).record(ProviderLimit("codex", LimitReason.FIVE_HOUR, resets + 60, datetime.now(UTC)))
+        tasks = client.get("/api/providers", headers=AUTH).json()["tasks"]
+        self.assertEqual(tasks["state"], "paused")
+        self.assertEqual(datetime.fromisoformat(tasks["resumes_at"]).timestamp(), resets)
+
+    def test_env_managed_has_no_disconnect_impact(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key=SECRET))
+        self.assertIsNone(self.providers(client)["claude"]["disconnect_impact"])
+
+    def test_errors_carry_stable_code_next_to_detail(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key=SECRET))
+        r = client.post("/api/providers/nope/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (404, "unknown_provider"))
+        self.assertEqual(r.json()["detail"], "provedor desconhecido: nope")
+        r = client.delete("/api/providers/claude/credential", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "env_managed"))
+        r = client.put("/api/providers/claude/credential", headers=AUTH, json={"kind": "api_key", "value": "x"})
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "env_managed"))
+        r = client.put("/api/providers/config", headers=AUTH, json={"primary": 1})
+        self.assertEqual((r.status_code, r.json()["error"]), (422, "invalid_body"))
+        r = client.post("/api/providers/codex/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "no_credential"))
+
+    def test_master_key_missing_codes(self) -> None:
+        client = self.client(key=None)
+        r = self.set_secret(client)
+        self.assertEqual((r.status_code, r.json()["error"]), (503, "master_key_missing"))
+
+    def test_test_with_unreadable_credential_codes(self) -> None:
+        self.set_secret(self.client())
+        r = self.client(key=None).post("/api/providers/claude/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "master_key_missing"))
+        r = self.client(key=Fernet.generate_key().decode()).post("/api/providers/claude/test", headers=AUTH)
+        self.assertEqual((r.status_code, r.json()["error"]), (409, "undecryptable"))
+
+    def test_auth_401_keeps_plain_shape(self) -> None:
+        r = self.client().get("/api/providers")
+        self.assertEqual(r.status_code, 401)
+        self.assertNotIn("error", r.json())
+
 
 if __name__ == "__main__":
     unittest.main()

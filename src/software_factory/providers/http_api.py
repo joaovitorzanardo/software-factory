@@ -15,7 +15,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from software_factory.config import PROVIDERS, Settings
 from software_factory.http_auth import auth_dependency
@@ -32,6 +34,7 @@ from software_factory.providers.registry import (
     ProviderRegistry,
 )
 from software_factory.providers.secrets import SecretBox, SecretDecryptError
+from software_factory.providers.selection import choose_provider
 from software_factory.providers.signin import (
     InvalidCode,
     PendingSignIn,
@@ -42,7 +45,13 @@ from software_factory.providers.signin import (
 )
 from software_factory.providers.signin_claude import ClaudeSignIn
 from software_factory.providers.signin_codex import CodexDeviceSignIn
-from software_factory.providers.status import ProviderView, provider_view
+from software_factory.providers.status import ProviderStatus, ProviderView, provider_view
+from software_factory.providers.task_summary import (
+    TaskSummary,
+    connector,
+    disconnect_impact,
+    task_summary,
+)
 from software_factory.providers.test_store import ConnectionTest, ProviderTestStore
 
 PREFIX = "/api/providers"
@@ -82,11 +91,44 @@ class ProvidersBackend:
         return cls(registry, ProviderTestStore(path), TokenStore(path), ProviderLimitStore(path))
 
 
+class ApiError(HTTPException):
+    """Erro de `/api/providers*` com código estável em `error`, ao lado do `detail` de sempre."""
+
+    def __init__(self, status_code: int, error: str, detail: Any) -> None:
+        super().__init__(status_code, detail)
+        self.error = error
+
+
+class _ErrorRoute(APIRoute):
+    """Devolve `ApiError` como `{detail, error}`. A `HTTPException` comum (o 401 de
+    `auth_dependency`) passa direto e mantém o formato `{detail}`."""
+
+    def get_route_handler(self) -> Callable[[Request], Any]:
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            try:
+                return await original(request)
+            except ApiError as exc:
+                return JSONResponse(
+                    {"detail": exc.detail, "error": exc.error},
+                    exc.status_code,
+                    headers=exc.headers,
+                )
+
+        return handler
+
+
 def _iso(epoch: int | None) -> str | None:
     return None if epoch is None else datetime.fromtimestamp(epoch, UTC).isoformat()
 
 
-def _view_json(view: ProviderView) -> dict[str, Any]:
+def _view_json(view: ProviderView, config: ProviderConfig) -> dict[str, Any]:
+    impact = (
+        None
+        if view.status is ProviderStatus.DISCONNECTED or view.managed_by_env
+        else disconnect_impact(view.id, config)
+    )
     return {
         "id": view.id,
         "label": view.label,
@@ -114,12 +156,36 @@ def _view_json(view: ProviderView) -> dict[str, Any]:
                 "tested_at": view.last_test.tested_at.astimezone(UTC).isoformat(),
                 "ok": view.last_test.ok,
                 "message": view.last_test.message,
+                "error_code": view.last_test.error_code,
+                "http_status": view.last_test.http_status,
             }
             if view.last_test
             else None
         ),
         "error": view.error,
+        "env_var": view.env_var,
+        "status_reason": str(view.status_reason) if view.status_reason else None,
+        "expired_at": view.expired_at.astimezone(UTC).isoformat() if view.expired_at else None,
+        "renewal": view.renewal,
+        "account_display": view.account_display,
+        "plan_label": view.plan_label,
+        "disconnect_impact": {"code": impact.code, "text": impact.text} if impact else None,
     }
+
+
+def _tasks_json(summary: TaskSummary) -> dict[str, Any]:
+    return {
+        "state": summary.state,
+        "active_provider": summary.active_provider,
+        "failover_from": summary.failover_from,
+        "text": summary.text,
+        "resumes_at": _iso(summary.resumes_at),
+    }
+
+
+def _connector_json(config: ProviderConfig) -> dict[str, str]:
+    title, detail = connector(config)
+    return {"title": title, "detail": detail}
 
 
 def _config_json(config: ProviderConfig) -> dict[str, Any]:
@@ -130,6 +196,8 @@ def _test_json(test: ConnectionTest) -> dict[str, Any]:
     return {
         "ok": test.ok,
         "auth_error": test.auth_error,
+        "error_code": test.error_code,
+        "http_status": test.http_status,
         "message": test.message,
         "tested_at": test.tested_at.astimezone(UTC).isoformat(),
         "account": test.account,
@@ -151,9 +219,9 @@ def _write_errors() -> Iterator[None]:
     try:
         yield
     except EnvManagedCredential as error:
-        raise HTTPException(409, str(error)) from None
+        raise ApiError(409, "env_managed", str(error)) from None
     except MasterKeyMissing:
-        raise HTTPException(503, _MSG_NO_KEY) from None
+        raise ApiError(503, "master_key_missing", _MSG_NO_KEY) from None
 
 
 @asynccontextmanager
@@ -165,9 +233,13 @@ async def _http(backend: "ProvidersBackend") -> AsyncIterator[httpx.AsyncClient]
             yield http
 
 
+# Erro de leitura da credencial (`_read_credential`) → código do 409 do POST /test.
+_READ_ERROR_CODES = {MASTER_KEY_MISSING: "master_key_missing", UNDECRYPTABLE: "undecryptable"}
+
+
 def _check_provider(provider: str) -> None:
     if provider not in PROVIDERS:
-        raise HTTPException(404, f"provedor desconhecido: {provider}")
+        raise ApiError(404, "unknown_provider", f"provedor desconhecido: {provider}")
 
 
 def _read_credential(registry: ProviderRegistry, provider: str) -> tuple[Credential | None, str | None]:
@@ -179,8 +251,8 @@ def _read_credential(registry: ProviderRegistry, provider: str) -> tuple[Credent
         return None, UNDECRYPTABLE
 
 
-def _invalid(message: str) -> HTTPException:
-    return HTTPException(422, message)
+def _invalid(message: str) -> ApiError:
+    return ApiError(422, "invalid_body", message)
 
 
 def _parse_config(body: Any) -> ProviderConfig:
@@ -222,7 +294,9 @@ def _parse_code(body: Any) -> str:
 
 
 def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
-    router = APIRouter(prefix=PREFIX, dependencies=[Depends(auth_dependency(token))])
+    router = APIRouter(
+        prefix=PREFIX, dependencies=[Depends(auth_dependency(token))], route_class=_ErrorRoute
+    )
     registry = backend.registry
 
     def view(provider: str, config: ProviderConfig, now: datetime) -> dict[str, Any]:
@@ -238,14 +312,22 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
                 backend.tokens.latest_window(provider, now),
                 backend.limits.active(provider, now),
                 now,
-            )
+                env_var=registry.credentials.var_name(provider),
+            ),
+            config,
         )
 
     def listing() -> dict[str, Any]:
         config = registry.config()
         now = backend.clock()
+        # Mesma escolha do worker (`activities._choose`), só para mostrar onde as tarefas rodam.
+        relevant = [p for p in (config.primary, config.fallback) if p is not None]
+        limits = {p: backend.limits.active(p, now) for p in relevant}
+        choice = choose_provider(config, limits, now, usable=registry.usable)
         return {
             "config": _config_json(config),
+            "tasks": _tasks_json(task_summary(config, choice, registry.usable)),
+            "connector": _connector_json(config),
             "providers": [view(p, config, now) for p in sorted(PROVIDERS)],
         }
 
@@ -275,7 +357,7 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
         try:
             registry.delete_credential(provider)
         except EnvManagedCredential as error:
-            raise HTTPException(409, str(error)) from None
+            raise ApiError(409, "env_managed", str(error)) from None
         return Response(status_code=204)
 
     @router.post("/{provider}/test")
@@ -283,7 +365,8 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
         _check_provider(provider)
         credential, error = await asyncio.to_thread(_read_credential, registry, provider)
         if credential is None:
-            raise HTTPException(409, error or "configure a credencial antes de testar")
+            code = _READ_ERROR_CODES.get(error or "", "no_credential")
+            raise ApiError(409, code, error or "configure a credencial antes de testar")
         async with _http(backend) as http:
             result = await test_connection(credential, http, backend.clock())
         await asyncio.to_thread(backend.tests.record, result)
@@ -298,7 +381,7 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
     async def current(provider: str, signin_id: str) -> PendingSignIn:
         pending = await signins.find(provider, signin_id)
         if pending is None:
-            raise HTTPException(404, _MSG_SIGNIN_GONE)
+            raise ApiError(404, "signin_not_found", _MSG_SIGNIN_GONE)
         return pending
 
     async def save(
@@ -317,11 +400,13 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
                 result.expires_at,
             )
         except EnvManagedCredential as error:
-            return SignInResult(SignInState.FAILED, str(error))
+            return SignInResult(SignInState.FAILED, str(error), error="env_managed")
         except MasterKeyMissing:
-            return SignInResult(SignInState.FAILED, _MSG_NO_KEY)
+            return SignInResult(SignInState.FAILED, _MSG_NO_KEY, error="master_key_missing")
         except ValueError:
-            return SignInResult(SignInState.FAILED, "credencial recebida inválida")
+            return SignInResult(
+                SignInState.FAILED, "credencial recebida inválida", error="invalid_credential"
+            )
         done = replace(result, credential=None)
         # Já gravou: o estado terminal vale mesmo que o teste de conexão estoure.
         pending.outcome = done
@@ -346,19 +431,23 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
             # O fluxo pode ter sido substituído ou cancelado enquanto esperava o lock ou durante
             # a chamada ao provedor; um fluxo trocado nunca grava credencial.
             if await signins.find(provider, signin_id) is not pending:
-                raise HTTPException(404, _MSG_SIGNIN_GONE)
+                raise ApiError(404, "signin_not_found", _MSG_SIGNIN_GONE)
             if pending.outcome is None:
                 if pending.flow.expires_at <= backend.clock():
-                    pending.outcome = SignInResult(SignInState.EXPIRED, _MSG_SIGNIN_EXPIRED)
+                    pending.outcome = SignInResult(
+                        SignInState.EXPIRED, _MSG_SIGNIN_EXPIRED, error="expired"
+                    )
                 else:
                     async with _http(backend) as http:
                         try:
                             result = await step(pending.flow, http, backend.clock())
                         except SignInUnavailable as error:
-                            raise HTTPException(502, f"{_MSG_SIGNIN_UNAVAILABLE} ({error})") from None
+                            raise ApiError(
+                                502, "provider_unavailable", f"{_MSG_SIGNIN_UNAVAILABLE} ({error})"
+                            ) from None
                         if result.state is SignInState.CONNECTED:
                             if await signins.find(provider, signin_id) is not pending:
-                                raise HTTPException(404, _MSG_SIGNIN_GONE)
+                                raise ApiError(404, "signin_not_found", _MSG_SIGNIN_GONE)
                             result = await save(pending, provider, result, http)
                     if result.state is SignInState.PENDING:
                         return await signin_json(provider, result)
@@ -366,7 +455,11 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
             return await signin_json(provider, pending.outcome)
 
     async def signin_json(provider: str, result: SignInResult) -> dict[str, Any]:
-        body: dict[str, Any] = {"state": str(result.state), "message": result.message}
+        body: dict[str, Any] = {
+            "state": str(result.state),
+            "message": result.message,
+            "error": result.error,
+        }
         if result.state is SignInState.CONNECTED:
             body["provider"] = await asyncio.to_thread(view_now, provider)
         return body
@@ -384,7 +477,9 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
                 async with _http(backend) as http:
                     flow = await CodexDeviceSignIn.start(http, now)
             except SignInUnavailable as error:
-                raise HTTPException(502, f"{_MSG_SIGNIN_UNAVAILABLE} ({error})") from None
+                raise ApiError(
+                    502, "provider_unavailable", f"{_MSG_SIGNIN_UNAVAILABLE} ({error})"
+                ) from None
         pending = await signins.open(flow)
         return {"signin_id": pending.id, **flow.describe()}
 
@@ -405,15 +500,16 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
     ) -> dict[str, Any]:
         _check_provider(provider)
         if provider != "claude":
-            raise HTTPException(404, "este provedor não usa código colado")
+            raise ApiError(404, "code_not_supported", "este provedor não usa código colado")
         code = _parse_code(body)
 
         async def step(flow: Any, http: httpx.AsyncClient, now: datetime) -> SignInResult:
             try:
                 return await flow.submit_code(http, code, now)
             except InvalidCode as error:
-                raise HTTPException(
+                raise ApiError(
                     400,
+                    "invalid_code",
                     {"state": "pending", "error": "invalid_code", "message": str(error)},
                 ) from None
 
@@ -423,7 +519,7 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
     async def cancel_signin(provider: str, signin_id: str) -> Response:
         _check_provider(provider)
         if not await signins.cancel(provider, signin_id):
-            raise HTTPException(404, _MSG_SIGNIN_GONE)
+            raise ApiError(404, "signin_not_found", _MSG_SIGNIN_GONE)
         return Response(status_code=204)
 
     return router

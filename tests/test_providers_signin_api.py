@@ -170,6 +170,7 @@ class SignInApiTests(unittest.TestCase):
         self.assertEqual(listed["auth_method"], "account")
         self.assertEqual(listed["expires_at"], expected)
         self.assertEqual(self.registry.credential("claude").value, CLAUDE_SECRET)
+        self.assertIsNone(body["error"])
 
     def test_claude_invalid_code_400_keeps_pending(self) -> None:
         client = self.client()
@@ -181,6 +182,7 @@ class SignInApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         detail = response.json()["detail"]
         self.assertEqual((detail["state"], detail["error"]), ("pending", "invalid_code"))
+        self.assertEqual(response.json()["error"], "invalid_code")
         self.assertTrue(detail["message"])
         got = client.get(f"/api/providers/claude/signin/{signin_id}", headers=AUTH)
         self.assertEqual(got.json()["state"], "pending")
@@ -194,6 +196,7 @@ class SignInApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 502)
         self.assertIn("HTTP 503", response.json()["detail"])
+        self.assertEqual(response.json()["error"], "provider_unavailable")
         self.assertNotIn("boom", response.text)
         got = client.get(f"/api/providers/claude/signin/{signin_id}", headers=AUTH)
         self.assertEqual(got.json()["state"], "pending")
@@ -204,6 +207,7 @@ class SignInApiTests(unittest.TestCase):
         response = client.post("/api/providers/codex/signin", headers=AUTH)
         self.assertEqual(response.status_code, 502)
         self.assertIn("HTTP 500", response.json()["detail"])
+        self.assertEqual(response.json()["error"], "provider_unavailable")
 
     def test_codex_start_404_says_device_code_disabled(self) -> None:
         client = self.client()
@@ -238,6 +242,7 @@ class SignInApiTests(unittest.TestCase):
             f"/api/providers/codex/signin/{signin_id}/code", headers=AUTH, json={"code": "abc#def"}
         )
         self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"], "code_not_supported")
 
     def test_code_body_422_without_echo(self) -> None:
         client = self.client()
@@ -266,6 +271,7 @@ class SignInApiTests(unittest.TestCase):
         response = client.post("/api/providers/claude/signin", headers=AUTH)
         self.assertEqual(response.status_code, 409)
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", response.text)
+        self.assertEqual(response.json()["error"], "env_managed")
         codex = self.client(EnvCredentials(codex_api_key="k"))
         self.assertEqual(codex.post("/api/providers/codex/signin", headers=AUTH).status_code, 409)
         self.assertEqual(self.requests, [])
@@ -273,7 +279,8 @@ class SignInApiTests(unittest.TestCase):
     def test_without_master_key_503(self) -> None:
         client = self.client(key=None)
         for provider in ("claude", "codex"):
-            self.assertEqual(client.post(f"/api/providers/{provider}/signin", headers=AUTH).status_code, 503)
+            response = client.post(f"/api/providers/{provider}/signin", headers=AUTH)
+            self.assertEqual((response.status_code, response.json()["error"]), (503, "master_key_missing"))
         self.assertEqual(self.requests, [])
 
     # --- Codex ---
@@ -334,17 +341,25 @@ class SignInApiTests(unittest.TestCase):
         signin_id, _ = self.start_codex(client)
         self.respond(DEVICE_TOKEN_URL, httpx.Response(400, json={"error": "access_denied"}))
         denied = self.get(client, "codex", signin_id).json()
-        self.assertEqual(denied["state"], "denied")
+        self.assertEqual((denied["state"], denied["error"]), ("denied", "denied"))
 
         signin_id, _ = self.start_codex(client)
         self.respond(DEVICE_TOKEN_URL, httpx.Response(400, json={"error": "expired_token"}))
-        self.assertEqual(self.get(client, "codex", signin_id).json()["state"], "expired")
+        expired = self.get(client, "codex", signin_id).json()
+        self.assertEqual((expired["state"], expired["error"]), ("expired", "expired"))
 
         signin_id, _ = self.start_codex(client)
         before = self.calls(DEVICE_TOKEN_URL)
         self.clock.advance(minutes=16)
         self.assertEqual(self.get(client, "codex", signin_id).json()["state"], "expired")
         self.assertEqual(self.calls(DEVICE_TOKEN_URL), before)
+
+    def test_codex_failed_status_has_provider_error(self) -> None:
+        client = self.client()
+        signin_id, _ = self.start_codex(client)
+        self.respond(DEVICE_TOKEN_URL, httpx.Response(400, json={"error": "invalid_request"}))
+        body = self.get(client, "codex", signin_id).json()
+        self.assertEqual((body["state"], body["error"]), ("failed", "provider_error"))
 
     def test_repeat_get_after_connected_does_not_save_again(self) -> None:
         client = self.client()
@@ -461,14 +476,18 @@ class SignInApiTests(unittest.TestCase):
         signin_id, _ = self.start_claude(client)
         url = f"/api/providers/claude/signin/{signin_id}"
         self.assertEqual(client.delete(url, headers=AUTH).status_code, 204)
-        self.assertEqual(client.get(url, headers=AUTH).status_code, 404)
-        self.assertEqual(client.delete(url, headers=AUTH).status_code, 404)
+        got = client.get(url, headers=AUTH)
+        self.assertEqual((got.status_code, got.json()["error"]), (404, "signin_not_found"))
+        gone = client.delete(url, headers=AUTH)
+        self.assertEqual((gone.status_code, gone.json()["error"]), (404, "signin_not_found"))
 
     def test_unknown_id_and_other_provider_404(self) -> None:
         client = self.client()
         signin_id, _ = self.start_claude(client)
-        self.assertEqual(self.get(client, "claude", "nope").status_code, 404)
-        self.assertEqual(self.get(client, "codex", signin_id).status_code, 404)
+        unknown = self.get(client, "claude", "nope")
+        self.assertEqual((unknown.status_code, unknown.json()["error"]), (404, "signin_not_found"))
+        other = self.get(client, "codex", signin_id)
+        self.assertEqual((other.status_code, other.json()["error"]), (404, "signin_not_found"))
         self.assertEqual(self.get(client, "outro", signin_id).status_code, 404)
         self.assertEqual(client.delete(f"/api/providers/codex/signin/{signin_id}", headers=AUTH).status_code, 404)
 
@@ -476,7 +495,8 @@ class SignInApiTests(unittest.TestCase):
         client = self.client()
         signin_id, state = self.start_claude(client)
         self.clock.advance(minutes=11)
-        self.assertEqual(self.get(client, "claude", signin_id).json()["state"], "expired")
+        expired = self.get(client, "claude", signin_id).json()
+        self.assertEqual((expired["state"], expired["error"]), ("expired", "expired"))
         response = client.post(
             f"/api/providers/claude/signin/{signin_id}/code", headers=AUTH, json={"code": f"abc#{state}"}
         )
