@@ -114,6 +114,8 @@ def _view_json(view: ProviderView) -> dict[str, Any]:
                 "tested_at": view.last_test.tested_at.astimezone(UTC).isoformat(),
                 "ok": view.last_test.ok,
                 "message": view.last_test.message,
+                "error_code": view.last_test.error_code,
+                "http_status": view.last_test.http_status,
             }
             if view.last_test
             else None
@@ -130,6 +132,8 @@ def _test_json(test: ConnectionTest) -> dict[str, Any]:
     return {
         "ok": test.ok,
         "auth_error": test.auth_error,
+        "error_code": test.error_code,
+        "http_status": test.http_status,
         "message": test.message,
         "tested_at": test.tested_at.astimezone(UTC).isoformat(),
         "account": test.account,

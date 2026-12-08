@@ -427,7 +427,7 @@ em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 s
 | `PUT /api/providers/config` | `{primary, fallback, failover}` | 200 = corpo do GET; 422 se inválida |
 | `PUT /api/providers/{id}/credential` | `{kind: "api_key" \| "account", value}` | 200 = o provedor; 409 credencial do ambiente; 422 inválida; 503 sem `FACTORY_CREDENTIALS_KEY` |
 | `DELETE /api/providers/{id}/credential` | — | 204 (também se não existia); 409 credencial do ambiente |
-| `POST /api/providers/{id}/test` | — | 200 `{ok, auth_error, message, tested_at, account, plan}`; 409 sem credencial |
+| `POST /api/providers/{id}/test` | — | 200 `{ok, auth_error, error_code, http_status, message, tested_at, account, plan}`; 409 sem credencial |
 | `POST /api/providers/{id}/signin` | — | 200 `{signin_id, method, url, expires_at, ...}`; 409 credencial do ambiente; 502 provedor fora ou resposta inesperada (com o status HTTP ou tipo do erro; Codex 404 = device code não habilitado); 503 sem `FACTORY_CREDENTIALS_KEY` |
 | `GET /api/providers/{id}/signin/{signin_id}` | — | 200 `{state, message, provider?}`; 404 id desconhecido |
 | `POST /api/providers/claude/signin/{signin_id}/code` | `{code}` | 200 como o GET; 400 `invalid_code` (continua `pending`); 422 corpo inválido |
@@ -447,6 +447,12 @@ token ou `auth.json` grava sem data) ou um teste recusado (401/403) **da mesma c
 credencial descarta o resultado antigo. Rede fora ou erro do provedor é `test_failed`.
 O teste chama o provedor direto do servidor (leitura leve, sem sandbox) e nunca renova o `auth.json`
 do Codex: access token vencido só é anotado, e o worker renova na próxima sessão.
+
+**PER-74 (PR 4): campos prontos para a UI.** O teste de conexão (resposta do `POST /test` e
+`last_test` da view) traz `error_code`: `rejected` (o provedor recusou a credencial, 401/403 com JSON,
+ou `auth.json` inválido), `network` (rede fora), `blocked` (403 sem JSON, página de bloqueio na frente
+do provedor) ou `provider_error` (outro status não 2xx); `null` quando `ok`. `http_status` é o status
+HTTP que decidiu o resultado, quando houve. Use o código; `message` é diagnóstico livre.
 
 **Conectar pela API (sign-in).** Sem terminal: a API abre o fluxo, você autoriza no navegador e ela
 grava a credencial `account` (substitui até uma `api_key`) e roda o teste de conexão. Precisa de

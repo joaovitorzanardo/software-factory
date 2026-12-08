@@ -618,7 +618,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `ProviderRegistry` (env vence banco; credencial do env responde 409) e lê `session_windows`
   (`TokenStore.latest_window`: maior `resets_at`, depois maior utilização; vazia se a janela já
   virou), `provider_limits` (`ProviderLimitStore.active`) e a tabela nova
-  `provider_tests(provider PK, tested_at, ok, auth_error, message, account, plan, fingerprint)`
+  `provider_tests(provider PK, tested_at, ok, auth_error, message, account, plan, fingerprint,
+  error_code, http_status)` (as duas últimas da PER-74, migradas por `ALTER TABLE` idempotente)
   (`providers/test_store.py`). O status sai de `provider_view` (`providers/status.py`, pura): sem
   credencial (ou ilegível: chave mestra ausente/errada, com `error`) → `disconnected`; teste da
   **mesma** credencial (impressão digital sha256 de 16 hex; para a conta do Codex, do
@@ -672,6 +673,17 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   nunca o renova. Origem dos client IDs e endpoints (CLI 2.1.335 e `codex-rs` `rust-v0.173.0`): seção
   "Sign-in dos provedores (PER-43)" abaixo. **Deploy PER-43:** sem restrição (nenhum workflow nem
   assinatura de activity muda).
+- **Campos prontos para a UI de provedores (PER-74, PR 4):** tudo em `providers/`, sem tocar em
+  `api.py`, `ui/`, `selection.py` nem `activities.py`. Textos para a UI em inglês; `message`/`detail`
+  seguem em português e o front usa os códigos.
+  - Teste de conexão: `ConnectionTest` ganha `error_code` (`rejected`: 401/403 com JSON ou
+    `auth.json` inválido; `network`: `httpx.HTTPError`; `blocked`: 403 sem JSON; `provider_error`:
+    outro não 2xx; `None` quando ok, inclusive o access token vencido do Codex) e `http_status`. No
+    `account` do Claude, o fallback de `/profile` para `/v1/models` continua decidido por
+    `auth_error` e vale o resultado da segunda chamada. Linhas gravadas antes da migração leem
+    `null`.
+  - **Deploy PER-74 (PR 4):** sem restrição (nenhum workflow nem assinatura de activity muda; a
+    coluna nova de `provider_tests` só é lida e gravada pela `api`).
 - **Orçamento por etapa (PER-49):** `_with_interruptions` chama `_check_budget` antes de cada
   execução do corpo (inclusive depois de interrupção ou failover). Ele lê, pela activity
   `stage_spend` (30 s, 3 tentativas), o custo conhecido e a maior fatia da janela de 5h entre os

@@ -245,6 +245,15 @@ class ProvidersApiTests(unittest.TestCase):
         self.assertIsNone(providers["claude"]["limit"])
         self.assertIsNone(providers["codex"]["window"])
 
+    def test_test_and_last_test_carry_error_code(self) -> None:
+        client = self.client()
+        self.set_secret(client)
+        self.responses.append(httpx.Response(401, json={"error": {"message": "invalid x-api-key"}}))
+        body = client.post("/api/providers/claude/test", headers=AUTH).json()
+        self.assertEqual((body["error_code"], body["http_status"]), ("rejected", 401))
+        last = self.providers(client)["claude"]["last_test"]
+        self.assertEqual((last["error_code"], last["http_status"]), ("rejected", 401))
+
 
 if __name__ == "__main__":
     unittest.main()
