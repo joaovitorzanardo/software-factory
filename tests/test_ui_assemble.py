@@ -198,7 +198,33 @@ class RowJsonTest(unittest.TestCase):
         self.assertEqual(row["tokens"]["cost_usd"], 1.5)
 
 
+class RowAttemptTest(unittest.TestCase):
+    def attempt(self, stage: str, attempt: int | None) -> tuple:
+        row = row_json(item("a", [issue_run("a", stage, status="running", start=at(2), attempt=attempt)]), NOW)
+        return row["attempt"], row["attempt_limit"]
+
+    def test_row_attempt_no_topo(self) -> None:
+        self.assertEqual(self.attempt("implement", 2), (2, MAX_FIX_ATTEMPTS))
+        self.assertEqual(self.attempt("implement", 0), (None, None))
+        self.assertEqual(self.attempt("implement", None), (None, None))
+        self.assertEqual(self.attempt("plan", 1), (None, None))
+        self.assertEqual(self.attempt("review", 1), (1, MAX_REVIEW_ROUNDS))
+
+    def test_row_sem_view_sem_attempt(self) -> None:
+        row = row_json(item("a"), NOW)
+        self.assertEqual((row["attempt"], row["attempt_limit"]), (None, None))
+
+
 class ExpandedJsonTest(unittest.TestCase):
+    def test_links_branch(self) -> None:
+        full = item("a", repo="acme/app", branch="factory/PER-1")
+        self.assertEqual(
+            expanded_json(full, "u", "n", NOW)["links"]["branch"],
+            "https://github.com/acme/app/tree/factory/PER-1",
+        )
+        self.assertIsNone(expanded_json(item("b", repo="acme/app"), "u", "n", NOW)["links"]["branch"])
+        self.assertIsNone(expanded_json(item("c", branch="x"), "u", "n", NOW)["links"]["branch"])
+
     def test_retry_hint_por_etapa(self) -> None:
         for stage, text in [
             ("plan", "Move the issue back to To Do to retry."),

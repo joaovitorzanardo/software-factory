@@ -482,6 +482,8 @@ class DetailTest(UiApiTestCase):
         (attempt,) = stage["attempts"]
         self.assertEqual((stage["stage"], stage["duration_s"]), ("implement", 7200.0))
         self.assertEqual(attempt["round"], 0)
+        test_node = next(s for s in attempt["sessions"] if s["key"] == "t1")
+        self.assertEqual(test_node["command"], "make test")
         self.assertEqual([s["key"] for s in attempt["sessions"]], ["s1", "t1"])
         self.assertEqual(data["cards"]["tokens"]["total"], 100)
 
@@ -619,6 +621,28 @@ class SessionTest(UiApiTestCase):
         self.assertNotIn("log_path", data)
         self.assertNotIn("raw_path", data)
         self.assertNotIn("segredo", json.dumps(data))
+
+    def test_cabecalho_failover_e_janela(self) -> None:
+        resets = int((NOW + timedelta(hours=2)).timestamp())
+        seed(self.db, issues=[issue_snapshot("a", "PER-1", "Primeira")],
+             sessions=[session_record("s-win", "a", failover_from="codex",
+                                      windows=(WindowSample(resets, 0.10, 0.15),))])
+        data = self.get("/api/sessions/s-win")
+        self.assertEqual(data["failover_from"], "codex")
+        self.assertEqual(data["window"]["provider"], "claude")
+        self.assertAlmostEqual(data["window"]["share"], 0.05)
+        self.assertEqual(data["window"]["resets_at"], (NOW + timedelta(hours=2)).isoformat())
+        self.assertEqual(data["window_text"], "Used 5.0% of Claude's 5-hour window")
+        for hidden in ("windows", "window_provider", "log_path"):
+            self.assertNotIn(hidden, data)
+
+    def test_cabecalho_sem_amostras_de_janela(self) -> None:
+        seed(self.db, issues=[issue_snapshot("a", "PER-1", "Primeira")],
+             sessions=[dataclasses.replace(session_record("s-api", "a"), auth_kind="api_key")])
+        data = self.get("/api/sessions/s-api")
+        self.assertIsNone(data["window"])
+        self.assertIsNone(data["window_text"])
+        self.assertNotIn("windows", data)
 
     def test_cabecalho_teste(self) -> None:
         seed(self.db, tests=[test_run("t1", "a")])

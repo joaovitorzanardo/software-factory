@@ -907,10 +907,27 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `session_logs`/`test_runs` e `issues.updated_at` (e a pergunta aberta); a issue entra no período
     por ela. Overview: semana corrente `[now−7d, now)` contra a anterior `[now−14d, now−7d)` para
     issues ativas (algum run aberto na janela), merges (`issue_merges`, senão `issues.finished_at` com
-    PR `merged`) e custo; `active` = estados `running`, `waiting` e `queued`. Detalhe: tentativa = um
-    run do workflow (`workflow_id`+`run_id`, numerado por início); sessão sem run no visibility vira um
-    run sintético (`status: null`); `fix_attempts` conta `implement_fix`/`implement_review_fix` pela
-    activity. Sessão `running` com o log sem escrita há mais de 10 min (ou sem arquivo) aparece como
+    PR `merged`) e custo; `active` = estados `running`, `waiting` e `queued`. Detalhe (PER-74, PR 2): a
+    árvore (`runs`) é uma lista de etapas; cada etapa traz `attempts`, uma por tentativa de correção
+    (`round` gravado nas sessões e em `test_runs.round`; `null` vira `0` = tentativa inicial). Teste
+    sem `round` (linha antiga) herda o round do nó de IA mais recente do mesmo run que começou antes
+    dele. Status da tentativa: `running` se algum nó roda, senão o do último teste, senão o do último
+    nó; duração = primeiro início ao maior fim (rodando = `now`); a da etapa soma os runs do workflow
+    (sem run no visibility, soma as tentativas). Tokens/custo da tentativa e da etapa somam só os nós de
+    IA (`run_tests` fica fora). Limitação conhecida: dentro da review, o loop de testes vermelhos
+    (`analyze_failure`/`implement_fix`) grava a numeração da correção, que pode coincidir com a da
+    rodada e cai na tentativa de mesmo número. Sessão sem run no visibility não some: entra na
+    tentativa pelo `round`. `fix_attempts` conta `implement_fix`/`implement_review_fix` pela
+    activity. Campos novos (aditivos): `GET /api/sessions/{key}` traz `failover_from` (provedor que
+    atingiu o limite antes), `window` (`{provider, share, resets_at}`: soma das fatias de janela de 5h
+    da sessão e o maior `resets_at`; `null` sem amostra, p.ex. chave de API) e `window_text` (texto
+    pronto, `Used 3.2% of Claude's 5-hour window`; `<0.1` para fatia positiva abaixo de 0,05%);
+    sessão de teste traz `command`; `header.links.branch` = `https://github.com/{repo}/tree/{branch}`
+    (`null` sem repo ou branch); todo bloco de tokens traz `in` = input + cache_write + cache_read; a
+    linha de Executions traz `attempt`/`attempt_limit` no topo (`attempt` só se a etapa atual tem
+    limite, `implement` ou `review`, e `attempt >= 1`; senão ambos `null`). Banco sem
+    `test_runs.round`, `sessions.failover_from` ou `session_windows.provider` responde 200 com `null`s.
+    Sessão `running` com o log sem escrita há mais de 10 min (ou sem arquivo) aparece como
     `stale` (o banco não muda). `run_tests` fica fora de custo e tokens (só aparece na árvore e como
     "último teste"). Tokens sempre em quatro partes + `total` e `cost_usd` (`null` sem custo
     conhecido; a soma usa só os conhecidos).

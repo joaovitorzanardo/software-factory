@@ -234,9 +234,20 @@ def project_json(issue: IssueRow) -> dict | None:
     return {"id": issue.project_id, "name": issue.project_name} if issue.project_id else None
 
 
+def _top_attempt(view: IssueView | None) -> tuple[int | None, int | None]:
+    """`attempt`/`attempt_limit` da etapa atual; só quando ela tem limite e já há tentativa."""
+    if view is None:
+        return None, None
+    limit = _ATTEMPT_LIMITS.get(view.stage)
+    if limit is None or view.attempt is None or view.attempt < 1:
+        return None, None
+    return view.attempt, limit
+
+
 def row_json(item: IssueItem, now: datetime) -> dict:
     """Linha da lista de Executions."""
     issue = item.issue
+    attempt, attempt_limit = _top_attempt(item.view)
     return {
         "identifier": issue.identifier,
         "issue_id": item.issue_id,
@@ -246,6 +257,8 @@ def row_json(item: IssueItem, now: datetime) -> dict:
         "type": issue.type,
         "state": item.view.state if item.view else None,
         "stage": item.view.stage if item.view else None,
+        "attempt": attempt,
+        "attempt_limit": attempt_limit,
         "steps": _steps(item.view),
         "tokens": _usage_tokens(item.usage),
         "updated_at": iso(item.updated_at),
@@ -294,11 +307,14 @@ def _links(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict:
     compare = None
     if issue.repo and issue.default_branch and issue.branch:
         compare = f"https://github.com/{issue.repo}/compare/{issue.default_branch}...{issue.branch}"
+    branch = None
+    if issue.repo and issue.branch:
+        branch = f"https://github.com/{issue.repo}/tree/{issue.branch}"
     temporal = None
     if item.runs:
         latest = max(item.runs, key=lambda run: run.execution.started_at)
         temporal = f"{temporal_ui_url.rstrip('/')}/namespaces/{namespace}/workflows/{latest.workflow_id}"
-    return {"linear": issue.url, "pr": issue.pr_url, "compare": compare, "temporal": temporal}
+    return {"linear": issue.url, "pr": issue.pr_url, "branch": branch, "compare": compare, "temporal": temporal}
 
 
 def _answerable(question: dict, runs: list[IssueRun]) -> bool:
