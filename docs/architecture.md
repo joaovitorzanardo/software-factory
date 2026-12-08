@@ -690,6 +690,15 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     (mesma precedência de `for_provider`) e só aparece com credencial do ambiente.
     `account_display` mascara a parte local (sem `@`, devolve como veio) e `plan_label` tira o
     prefixo `claude_` e acrescenta `plan`.
+  - Resumo e impacto (`providers/task_summary.py`, puro): `tasks`, `connector` e `disconnect_impact`.
+    **Decisão:** desconectar o primário não muda `choose_provider` nem `activities.py`; a API só
+    informa o impacto. O failover só cobre limite de uso e, sem credencial, a sessão falha no
+    `build`; por isso o primário sem credencial dá `tasks.state = "stopped"` mesmo com failover
+    ligado, e `disconnect_impact` do primário nunca promete mover as tarefas. `tasks` usa
+    `choose_provider` com os limites ativos do primário e do fallback e `ProviderRegistry.usable`,
+    que tem o mesmo critério de `activities._usable` (duplicado porque a API não importa o worker).
+    `disconnect_impact` é `null` sem credencial ou com credencial do ambiente (o DELETE dá 409).
+    O conector sempre fala em "usage limit".
   - **Deploy PER-74 (PR 4):** sem restrição (nenhum workflow nem assinatura de activity muda; a
     coluna nova de `provider_tests` só é lida e gravada pela `api`).
 - **Orçamento por etapa (PER-49):** `_with_interruptions` chama `_check_budget` antes de cada

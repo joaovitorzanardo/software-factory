@@ -32,6 +32,7 @@ from software_factory.providers.registry import (
     ProviderRegistry,
 )
 from software_factory.providers.secrets import SecretBox, SecretDecryptError
+from software_factory.providers.selection import choose_provider
 from software_factory.providers.signin import (
     InvalidCode,
     PendingSignIn,
@@ -42,7 +43,13 @@ from software_factory.providers.signin import (
 )
 from software_factory.providers.signin_claude import ClaudeSignIn
 from software_factory.providers.signin_codex import CodexDeviceSignIn
-from software_factory.providers.status import ProviderView, provider_view
+from software_factory.providers.status import ProviderStatus, ProviderView, provider_view
+from software_factory.providers.task_summary import (
+    TaskSummary,
+    connector,
+    disconnect_impact,
+    task_summary,
+)
 from software_factory.providers.test_store import ConnectionTest, ProviderTestStore
 
 PREFIX = "/api/providers"
@@ -86,7 +93,12 @@ def _iso(epoch: int | None) -> str | None:
     return None if epoch is None else datetime.fromtimestamp(epoch, UTC).isoformat()
 
 
-def _view_json(view: ProviderView) -> dict[str, Any]:
+def _view_json(view: ProviderView, config: ProviderConfig) -> dict[str, Any]:
+    impact = (
+        None
+        if view.status is ProviderStatus.DISCONNECTED or view.managed_by_env
+        else disconnect_impact(view.id, config)
+    )
     return {
         "id": view.id,
         "label": view.label,
@@ -127,7 +139,23 @@ def _view_json(view: ProviderView) -> dict[str, Any]:
         "renewal": view.renewal,
         "account_display": view.account_display,
         "plan_label": view.plan_label,
+        "disconnect_impact": {"code": impact.code, "text": impact.text} if impact else None,
     }
+
+
+def _tasks_json(summary: TaskSummary) -> dict[str, Any]:
+    return {
+        "state": summary.state,
+        "active_provider": summary.active_provider,
+        "failover_from": summary.failover_from,
+        "text": summary.text,
+        "resumes_at": _iso(summary.resumes_at),
+    }
+
+
+def _connector_json(config: ProviderConfig) -> dict[str, str]:
+    title, detail = connector(config)
+    return {"title": title, "detail": detail}
 
 
 def _config_json(config: ProviderConfig) -> dict[str, Any]:
@@ -249,14 +277,21 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
                 backend.limits.active(provider, now),
                 now,
                 env_var=registry.credentials.var_name(provider),
-            )
+            ),
+            config,
         )
 
     def listing() -> dict[str, Any]:
         config = registry.config()
         now = backend.clock()
+        # Mesma escolha do worker (`activities._choose`), só para mostrar onde as tarefas rodam.
+        relevant = [p for p in (config.primary, config.fallback) if p is not None]
+        limits = {p: backend.limits.active(p, now) for p in relevant}
+        choice = choose_provider(config, limits, now, usable=registry.usable)
         return {
             "config": _config_json(config),
+            "tasks": _tasks_json(task_summary(config, choice, registry.usable)),
+            "connector": _connector_json(config),
             "providers": [view(p, config, now) for p in sorted(PROVIDERS)],
         }
 

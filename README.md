@@ -423,7 +423,7 @@ em `/api/providers`, todas com `Authorization: Bearer $FACTORY_API_TOKEN` (401 s
 
 | Método e caminho | Corpo | Resposta |
 | --- | --- | --- |
-| `GET /api/providers` | — | 200 `{config: {primary, fallback, failover}, providers: [...]}` |
+| `GET /api/providers` | — | 200 `{config: {primary, fallback, failover}, tasks, connector, providers: [...]}` |
 | `PUT /api/providers/config` | `{primary, fallback, failover}` | 200 = corpo do GET; 422 se inválida |
 | `PUT /api/providers/{id}/credential` | `{kind: "api_key" \| "account", value}` | 200 = o provedor; 409 credencial do ambiente; 422 inválida; 503 sem `FACTORY_CREDENTIALS_KEY` |
 | `DELETE /api/providers/{id}/credential` | — | 204 (também se não existia); 409 credencial do ambiente |
@@ -459,7 +459,15 @@ ex.: `ANTHROPIC_API_KEY`; nunca o valor), `status_reason` (`credential_expired`,
 `test_failed`; `null` quando conectado ou sem credencial), `expired_at` (quando a credencial venceu ou
 quando o teste foi recusado), `renewal` (`auto`: conta do Codex, que o worker renova; `expires`: a
 credencial tem `expires_at`, como o token do sign-in do Claude; `null` nos outros casos),
-`account_display` (conta mascarada, `j•••@gmail.com`) e `plan_label` (`Max plan`, `Team plan`).
+`account_display` (conta mascarada, `j•••@gmail.com`), `plan_label` (`Max plan`, `Team plan`) e
+`disconnect_impact` (`{code, text}`, o que acontece com as tarefas se a credencial for removida:
+`stops_tasks`, `loses_failover` ou `none`; `null` sem credencial ou com credencial do ambiente).
+
+O `GET` (e o `PUT /config`) também traz `tasks` (`{state, active_provider, failover_from, text,
+resumes_at}`: onde as tarefas rodam agora, com `state` `primary`, `failover`, `paused` ou `stopped`;
+`resumes_at` só em `paused`) e `connector` (`{title, detail}`, o texto entre primário e fallback).
+Os textos vêm prontos e em inglês. Desconectar o primário **não** passa as tarefas para o fallback:
+o failover só cobre limite de uso, e sem credencial as tarefas param (`stopped`).
 
 **Conectar pela API (sign-in).** Sem terminal: a API abre o fluxo, você autoriza no navegador e ela
 grava a credencial `account` (substitui até uma `api_key`) e roda o teste de conexão. Precisa de

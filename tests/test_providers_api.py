@@ -263,6 +263,40 @@ class ProvidersApiTests(unittest.TestCase):
         self.assertIsNone(self.providers(client)["codex"]["env_var"])
         self.assertNotIn(SECRET, client.get("/api/providers", headers=AUTH).text)
 
+    def test_listing_tasks_connector_and_disconnect_impact(self) -> None:
+        client = self.client()
+        client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": "codex", "failover": True})
+        body = client.get("/api/providers", headers=AUTH).json()
+        self.assertEqual(body["tasks"]["state"], "stopped")  # nada conectado
+        self.assertEqual(body["connector"]["title"], "If Claude Code hits its usage limit → switch to Codex")
+        self.assertIsNone(self.providers(client)["claude"]["disconnect_impact"])
+        self.set_secret(client)
+        body = client.get("/api/providers", headers=AUTH).json()
+        self.assertEqual((body["tasks"]["state"], body["tasks"]["active_provider"]), ("primary", "claude"))
+        self.assertEqual(self.providers(client)["claude"]["disconnect_impact"]["code"], "stops_tasks")
+        saved = client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": None}).json()
+        self.assertEqual(saved["connector"]["title"], "No fallback provider")
+        self.assertEqual(saved["tasks"]["state"], "primary")
+
+    def test_failover_summary_when_primary_limited(self) -> None:
+        client = self.client()
+        client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": "codex", "failover": True})
+        self.set_secret(client)
+        self.set_secret(client, "codex", "sk-proj-codexcodexcodex1234")
+        resets = int((datetime.now(UTC) + timedelta(hours=2)).timestamp())
+        ProviderLimitStore(self.path).record(ProviderLimit("claude", LimitReason.FIVE_HOUR, resets, datetime.now(UTC)))
+        tasks = client.get("/api/providers", headers=AUTH).json()["tasks"]
+        self.assertEqual((tasks["state"], tasks["active_provider"], tasks["failover_from"]), ("failover", "codex", "claude"))
+        self.assertEqual(tasks["text"], "Claude Code hit its usage limit, so tasks run on Codex.")
+        ProviderLimitStore(self.path).record(ProviderLimit("codex", LimitReason.FIVE_HOUR, resets + 60, datetime.now(UTC)))
+        tasks = client.get("/api/providers", headers=AUTH).json()["tasks"]
+        self.assertEqual(tasks["state"], "paused")
+        self.assertEqual(datetime.fromisoformat(tasks["resumes_at"]).timestamp(), resets)
+
+    def test_env_managed_has_no_disconnect_impact(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key=SECRET))
+        self.assertIsNone(self.providers(client)["claude"]["disconnect_impact"])
+
 
 if __name__ == "__main__":
     unittest.main()
