@@ -24,6 +24,7 @@ from software_factory.orchestration.token_usage import (
     TokenCounts,
     stage_for_workflow,
 )
+from software_factory.ui import state_texts
 from software_factory.ui.reads import IssueRow, UsageRow, parse_iso, tokens_json
 from software_factory.ui.temporal_reads import IssueRun
 
@@ -32,6 +33,8 @@ _ATTEMPT_LIMITS = {STAGE_IMPLEMENT: MAX_FIX_ATTEMPTS, STAGE_REVIEW: MAX_REVIEW_R
 _ACTIVE_STATES = (STATE_RUNNING, STATE_WAITING)
 # Estados da tabela "ativas" da Overview.
 OVERVIEW_ACTIVE_STATES = (STATE_RUNNING, STATE_WAITING, STATE_QUEUED)
+# Pergunta que expira em menos que isto ganha `expires_soon` (PER-74).
+EXPIRES_SOON = timedelta(hours=24)
 
 
 def iso(value: datetime | None) -> str | None:
@@ -49,6 +52,7 @@ class IssueItem:
     question: dict | None
     failure: dict | None
     last_test: dict | None
+    running_provider: str | None = None  # provedor da sessão em andamento (PER-74)
 
 
 def _latest(values: Iterable[datetime | None]) -> datetime | None:
@@ -65,6 +69,7 @@ def build_items(
     failures: dict[str, dict],
     tests: dict[str, dict],
     now: datetime,
+    running: dict[str, str] | None = None,
 ) -> list[IssueItem]:
     """Uma entrada por issue que aparece em qualquer fonte; o estado sai dos runs."""
     question_by_issue: dict[str, dict] = {}
@@ -100,6 +105,7 @@ def build_items(
                 question=question,
                 failure=failures.get(issue_id),
                 last_test=tests.get(issue_id),
+                running_provider=(running or {}).get(issue_id),
             )
         )
     return items
@@ -175,6 +181,8 @@ def _steps(view: IssueView | None) -> list[dict]:
                 "duration_s": None,
                 "attempt": None,
                 "attempt_limit": _ATTEMPT_LIMITS.get(stage),
+                "started_at": None,
+                "finished_at": None,
             }
             for stage in STAGE_ORDER
         ]
@@ -185,6 +193,8 @@ def _steps(view: IssueView | None) -> list[dict]:
             "duration_s": step.duration.total_seconds() if step.duration is not None else None,
             "attempt": step.attempt,
             "attempt_limit": step.attempt_limit,
+            "started_at": iso(step.started_at),
+            "finished_at": iso(step.finished_at),
         }
         for step in view.steps
     ]
@@ -212,9 +222,11 @@ def row_json(item: IssueItem, now: datetime) -> dict:
     }
 
 
-def _status_block(view: IssueView | None) -> dict | None:
+def _status_block(item: IssueItem) -> dict | None:
+    view = item.view
     if view is None:
         return None
+    issue = item.issue
     return {
         "hint": {"action": view.hint.action, "move_to": view.hint.move_to},
         "waiting_reason": view.waiting_reason or None,
@@ -222,6 +234,16 @@ def _status_block(view: IssueView | None) -> dict | None:
         "activity": (view.activity or None) if view.state in _ACTIVE_STATES else None,
         "temporal_status": view.temporal_status,
         "retry_hint": retry_hint(view),
+        "activity_text": state_texts.activity_text(view, item.running_provider),
+        "outcome_text": state_texts.outcome_text(
+            view,
+            default_branch=issue.default_branch,
+            merge_method=issue.pr_merge_method,
+            pr_number=issue.pr_number,
+            blocked_by=issue.blocked_by,
+        ),
+        "resume_hint": state_texts.resume_hint(view),
+        "blocked_by": list(issue.blocked_by) if view.state == STATE_QUEUED else [],
     }
 
 
@@ -248,7 +270,52 @@ def _links(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict:
     return {"linear": issue.url, "pr": issue.pr_url, "compare": compare, "temporal": temporal}
 
 
-def expanded_json(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict:
+def _answerable(question: dict, runs: list[IssueRun]) -> bool:
+    """O run que fez a pergunta ainda roda (mesma regra de `actions_api._waiting_question`)."""
+    asked = (question.get("workflow_id"), question.get("run_id"))
+    return any(
+        (run.workflow_id, run.run_id) == asked and run.execution.status == "running"
+        for run in runs
+    )
+
+
+def _expires_soon(expires_at: str | None, now: datetime) -> bool:
+    expires = parse_iso(expires_at)
+    return expires is not None and expires - now < EXPIRES_SOON
+
+
+def question_json(
+    question: dict, issue: IssueRow, runs: list[IssueRun], now: datetime
+) -> dict:
+    """Pergunta aberta como a UI mostra, igual no detalhe e no "precisa de você" (PER-74)."""
+    found = stage_for_workflow(question.get("workflow_id") or "")
+    reason = question.get("reason")
+    files = question.get("files") or []
+    sha = question.get("sha") or None
+    return {
+        "text": question.get("text"),
+        "reason": reason,
+        "reason_text": state_texts.reason_text(
+            reason,
+            stage=found[0] if found else None,
+            files=files,
+            default_branch=issue.default_branch,
+        ),
+        "created_at": question.get("created_at"),
+        "expires_at": question.get("expires_at"),
+        "expires_soon": _expires_soon(question.get("expires_at"), now),
+        "comment_id": question.get("comment_id"),
+        "merge_approval": reason == "sensitive_merge",
+        "files": files,
+        "sha": sha,
+        "sha_short": sha[:7] if sha else None,
+        "answerable": _answerable(question, runs),
+    }
+
+
+def expanded_json(
+    item: IssueItem, temporal_ui_url: str, namespace: str, now: datetime
+) -> dict:
     """Campos da linha expandida (vão junto da linha, sem uma segunda chamada)."""
     issue = item.issue
     question = item.question
@@ -256,11 +323,8 @@ def expanded_json(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict
     test = item.last_test
     return {
         "stages": _stages(item.usage),
-        "status_block": _status_block(item.view),
-        "question": {
-            key: question.get(key)
-            for key in ("text", "reason", "created_at", "expires_at", "comment_id")
-        } if question else None,
+        "status_block": _status_block(item),
+        "question": question_json(question, issue, item.runs, now) if question else None,
         "failure": {"text": failure.get("text"), "created_at": failure.get("created_at")}
         if failure else None,
         "branch": issue.branch,
@@ -286,7 +350,12 @@ def active_between(runs: dict[str, list[IssueRun]], start: datetime, end: dateti
     )
 
 
-def needs_you_json(questions: list[dict], issues: dict[str, IssueRow]) -> list[dict]:
+def needs_you_json(
+    questions: list[dict],
+    issues: dict[str, IssueRow],
+    runs: dict[str, list[IssueRun]],
+    now: datetime,
+) -> list[dict]:
     """Perguntas abertas para o bloco "precisa de você", mais antigas primeiro."""
     result = []
     for question in questions:
@@ -297,14 +366,9 @@ def needs_you_json(questions: list[dict], issues: dict[str, IssueRow]) -> list[d
                 "identifier": issue.identifier,
                 "issue_id": issue.issue_id,
                 "title": issue.title,
-                "reason": question.get("reason"),
-                "text": question.get("text"),
                 "stage": found[0] if found else None,
                 "waiting_since": question.get("created_at"),
-                "expires_at": question.get("expires_at"),
-                "merge_approval": question.get("reason") == "sensitive_merge",
-                "files": question.get("files") or [],
-                "comment_id": question.get("comment_id"),
+                **question_json(question, issue, runs.get(question["issue_id"], []), now),
             }
         )
     return result

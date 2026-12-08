@@ -15,6 +15,7 @@ from software_factory.api import create_private_app
 from software_factory.config import Settings
 from software_factory.orchestration.metadata import ProjectSnapshot
 from software_factory.orchestration.metadata_store import MetadataStore
+from software_factory.orchestration.models import PullRecord
 from software_factory.orchestration.token_usage import WindowSample
 from software_factory.orchestration.webhook_store import WebhookStore
 from software_factory.ui.http_api import UiBackend
@@ -189,6 +190,30 @@ class ExecutionsTest(UiApiTestCase):
         self.assertEqual(first["links"]["temporal"], "http://ui:8233/namespaces/default/workflows/implement-issue-a")
         self.assertEqual(first["status_block"]["activity"], "implement_issue")
 
+    def test_lista_com_sha_e_textos(self) -> None:
+        pull = PullRecord("b", "https://github.com/o/r/pull/142", "merged", "abc", "squash")
+        seed(
+            self.db,
+            issues=[
+                issue_snapshot("a", "PER-1", now=ago(days=1).isoformat()),
+                issue_snapshot("b", "PER-2", repo="o/r", pull=pull, now=ago(days=1).isoformat()),
+            ],
+            events=[question_event("q1", "a", workflow_id="review-issue-a", reason="sensitive_merge",
+                                   files=("CLAUDE.md",), sha="a1b2c3d4e5f6")],
+        )
+        self.temporal = FakeVisibilityClient(
+            [
+                fake_execution("review-issue-a", "r1", RUNNING, ago(hours=1), stage="review",
+                               waiting=True, waiting_reason="sensitive_merge"),
+                fake_execution("review-issue-b", "r2", COMPLETED, ago(hours=6), ago(hours=4),
+                               stage="review", outcome="merged"),
+            ]
+        )
+        items = {i["identifier"]: i for i in self.get("/api/executions")["items"]}
+        self.assertEqual(items["PER-1"]["question"]["sha"], "a1b2c3d4e5f6")
+        self.assertIs(items["PER-1"]["question"]["answerable"], True)
+        self.assertEqual(items["PER-2"]["status_block"]["outcome_text"], "Squash merged into main · PR #142.")
+
     def test_filtro_failed(self) -> None:
         self.seed_two()
         data = self.get("/api/executions", state="failed")
@@ -320,6 +345,43 @@ class OverviewTest(UiApiTestCase):
         self.assertEqual((entry["identifier"], entry["stage"], entry["merge_approval"]), ("PER-1", "review", True))
         self.assertEqual((entry["files"], entry["comment_id"]), (["x.py"], "c-q1"))
 
+    def seed_merge_question(self) -> None:
+        seed(
+            self.db,
+            issues=[issue_snapshot("a", "PER-1", "Primeira")],
+            events=[question_event("q1", "a", workflow_id="review-issue-a", reason="sensitive_merge",
+                                   files=("CLAUDE.md",), sha="a1b2c3d4e5f6",
+                                   expires_at=ago(hours=-5).isoformat())],
+        )
+
+    def test_needs_you_sha_e_answerable(self) -> None:
+        self.seed_merge_question()
+        self.temporal = FakeVisibilityClient(
+            [fake_execution("review-issue-a", "r1", RUNNING, ago(hours=1), stage="review", waiting=True,
+                            waiting_reason="sensitive_merge")]
+        )
+        (entry,) = self.get("/api/overview")["needs_you"]
+        self.assertEqual((entry["sha"], entry["sha_short"]), ("a1b2c3d4e5f6", "a1b2c3d"))
+        self.assertEqual(entry["reason_text"], "Approve merge: changes CLAUDE.md")
+        self.assertIs(entry["expires_soon"], True)
+        self.assertIs(entry["answerable"], True)
+
+    def test_needs_you_pergunta_orfa(self) -> None:
+        # Review Focus 1: o evento é do run r1, que fechou; quem roda agora é o r2.
+        self.seed_merge_question()
+        self.temporal = FakeVisibilityClient(
+            [
+                fake_execution("review-issue-a", "r1", COMPLETED, ago(hours=3), ago(hours=2), stage="review",
+                               outcome="stopped"),
+                fake_execution("review-issue-a", "r2", RUNNING, ago(hours=1), stage="review"),
+            ]
+        )
+        (entry,) = self.get("/api/overview")["needs_you"]
+        self.assertIs(entry["answerable"], False)
+        self.temporal = FakeVisibilityClient(error=rpc_error())
+        (entry,) = self.get("/api/overview")["needs_you"]
+        self.assertIs(entry["answerable"], False)
+
     def test_active_inclui_queued_antigo(self) -> None:
         seed(self.db, issues=[issue_snapshot("q", "PER-5", now=ago(days=20).isoformat())])
         self.temporal = FakeVisibilityClient(
@@ -410,6 +472,43 @@ class DetailTest(UiApiTestCase):
         self.assertIsNone(data["header"]["state"])
         (run,) = data["runs"][0]["runs"]
         self.assertEqual((run["status"], run["run_id"]), (None, "r1"))
+
+    def test_bloco_de_estado_textos(self) -> None:
+        with self.subTest("queued"):
+            seed(self.db, issues=[issue_snapshot("a", "PER-1", blocked_by=("ATL-131",))])
+            self.temporal = FakeVisibilityClient(
+                [fake_execution("plan-issue-a", "r1", COMPLETED, ago(days=1), ago(days=1), stage="plan",
+                                outcome="blocked")]
+            )
+            block = self.get("/api/executions/PER-1")["header"]["status_block"]
+            self.assertEqual(block["blocked_by"], ["ATL-131"])
+            self.assertEqual(block["outcome_text"], "Waiting for ATL-131 to be done.")
+        with self.subTest("merged"):
+            pull = PullRecord("b", "https://github.com/o/r/pull/142", "merged", "abc", "squash")
+            seed(self.db, issues=[issue_snapshot("b", "PER-2", repo="o/r", pull=pull)])
+            self.temporal = FakeVisibilityClient(
+                [fake_execution("review-issue-b", "r1", COMPLETED, ago(hours=3), ago(hours=2),
+                                stage="review", outcome="merged")]
+            )
+            block = self.get("/api/executions/PER-2")["header"]["status_block"]
+            self.assertEqual(block["outcome_text"], "Squash merged into main · PR #142.")
+        with self.subTest("running com provedor"):
+            seed(
+                self.db,
+                issues=[issue_snapshot("c", "PER-3")],
+                logs=[session_log("s1", "c", provider="codex", finished_at=None,
+                                  started_at=ago(minutes=30).isoformat())],
+            )
+            self.temporal = FakeVisibilityClient(
+                [fake_execution("implement-issue-c", "r1", RUNNING, ago(hours=1), stage="implement",
+                                activity="implement_plan")]
+            )
+            header = self.get("/api/executions/PER-3")["header"]
+            self.assertEqual(
+                header["status_block"]["activity_text"], "Codex is implementing the plan (implement_plan)."
+            )
+            self.assertEqual(header["steps"][1]["started_at"], ago(hours=1).isoformat())
+            self.assertIsNone(header["steps"][1]["finished_at"])
 
     def test_sem_banco_404(self) -> None:
         self.assertEqual(self.client().get("/api/executions/PER-1", headers=AUTH).status_code, 404)

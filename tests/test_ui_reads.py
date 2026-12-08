@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from software_factory.orchestration.metadata_store import MetadataStore
 from software_factory.orchestration.token_usage import TokenCounts, WindowSample
+from software_factory.orchestration.log_store import SessionStatus
 from software_factory.orchestration.models import EventKind, PullRecord
 from software_factory.ui.reads import (
     activity_times,
@@ -21,6 +22,7 @@ from software_factory.ui.reads import (
     merges_between,
     open_questions,
     readonly,
+    running_providers,
     search_issues,
     session_header,
     session_nodes,
@@ -144,6 +146,56 @@ class IssueReadsTest(ReadTestCase):
             self.assertIsNone(find_issue(conn, "nada"))
         with readonly(self.db + "x") as conn:
             self.assertIsNone(find_issue(conn, "abc"))
+
+    def test_blocked_by_e_metodo_do_merge(self) -> None:
+        pull = PullRecord("a", "https://github.com/o/r/pull/7", "merged", "abc", "squash")
+        seed(self.db, issues=[issue_snapshot("a", "PER-1", blocked_by=("ATL-131",), pull=pull)])
+        with readonly(self.db) as conn:
+            for issue in (load_issues(conn)["a"], find_issue(conn, "PER-1")):
+                self.assertEqual(issue.blocked_by, ("ATL-131",))
+                self.assertEqual(issue.pr_merge_method, "squash")
+
+    def test_blocked_by_invalido_vira_vazio(self) -> None:
+        # Review Focus 3
+        seed(self.db, issues=[issue_snapshot("a", "PER-1", blocked_by=("ATL-131",))])
+        for value in ("xx", "", '{"a": 1}'):
+            with self.subTest(value=value), closing(sqlite3.connect(self.db)) as raw:
+                raw.execute("UPDATE issues SET blocked_by = ?", (value,))
+                raw.commit()
+            with readonly(self.db) as conn:
+                self.assertEqual(load_issues(conn)["a"].blocked_by, ())
+
+    def test_issues_sem_colunas_novas(self) -> None:
+        # Review Focus 2
+        with closing(sqlite3.connect(self.db)) as raw:
+            raw.execute("CREATE TABLE issues (issue_id TEXT, identifier TEXT, updated_at TEXT)")
+            raw.execute("INSERT INTO issues VALUES ('a', 'PER-1', 't')")
+            raw.commit()
+        with readonly(self.db) as conn:
+            issue = load_issues(conn)["a"]
+        self.assertEqual(issue.blocked_by, ())
+        self.assertIsNone(issue.pr_merge_method)
+
+    def test_running_providers(self) -> None:
+        seed(
+            self.db,
+            logs=[
+                session_log("s1", "a", provider="claude", status=SessionStatus.COMPLETED),
+                session_log(
+                    "s2", "a", provider="codex", finished_at=None,
+                    started_at="2026-12-05T11:00:00+00:00",
+                ),
+                session_log(
+                    "s4", "a", provider="claude", finished_at=None,
+                    started_at="2026-12-05T10:30:00+00:00",
+                ),
+                session_log("s3", "b", status=SessionStatus.COMPLETED),
+            ],
+        )
+        with readonly(self.db) as conn:
+            self.assertEqual(running_providers(conn), {"a": "codex"})
+        with readonly(self.db + "x") as conn:
+            self.assertEqual(running_providers(conn), {})
 
     def test_search(self) -> None:
         seed(

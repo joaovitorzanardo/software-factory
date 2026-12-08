@@ -867,7 +867,9 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   `canceled`/`terminated` → `stopped`; `blocked` → `not_started`; outra fechada → `done`. Sem
   execução: `done` se alguma etapa posterior tem execução (retenção de 30 dias, ou issue movida à
   mão), senão `not_started`. `done` é `done` só com estado `merged`. `duration` = `closed_at −
-  started_at` (ou `now − started_at` rodando); `None` sem execução. `attempt` vem da execução;
+  started_at` (ou `now − started_at` rodando); `None` sem execução. `started_at`/`finished_at`
+  (PER-74) são o início e o fim da execução mais recente da etapa (`finished_at = None` enquanto
+  roda; os dois `None` sem execução). `attempt` vem da execução;
   `attempt_limit` = `MAX_FIX_ATTEMPTS` no implement e `MAX_REVIEW_ROUNDS` no review, `None` nas outras.
   **Deploy PER-27:** upserts novos em `plan-`, `implement-` e `review-issue-*` (comandos novos na
   sequência) e signal novo enviado por `pause-`/`cancel-issue-*`: deploy sem nenhum deles rodando.
@@ -911,6 +913,25 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   - **Dica de retomada (PER-71):** `status_block.retry_hint` na linha expandida e no `header` do
     detalhe; texto pronto (`issue_view.retry_hint`), nunca `null` com `state: failed`, `null` nos
     outros estados; sem estado (`status_block: null`) não há dica.
+  - **Bloco de estado e merge sensível (PER-74, PR 1):** só leitura, sem migration e **sem deploy
+    coordenado** (nenhum workflow, activity ou `models.py` mudou); o contrato só ganha campos.
+    `question` (linha expandida e `header`) e cada item de `needs_you` saem do mesmo
+    `assemble.question_json`: `sha`/`sha_short` (7 caracteres; `null` sem sha), `files`,
+    `merge_approval` (`reason == sensitive_merge`), `reason_text`, `expires_soon` (`expires_at − now`
+    < 24 h, inclusive já expirada; sem `expires_at` → `false`) e `answerable` (`true` só se o run da
+    pergunta, `workflow_id` + `run_id`, está `running` nos runs lidos, a mesma regra de
+    `actions_api._waiting_question`; pergunta órfã de run fechado ou Temporal fora → `false`).
+    `needs_you` também traz `created_at` (igual a `waiting_since`). `status_block` ganha
+    `activity_text` (só em `running`: `"Claude is implementing the plan (implement_plan)."`, com o
+    provedor da sessão `running` mais recente em `session_logs`, `reads.running_providers`; sem ele,
+    `"The factory"`; `run_tests` e `interruption_wait` sem sujeito), `outcome_text` (frase principal
+    de Merged com método de `issues.pr_merge_method`, branch padrão e número do PR; Stopped; Queued
+    com `"Waiting for X to be done."`), `resume_hint` (Stopped pela `hint`; Queued: `"Planning
+    starts automatically when it is."`) e `blocked_by` (de `issues.blocked_by`, só em `queued`, senão
+    `[]`). Cada item de `steps[]` ganha `started_at`/`finished_at`. Os textos (em inglês) e a tabela
+    de `reason_text` por motivo moram em `ui/state_texts.py`; `fix_limit` no implement não tem
+    número porque também cobre a estagnação. Coluna ausente (banco antigo) ou `blocked_by` com JSON
+    inválido viram `[]`/`null`, nunca 500.
   - **Temporal fora:** no meio da requisição, as rotas respondem 200 com o que o SQLite tem,
     `state: null` e `temporal_available: false` (o aviso é da `/api/health`). Na subida nada muda: o
     lifespan continua exigindo o Temporal.

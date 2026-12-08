@@ -119,6 +119,8 @@ class Step:
     duration: timedelta | None
     attempt: int | None
     attempt_limit: int | None
+    started_at: datetime | None = None  # início da execução mais recente da etapa
+    finished_at: datetime | None = None  # fim dela; None enquanto roda (PER-74)
 
 
 @dataclass(frozen=True)
@@ -241,6 +243,10 @@ def _steps(
                     _duration(execution, now),
                     execution.attempt,
                     _ATTEMPT_LIMITS.get(stage),
+                    started_at=execution.started_at,
+                    finished_at=(
+                        None if execution.status == STATUS_RUNNING else execution.closed_at
+                    ),
                 )
             )
             continue

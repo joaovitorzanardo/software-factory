@@ -150,6 +150,7 @@ class IssueSeed:
     now: str = "2026-12-05T09:00:00+00:00"
     started: bool = True
     pull: PullRecord | None = None
+    blocked_by: tuple[str, ...] | None = None
 
 
 def issue_snapshot(
@@ -164,6 +165,7 @@ def issue_snapshot(
     default_branch: str = "main",
     now: str = "2026-12-05T09:00:00+00:00",
     pull: PullRecord | None = None,
+    blocked_by: tuple[str, ...] | None = None,
 ) -> IssueSeed:
     snapshot = IssueSnapshot(
         issue_id=issue_id,
@@ -179,7 +181,7 @@ def issue_snapshot(
         priority_label=None,
     )
     target = RepoTarget(repo, "make test", default_branch=default_branch) if repo else None
-    return IssueSeed(snapshot, target, now, True, pull)
+    return IssueSeed(snapshot, target, now, True, pull, blocked_by)
 
 
 def question_event(
@@ -194,6 +196,7 @@ def question_event(
     files: tuple[str, ...] = (),
     question_key: str | None = None,
     sha: str | None = None,
+    expires_at: str | None = None,
 ) -> ExecutionEvent:
     return ExecutionEvent(
         key=key,
@@ -206,7 +209,7 @@ def question_event(
         created_at=created_at,
         reason=reason,
         comment_id=f"c-{key}",
-        expires_at=None,
+        expires_at=expires_at,
         files=files,
         question_key=question_key,
         sha=sha,
@@ -231,7 +234,7 @@ def seed(
     for item in issues:
         if item.snapshot.project:
             metadata.upsert_project(item.snapshot.project, item.target, (), item.now)
-        metadata.upsert_issue(item.snapshot, item.target, None, item.started, item.now)
+        metadata.upsert_issue(item.snapshot, item.target, item.blocked_by, item.started, item.now)
         if item.pull:
             metadata.record_pull(item.pull, item.now)
     for record in sessions:
