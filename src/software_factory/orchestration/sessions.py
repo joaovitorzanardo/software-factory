@@ -378,12 +378,12 @@ class SessionWorkflow:
             result_type=str,
         )
 
-    async def _run_tests(self, sandbox_id: str) -> TestRunResult:
+    async def _run_tests(self, sandbox_id: str, round: int | None = None) -> TestRunResult:
         # Uma tentativa só: timeout já vira vermelho dentro da activity. Queda do worker vira
         # SessionInterruption (o chamador faz o checkpoint e repete a sessão).
         return await execute_session(
             "run_tests",
-            RunTestsRequest(sandbox_id=sandbox_id, target=self.target),
+            RunTestsRequest(sandbox_id=sandbox_id, target=self.target, round=round),
             result_type=TestRunResult,
             start_to_close_timeout=timedelta(minutes=12),
         )
@@ -895,7 +895,7 @@ class SessionWorkflow:
                 return TestRunResult(
                     passed=False, output=f"implement_fix falhou: {failure_message(error)}"
                 )
-        return session, await self._run_tests(sandbox_id)
+        return session, await self._run_tests(sandbox_id, attempt or None)
 
     async def _analysis_session(
         self, issue: PlanIssueInput, state: str, test_output: str, attempts: list[FixAttempt]

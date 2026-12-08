@@ -618,7 +618,11 @@ class TestImplementIssueWorkflow(SharedTemporalTestCase):
         self.assertEqual([r.target for r in fake.implement_requests], [TARGET])
         self.assertEqual([r.target for r in fake.analyze_requests], [TARGET])
         self.assertEqual([r.target for r in fake.fix_requests], [TARGET])
-        self.assertEqual(fake.test_requests, [RunTestsRequest("sbx-1", TARGET)] * 2)
+        self.assertEqual(
+            fake.test_requests,
+            [RunTestsRequest("sbx-1", TARGET), RunTestsRequest("sbx-1", TARGET, round=1)],
+        )
+        self.assertEqual([r.round for r in fake.test_requests], [None, 1])
         self.assertEqual([c.target for c in fake.commits], [TARGET, TARGET])
         self.assertEqual([p.target for p in fake.pulls], [TARGET])
 

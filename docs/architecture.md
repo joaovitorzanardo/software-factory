@@ -137,7 +137,9 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 - **Log das sessões (PER-25):** no mesmo SQLite, `session_logs` (uma linha por sessão de IA, criada `running` no
   início e fechada no fim; `session_key` = `sessions.key`; status `running`/`completed`/`failed`/`timeout`/
   `interrupted`; `log_path`, `raw_path`, `skills`, `outputs`, `error`) e `test_runs` (uma por `run_tests`: comando,
-  `exit_code`, `duration_s`, `failing_count`, `failure_summary`, `log_path`), ambas por `CREATE TABLE IF NOT
+  `exit_code`, `duration_s`, `failing_count`, `failure_summary`, `log_path` e `round`, a tentativa de correção ou rodada da review que o
+  workflow informa em `RunTestsRequest.round`; `NULL` = tentativa inicial; `ALTER TABLE` idempotente em banco
+  antigo), ambas por `CREATE TABLE IF NOT
   EXISTS`, sem mexer no `user_version`. As linhas são JSONL legível em `FACTORY_LOG_DIR` (default `session-logs/`
   ao lado do `TOKEN_USAGE_DB`; `FactorySettings.log_dir = None` desliga). Cada provedor converte o próprio
   stream em linhas via `AIProvider.log_formatter()` (`claude_stream.LogFormatter`, `codex_stream.LogFormatter`);
@@ -694,6 +696,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`stagnation_question`, rótulo `STAGNATION_QUESTION`) quando as duas últimas tentativas da rodada
   (`stagnant`) têm a mesma assinatura não vazia, antes da checagem de `MAX_FIX_ATTEMPTS`. A
   implementação inicial não conta; a resposta reinicia a rodada (`round_start`).
+  **Deploy PER-74 (PR 2):** `RunTestsRequest` ganha `round` (default `None`; payload antigo desserializa) e o
+  workflow passa a preenchê-lo: deploy sem `implement-` ou `review-issue-*` rodando.
   **Deploy PER-49:** adiciona `stage_spend` antes de cada sessão e a pergunta de estagnação: deploy
   sem `plan-`, `implement-` ou `review-issue-*` rodando.
   **Deploy PER-47:** assinaturas e sequência das activities e dos workflows inalteradas

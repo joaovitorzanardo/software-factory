@@ -509,7 +509,7 @@ class ReviewIssueWorkflow(SessionWorkflow):
         sandbox_id = await self._create_sandbox(issue)
         try:
             reviewed_sha = await self._clone_branch(sandbox_id, issue)
-            tests = await self._run_tests(sandbox_id)
+            tests = await self._run_tests(sandbox_id, len(rounds) + 1)
             if not tests.passed:
                 return tests
             try:
@@ -591,7 +591,7 @@ class ReviewIssueWorkflow(SessionWorkflow):
                     )
                 return SessionOutcome(TestRunResult(passed=False, output=message), stage)
             try:
-                tests = await self._run_tests(sandbox_id)
+                tests = await self._run_tests(sandbox_id, round)
             except SessionInterruption:
                 # Antes do kill_sandbox do finally: guarda o que a correção mudou.
                 await self._checkpoint_interrupted(sandbox_id, issue, base_sha, stage)
