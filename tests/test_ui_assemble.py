@@ -16,6 +16,8 @@ from software_factory.ui.assemble import (
     row_json,
     run_tree,
     select,
+    sort_items,
+    type_options,
 )
 from software_factory.ui.reads import IssueRow, UsageRow
 from software_factory.ui.temporal_reads import IssueRun
@@ -136,6 +138,31 @@ class SelectTest(unittest.TestCase):
         items = [item(str(n)) for n in range(25)]
         self.assertEqual([i.issue_id for i in paginate(items, 2, 10)], [str(n) for n in range(10, 20)])
         self.assertEqual(paginate(items, 4, 10), [])
+
+
+class OptionsAndSortTest(unittest.TestCase):
+    def test_type_options(self) -> None:
+        items = [item("a", type="bug"), item("b", type="feature"), item("c", type="Feature"),
+                 item("d", type=None)]
+        self.assertEqual(type_options(items), ["bug", "Feature"])
+
+    def test_sort_items_cost(self) -> None:
+        cheap = item("a", updated_at=at(1))
+        cheap.usage = usage_row(cost=1.0)
+        unknown = item("b", updated_at=at(0))
+        unknown.usage = usage_row(cost=None)
+        pricey_old = item("c", updated_at=at(5))
+        pricey_old.usage = usage_row(cost=3.0)
+        pricey_new = item("d", updated_at=at(2))
+        pricey_new.usage = usage_row(cost=3.0)
+        items = [cheap, unknown, pricey_old, pricey_new]
+        self.assertEqual([i.issue_id for i in sort_items(items, "cost")], ["d", "c", "a", "b"])
+        self.assertEqual([i.issue_id for i in items], ["a", "b", "c", "d"])
+
+    def test_sort_items_updated(self) -> None:
+        items = [item("a", updated_at=at(3)), item("b", updated_at=at(1)), item("c", updated_at=at(2))]
+        start, end = NOW - timedelta(days=1), NOW
+        self.assertEqual(sort_items(items, "updated"), select(items, start, end, None, None))
 
 
 class RowJsonTest(unittest.TestCase):

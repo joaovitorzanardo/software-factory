@@ -14,7 +14,7 @@ from software_factory.orchestration.issue_view import (
     STATE_WAITING,
 )
 from software_factory.orchestration.token_usage import STAGE_LABELS, TokenCounts
-from software_factory.ui.assemble import IssueItem, iso, row_json, select
+from software_factory.ui.assemble import IssueItem, iso, row_json, select, stages_json
 from software_factory.ui.projects_reads import ProjectRow, SessionCost
 from software_factory.ui.reads import parse_iso, tokens_json
 
@@ -126,6 +126,15 @@ def project_cards(
         for entry in entries
     }
     series = cost_series(costs, project_of, now)
+    # `cost_7d_usd` soma os mesmos dias da série, mas sobre as sessões: só sessões sem custo
+    # dão `None` (na série, dia sem sessão já vira 0.0).
+    today = now.astimezone(UTC).date()
+    series_start = today - timedelta(days=SERIES_DAYS - 1)
+    week_costs: dict[str, list[float | None]] = {project_id: [] for project_id in projects}
+    for entry in costs:
+        project_id = project_of.get(entry.issue_id)
+        if project_id is not None and series_start <= entry.recorded_at.astimezone(UTC).date() <= today:
+            week_costs[project_id].append(entry.cost_usd)
     period_costs: dict[str, list[SessionCost]] = {project_id: [] for project_id in projects}
     for entry in costs:
         project_id = project_of.get(entry.issue_id)
@@ -161,12 +170,15 @@ def project_cards(
                 "id": project.project_id,
                 "name": project.name,
                 "prefix": project.prefix,
+                "description": project.description,
                 "url": project.url,
                 "repo": project.repo,
                 "tokens": tokens_json(
                     tokens, _known_sum(entry.cost_usd for entry in period_costs[project_id])
                 ),
                 "cost_series": series.get(project_id) or _empty_series(now),
+                "cost_7d_usd": _known_sum(week_costs[project_id])
+                if week_costs[project_id] else 0.0,
                 "executions": {
                     "total": len(current),
                     "completed": sum(1 for entry in current if entry.issue_id in merges),
@@ -266,9 +278,10 @@ def project_detail(
     start: datetime,
     end: datetime,
     now: datetime,
+    temporal_available: bool,
 ) -> dict:
     """Detalhe do projeto (sem o `up_next`, que a rota acrescenta). `items` são só os do projeto.
-    Sem item, só o cabeçalho vem preenchido."""
+    Sem item, só o cabeçalho vem preenchido; `header.running` é `None` com o Temporal fora."""
     starts = [parse_iso(item.issue.started_at) for item in items]
     starts = [value for value in starts if value is not None]
     result = {
@@ -283,6 +296,9 @@ def project_detail(
                 "merged": sum(1 for item in items if item.issue_id in merges),
                 "since": iso(min(starts)) if starts else None,
             },
+            "running": sum(1 for item in items if _state(item) in _RUNNING_STATES)
+            if temporal_available else None,
+            "repo_url": _github_url(project.repo),
         },
         "empty": not items,
         "performance": None,
@@ -339,5 +355,7 @@ def project_detail(
     }
     far = datetime.min.replace(tzinfo=UTC)
     recent = sorted(items, key=lambda item: item.updated_at or far, reverse=True)
-    result["recent"] = [row_json(item, now) for item in recent[:RECENT_LIMIT]]
+    result["recent"] = [
+        {**row_json(item, now), "stages": stages_json(item.usage)} for item in recent[:RECENT_LIMIT]
+    ]
     return result

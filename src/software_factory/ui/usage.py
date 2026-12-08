@@ -17,6 +17,25 @@ from software_factory.ui.usage_reads import UsageSession
 PERIODS = ("today", "week", "14d", "30d", "range")
 DEFAULT_PERIOD = "30d"
 UNKNOWN_KIND = "unknown"
+OUTLIER_MULTIPLE = 2.0  # custo da issue ≥ 2× a mediana do período = fora da curva
+LENS_GROUP = "lens"
+LEGACY_KINDS = {  # `activity` de antes da PER-45 → `session_kind` equivalente
+    "implement_plan": "implement",
+    "analyze_failure": "analyze",
+    "implement_fix": "fix",
+    "implement_review_fix": "review_fix",
+}
+KIND_LABELS = {
+    "plan": "Planning", "implement": "Implementation", "analyze": "Failure analysis",
+    "fix": "Fix", "lens": "Review lenses", "lens_correctness": "Correctness lens",
+    "lens_security": "Security lens", "triage": "Triage", "review_fix": "Review fix",
+    "resolve_conflicts": "Conflict resolution", "unknown": "Unknown",
+}  # fmt: skip
+
+
+def kind_label(kind: str) -> str:
+    """Rótulo do tipo de sessão; desconhecido vira o próprio nome legível."""
+    return KIND_LABELS.get(kind) or kind.replace("_", " ").capitalize()
 
 
 def resolve_period(
@@ -169,6 +188,7 @@ def by_project(sessions: list[UsageSession], issues: dict[str, IssueRow]) -> lis
         items.append(
             {
                 "project": _project(issues.get(items_of[0].issue_id)),
+                "issues": len({s.issue_id for s in items_of}),
                 "cost": cost,
                 "share": _share(cost["cost_usd"], total),
                 "stages": _stages(items_of),
@@ -183,17 +203,41 @@ def by_project(sessions: list[UsageSession], issues: dict[str, IssueRow]) -> lis
     return sorted(items, key=order)
 
 
+def _normalized_kind(session: UsageSession) -> str:
+    kind = session_kind(session)
+    return LEGACY_KINDS.get(kind, kind)
+
+
+def _kind_json(kind: str, group: list[UsageSession]) -> dict:
+    return {"kind": kind, "label": kind_label(kind), "sessions": len(group), "cost": _cost_json(group)}
+
+
+def _kind_order(item: dict) -> tuple:
+    return (-(item["cost"]["cost_usd"] or 0), item["kind"])
+
+
 def by_kind(sessions: list[UsageSession]) -> list[dict]:
-    """Custo por tipo de sessão, agrupado por etapa (ordem de `STAGE_LABELS`)."""
+    """Custo por tipo de sessão, agrupado por etapa (ordem de `STAGE_LABELS`). Kinds legados são
+    normalizados (`LEGACY_KINDS`) e as lentes (`lens_*`) viram um grupo `lens` com `members`."""
     by_stage = _group(sessions, lambda s: s.stage)
     result = []
     for stage in _stage_order(by_stage):
         items = by_stage[stage]
-        kinds = [
-            {"kind": kind, "sessions": len(group), "cost": _cost_json(group)}
-            for kind, group in _group(items, session_kind).items()
-        ]
-        kinds.sort(key=lambda k: (-(k["cost"]["cost_usd"] or 0), k["kind"]))
+        groups = _group(
+            items,
+            lambda s: LENS_GROUP if _normalized_kind(s).startswith("lens_") else _normalized_kind(s),
+        )
+        kinds = []
+        for kind, group in groups.items():
+            members: list[dict] = []
+            if kind == LENS_GROUP:
+                members = [
+                    _kind_json(member, of)
+                    for member, of in _group(group, _normalized_kind).items()
+                ]
+                members.sort(key=_kind_order)
+            kinds.append({**_kind_json(kind, group), "members": members})
+        kinds.sort(key=_kind_order)
         result.append(
             {"stage": stage, "cost": _cost_json(items), "sessions": len(items), "kinds": kinds}
         )
@@ -282,6 +326,11 @@ def issue_rows(
                 "fixes": sum(1 for s in items if s.activity in FIX_ACTIVITIES),
                 "questions": questions.get(issue_id, 0),
                 "median_multiple": multiple,
+                "outlier": bool(
+                    cost["cost_usd"] is not None
+                    and median
+                    and cost["cost_usd"] >= OUTLIER_MULTIPLE * median
+                ),
             }
         )
     def order(row: dict) -> tuple:

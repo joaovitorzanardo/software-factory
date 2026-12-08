@@ -11,6 +11,7 @@ from software_factory.orchestration.review_workflow import MAX_REVIEW_ROUNDS
 from software_factory.orchestration.sessions import MAX_FIX_ATTEMPTS
 from software_factory.ui.reads import IssueRow
 from software_factory.ui.usage import (
+    OUTLIER_MULTIPLE,
     _group,
     _stage_order,
     by_project,
@@ -22,7 +23,6 @@ from software_factory.ui.usage_reads import UsageSession
 
 STAGE_NAMES = {"plan": "Planning", "implement": "Implementation", "review": "Review"}
 MAX_DRIVERS = 2
-OUTLIER_MULTIPLE = 2.0
 DOMINANT_STAGE_SHARE = 0.6
 LOW_CACHE_SHARE = 0.5
 CACHE_NOTE_SHARE = 0.5
