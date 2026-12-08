@@ -139,8 +139,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   `interrupted`; `log_path`, `raw_path`, `skills`, `outputs`, `error`) e `test_runs` (uma por `run_tests`: comando,
   `exit_code`, `duration_s`, `failing_count`, `failure_summary`, `log_path` e `round`, a tentativa de correção ou rodada da review que o
   workflow informa em `RunTestsRequest.round`; `NULL` = tentativa inicial; `ALTER TABLE` idempotente em banco
-  antigo), ambas por `CREATE TABLE IF NOT
-  EXISTS`, sem mexer no `user_version`. As linhas são JSONL legível em `FACTORY_LOG_DIR` (default `session-logs/`
+  antigo), ambas por `CREATE TABLE IF NOT EXISTS`, sem mexer no `user_version`. As linhas são JSONL legível em `FACTORY_LOG_DIR` (default `session-logs/`
   ao lado do `TOKEN_USAGE_DB`; `FactorySettings.log_dir = None` desliga). Cada provedor converte o próprio
   stream em linhas via `AIProvider.log_formatter()` (`claude_stream.LogFormatter`, `codex_stream.LogFormatter`);
   `_run_session` alimenta writer e formatter no mesmo `on_line` do `TokenMeter`. O log nunca passa pelo payload do
@@ -912,8 +911,13 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     (`round` gravado nas sessões e em `test_runs.round`; `null` vira `0` = tentativa inicial). Teste
     sem `round` (linha antiga) herda o round do nó de IA mais recente do mesmo run que começou antes
     dele. Status da tentativa: `running` se algum nó roda, senão o do último teste, senão o do último
-    nó; duração = primeiro início ao maior fim (rodando = `now`); a da etapa soma os runs do workflow
-    (sem run no visibility, soma as tentativas). Tokens/custo da tentativa e da etapa somam só os nós de
+    nó; duração = soma, por segmento `(workflow_id, run_id)`, de primeiro início a maior fim dos nós do
+    run (rodando = `now`), porque um retry abre outro run do `implement-issue-*` cujos rounds recomeçam e
+    o intervalo ocioso entre os runs não conta; a da etapa soma os runs do workflow (sem run no
+    visibility, soma as tentativas). O `round` da árvore é absoluto (`len(attempts)+1` /
+    `len(rounds)+1`) e não zera depois de resposta de travamento/estagnação, enquanto o `attempt` do
+    topo da linha é o contador relativo publicado; por isso `round` pode passar de `attempt_limit`.
+    Na review, sessões `resolve_conflicts` (round `null`) caem na tentativa 0. Tokens/custo da tentativa e da etapa somam só os nós de
     IA (`run_tests` fica fora). Limitação conhecida: dentro da review, o loop de testes vermelhos
     (`analyze_failure`/`implement_fix`) grava a numeração da correção, que pode coincidir com a da
     rodada e cai na tentativa de mesmo número. Sessão sem run no visibility não some: entra na
