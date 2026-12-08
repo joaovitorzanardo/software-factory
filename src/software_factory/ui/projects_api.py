@@ -107,7 +107,7 @@ def build_projects_router(token: str, backend: UiBackend, up_next: UpNext | None
         items = [item for item in collected.items if item.issue.project_id == project_id]
         body = project_detail(
             found, items, sources.merges, sources.first_tests, sources.answers,
-            start=start, end=end, now=now,
+            start=start, end=end, now=now, temporal_available=collected.temporal_available,
         )  # fmt: skip
         if body["empty"]:
             body["up_next"] = None

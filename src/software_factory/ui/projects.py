@@ -14,7 +14,7 @@ from software_factory.orchestration.issue_view import (
     STATE_WAITING,
 )
 from software_factory.orchestration.token_usage import STAGE_LABELS, TokenCounts
-from software_factory.ui.assemble import IssueItem, iso, row_json, select
+from software_factory.ui.assemble import IssueItem, iso, row_json, select, stages_json
 from software_factory.ui.projects_reads import ProjectRow, SessionCost
 from software_factory.ui.reads import parse_iso, tokens_json
 
@@ -278,9 +278,10 @@ def project_detail(
     start: datetime,
     end: datetime,
     now: datetime,
+    temporal_available: bool,
 ) -> dict:
     """Detalhe do projeto (sem o `up_next`, que a rota acrescenta). `items` são só os do projeto.
-    Sem item, só o cabeçalho vem preenchido."""
+    Sem item, só o cabeçalho vem preenchido; `header.running` é `None` com o Temporal fora."""
     starts = [parse_iso(item.issue.started_at) for item in items]
     starts = [value for value in starts if value is not None]
     result = {
@@ -295,6 +296,9 @@ def project_detail(
                 "merged": sum(1 for item in items if item.issue_id in merges),
                 "since": iso(min(starts)) if starts else None,
             },
+            "running": sum(1 for item in items if _state(item) in _RUNNING_STATES)
+            if temporal_available else None,
+            "repo_url": _github_url(project.repo),
         },
         "empty": not items,
         "performance": None,
@@ -351,5 +355,7 @@ def project_detail(
     }
     far = datetime.min.replace(tzinfo=UTC)
     recent = sorted(items, key=lambda item: item.updated_at or far, reverse=True)
-    result["recent"] = [row_json(item, now) for item in recent[:RECENT_LIMIT]]
+    result["recent"] = [
+        {**row_json(item, now), "stages": stages_json(item.usage)} for item in recent[:RECENT_LIMIT]
+    ]
     return result

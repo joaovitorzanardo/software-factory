@@ -275,7 +275,8 @@ def _status_block(item: IssueItem) -> dict | None:
     }
 
 
-def _stages(row: UsageRow | None) -> dict:
+def stages_json(row: UsageRow | None) -> dict:
+    """Tokens e rodada por etapa (plan, implement, review); sem uso, zeros e `None`."""
     result = {}
     for stage in STAGE_LABELS:
         usage = row.usage.stages.get(stage) if row else None
@@ -350,7 +351,7 @@ def expanded_json(
     failure = item.failure
     test = item.last_test
     return {
-        "stages": _stages(item.usage),
+        "stages": stages_json(item.usage),
         "status_block": _status_block(item),
         "question": question_json(question, issue, item.runs, now) if question else None,
         "failure": {"text": failure.get("text"), "created_at": failure.get("created_at")}
