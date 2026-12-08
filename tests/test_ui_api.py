@@ -479,9 +479,10 @@ class DetailTest(UiApiTestCase):
         self.assertIn("links", header)
         self.assertTrue(data["temporal_available"])
         (stage,) = data["runs"]
-        (run,) = stage["runs"]
-        self.assertEqual((run["attempt"], run["status"]), (1, "running"))
-        self.assertEqual([s["key"] for s in run["sessions"]], ["s1", "t1"])
+        (attempt,) = stage["attempts"]
+        self.assertEqual((stage["stage"], stage["duration_s"]), ("implement", 7200.0))
+        self.assertEqual(attempt["round"], 0)
+        self.assertEqual([s["key"] for s in attempt["sessions"]], ["s1", "t1"])
         self.assertEqual(data["cards"]["tokens"]["total"], 100)
 
     def test_detalhe_por_issue_id_sem_metadado(self) -> None:
@@ -501,8 +502,8 @@ class DetailTest(UiApiTestCase):
         data = self.get("/api/executions/PER-1")
         self.assertFalse(data["temporal_available"])
         self.assertIsNone(data["header"]["state"])
-        (run,) = data["runs"][0]["runs"]
-        self.assertEqual((run["status"], run["run_id"]), (None, "r1"))
+        (attempt,) = data["runs"][0]["attempts"]
+        self.assertEqual([s["key"] for s in attempt["sessions"]], ["s1", "t1"])
 
     def test_bloco_de_estado_textos(self) -> None:
         with self.subTest("queued"):

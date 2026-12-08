@@ -2,8 +2,15 @@ import unittest
 from datetime import UTC, datetime, timedelta
 
 from software_factory.orchestration.issue_view import StageExecution, derive_issue_view
+from software_factory.orchestration.review_workflow import MAX_REVIEW_ROUNDS
 from software_factory.orchestration.sessions import MAX_FIX_ATTEMPTS
-from software_factory.orchestration.token_usage import IssueUsage, StageUsage, TokenCounts
+from software_factory.orchestration.token_usage import (
+    IssueUsage,
+    StageUsage,
+    TokenCounts,
+    WindowSample,
+    session_share,
+)
 from software_factory.ui.assemble import (
     IssueItem,
     active_between,
@@ -18,6 +25,7 @@ from software_factory.ui.assemble import (
     select,
     sort_items,
     type_options,
+    window_json,
 )
 from software_factory.ui.reads import IssueRow, UsageRow
 from software_factory.ui.temporal_reads import IssueRun
@@ -409,60 +417,143 @@ def node(key: str, run_id: str = "r1", stage: str = "implement", start: datetime
     return data
 
 
+def test_node(key: str, run_id: str = "r1", start: datetime | None = None, **extra) -> dict:
+    begin = start or at(1)
+    data = {
+        "key": key, "stage": "implement", "workflow_id": "implement-issue-a", "run_id": run_id,
+        "activity": "run_tests", "kind": "run_tests", "started_at": begin.isoformat(),
+        "finished_at": (begin + timedelta(minutes=5)).isoformat(), "status": "passed", "exit_code": 0,
+        "failing_count": 0, "failure_summary": None, "has_log": False, "command": None, "round": None,
+    }
+    data.update(extra)
+    return data
+
+
 class RunTreeTest(unittest.TestCase):
     def test_no_de_sessao_expoe_auth_kind(self) -> None:
-        tests = [{"key": "t1", "stage": "implement", "workflow_id": "implement-issue-a", "run_id": "r1",
-                  "activity": "run_tests", "kind": "run_tests", "started_at": at(1).isoformat(),
-                  "finished_at": at(0.5).isoformat(), "status": "failed", "exit_code": 1,
-                  "failing_count": 3, "failure_summary": "s", "has_log": False}]
+        tests = [test_node("t1", start=at(1), status="failed", exit_code=1)]
         tree = run_tree([], [node("s1", auth_kind="api_key"), node("s2", start=at(1.5))], tests, NOW)
-        by_key = {s["key"]: s for s in tree[0]["runs"][0]["sessions"]}
+        by_key = {s["key"]: s for a in tree[0]["attempts"] for s in a["sessions"]}
         self.assertEqual(by_key["s1"]["auth_kind"], "api_key")
         self.assertIsNone(by_key["s2"]["auth_kind"])
         self.assertNotIn("auth_kind", by_key["t1"])
+        self.assertNotIn("tokens", by_key["t1"])
+        self.assertEqual(by_key["t1"]["exit_code"], 1)
 
-    def test_run_tree_numera_tentativas(self) -> None:
-        runs = [
-            issue_run("a", "implement", run_id="r2", start=at(2)),
-            issue_run("a", "implement", run_id="r1", start=at(5)),
-            issue_run("a", "plan", run_id="p1", start=at(8)),
+    def test_agrupa_por_round(self) -> None:
+        sessions = [
+            node("s0", start=at(5)),
+            node("a1", start=at(3), round=1, activity="analyze_failure"),
+            node("f1", start=at(2.5), round=1, activity="implement_fix"),
         ]
-        sessions = [node("s2", "r1", start=at(4)), node("s1", "r1", start=at(4.5))]
-        tree = run_tree(runs, sessions, [], NOW)
-        self.assertEqual([stage["stage"] for stage in tree], ["plan", "implement"])
-        implement = tree[1]["runs"]
-        self.assertEqual([(r["attempt"], r["run_id"]) for r in implement], [(1, "r1"), (2, "r2")])
-        self.assertEqual([s["key"] for s in implement[0]["sessions"]], ["s1", "s2"])
-        self.assertEqual(implement[0]["status"], "completed")
-        self.assertEqual(implement[0]["duration_s"], 3600.0)
-        first = implement[0]["sessions"][0]
-        self.assertEqual(first["duration_s"], 600.0)
-        self.assertEqual(first["tokens"]["total"], 4)
-        self.assertNotIn("exit_code", first)
+        tests = [test_node("t0", start=at(4), status="failed"), test_node("t1", start=at(2), round=1, status="failed")]
+        tree = run_tree([], sessions, tests, NOW)
+        (stage,) = tree
+        self.assertEqual(stage["stage"], "implement")
+        self.assertEqual(stage["attempt_limit"], MAX_FIX_ATTEMPTS)
+        self.assertEqual(stage["attempt_limit"], 5)
+        attempts = stage["attempts"]
+        self.assertEqual([a["round"] for a in attempts], [0, 1])
+        self.assertEqual([s["key"] for s in attempts[0]["sessions"]], ["s0", "t0"])
+        self.assertEqual([s["key"] for s in attempts[1]["sessions"]], ["a1", "f1", "t1"])
+        self.assertEqual(attempts[1]["status"], "failed")
+        self.assertEqual(attempts[1]["started_at"], at(3).isoformat())
 
-    def test_run_tree_run_sintetico(self) -> None:
-        tests = [{"key": "t1", "stage": "implement", "workflow_id": "implement-issue-a", "run_id": "rx",
-                  "activity": "run_tests", "kind": "run_tests", "started_at": at(1).isoformat(),
-                  "finished_at": at(0.5).isoformat(), "status": "failed", "exit_code": 1,
-                  "failing_count": 3, "failure_summary": "s", "has_log": False}]
-        tree = run_tree([], [node("s1", "rx", start=at(2))], tests, NOW)
-        (run,) = tree[0]["runs"]
-        self.assertEqual((run["attempt"], run["run_id"], run["status"]), (1, "rx", None))
-        self.assertEqual(run["started_at"], at(2).isoformat())
-        self.assertEqual([s["key"] for s in run["sessions"]], ["s1", "t1"])
-        self.assertEqual(run["sessions"][1]["exit_code"], 1)
-        self.assertNotIn("tokens", run["sessions"][1])
+    def test_limite_por_etapa(self) -> None:
+        tree = run_tree([], [node("p", stage="plan", start=at(9)), node("r", stage="review", start=at(1))], [], NOW)
+        self.assertEqual([(s["stage"], s["attempt_limit"]) for s in tree], [("plan", None), ("review", MAX_REVIEW_ROUNDS)])
 
-    def test_run_tree_run_sem_sessao_aparece(self) -> None:
+    def test_teste_sem_round_herda_sessao_anterior(self) -> None:
+        sessions = [node("f1", start=at(3), round=1), node("f2", start=at(1), round=2)]
+        tests = [test_node("t", start=at(2))]
+        attempts = run_tree([], sessions, tests, NOW)[0]["attempts"]
+        self.assertEqual([(a["round"], [s["key"] for s in a["sessions"]]) for a in attempts],
+                         [(1, ["f1", "t"]), (2, ["f2"])])
+
+    def test_teste_sem_round_e_sem_sessao_anterior_vai_para_zero(self) -> None:
+        sessions = [node("f1", start=at(1), round=1), node("x", "r2", start=at(5), round=3)]
+        attempts = run_tree([], sessions, [test_node("t", start=at(2))], NOW)[0]["attempts"]
+        self.assertEqual([(a["round"], [s["key"] for s in a["sessions"]]) for a in attempts],
+                         [(0, ["t"]), (1, ["f1"]), (3, ["x"])])
+
+    def test_status_da_tentativa(self) -> None:
+        sessions = [
+            node("s0", start=at(5)),
+            node("f1", start=at(3), round=1, finished_at=None, status="running", tokens=None),
+            node("f2", start=at(2), round=2, status="failed"),
+        ]
+        tests = [test_node("t0", start=at(4), status="passed")]
+        attempts = run_tree([], sessions, tests, NOW)[0]["attempts"]
+        self.assertEqual([a["status"] for a in attempts], ["passed", "running", "failed"])
+
+    def test_totais_da_tentativa_e_da_etapa(self) -> None:
+        sessions = [
+            node("s0", start=at(5), tokens=TokenCounts(1, 2, 3, 4), cost_usd=0.5),
+            node("f1", start=at(3), round=1, tokens=TokenCounts(10, 0, 0, 0), cost_usd=None),
+            node("f2", start=at(2.5), round=1, tokens=TokenCounts(0, 5, 0, 0), cost_usd=0.25),
+            node("f3", start=at(2.2), round=1, tokens=None, cost_usd=None),
+        ]
+        tests = [test_node("t1", start=at(2), round=1)]
+        runs = [issue_run("a", "implement", run_id="r1", start=at(6)),
+                issue_run("a", "implement", run_id="r2", start=at(3), close=at(2.5))]
+        stage = run_tree(runs, sessions, tests, NOW)[0]
+        first, second = stage["attempts"]
+        self.assertEqual(first["tokens"]["total"], 10)
+        self.assertEqual(first["tokens"]["cost_usd"], 0.5)
+        self.assertEqual(second["tokens"]["total"], 15)
+        self.assertEqual(second["tokens"]["cost_usd"], 0.25)
+        # do início de f1 (3h atrás) ao fim de t1 (2h atrás - 5 min)
+        self.assertEqual(second["duration_s"], 3600.0 + 300.0)
+        self.assertEqual(stage["tokens"]["total"], 25)
+        self.assertEqual(stage["tokens"]["cost_usd"], 0.75)
+        self.assertEqual(stage["duration_s"], 3600.0 + 1800.0)
+        without_run = run_tree([], sessions, tests, NOW)[0]
+        self.assertEqual(without_run["duration_s"], first["duration_s"] + second["duration_s"])
+
+    def test_tokens_nulos_sem_no_com_tokens(self) -> None:
+        stage = run_tree([], [], [test_node("t1")], NOW)[0]
+        self.assertIsNone(stage["tokens"])
+        self.assertIsNone(stage["attempts"][0]["tokens"])
+        self.assertEqual(stage["attempts"][0]["status"], "passed")
+
+    def test_run_rodando_sem_no(self) -> None:
         tree = run_tree([issue_run("a", "review", status="running", start=at(1))], [], [], NOW)
-        (run,) = tree[0]["runs"]
-        self.assertEqual((run["status"], run["sessions"], run["duration_s"]), ("running", [], 3600.0))
+        (stage,) = tree
+        self.assertEqual((stage["stage"], stage["attempts"], stage["duration_s"]), ("review", [], 3600.0))
+        self.assertIsNone(stage["tokens"])
+
+    def test_no_traz_failover_janela_e_comando(self) -> None:
+        windows = [WindowSample(100, 0.10, 0.12), WindowSample(200, 0.0, 0.03)]
+        sessions = [
+            node("s1", start=at(3), failover_from="codex", windows=windows, window_provider="claude"),
+            node("s2", start=at(2)),
+        ]
+        tests = [test_node("t1", start=at(1), command="make test")]
+        nodes = {s["key"]: s for s in run_tree([], sessions, tests, NOW)[0]["attempts"][0]["sessions"]}
+        share = session_share(windows)
+        self.assertEqual(
+            nodes["s1"]["window"],
+            {"provider": "claude", "share": share, "resets_at": datetime.fromtimestamp(200, UTC).isoformat()},
+        )
+        self.assertEqual(nodes["s1"]["window_text"], "Used 5.0% of Claude's 5-hour window")
+        self.assertEqual(nodes["s1"]["failover_from"], "codex")
+        self.assertIsNone(nodes["s2"]["window"])
+        self.assertIsNone(nodes["s2"]["window_text"])
+        self.assertIsNone(nodes["s2"]["failover_from"])
+        self.assertEqual(nodes["t1"]["command"], "make test")
+        self.assertNotIn("window", nodes["t1"])
+
+    def test_window_json(self) -> None:
+        self.assertIsNone(window_json("claude", []))
+        self.assertEqual(window_json("codex", [WindowSample(50, 0.2, 0.25)])["provider"], "codex")
 
     def test_sessao_rodando_dura_ate_agora(self) -> None:
         tree = run_tree([], [node("s1", start=at(1), finished_at=None, status="running", tokens=None)], [], NOW)
-        session = tree[0]["runs"][0]["sessions"][0]
+        (attempt,) = tree[0]["attempts"]
+        session = attempt["sessions"][0]
         self.assertEqual(session["duration_s"], 3600.0)
         self.assertIsNone(session["tokens"])
+        self.assertEqual((attempt["status"], attempt["duration_s"]), ("running", 3600.0))
 
 
 class DetailCardsTest(unittest.TestCase):
