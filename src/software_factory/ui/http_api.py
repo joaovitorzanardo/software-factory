@@ -139,15 +139,16 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
     def header() -> dict[str, Any]:
         with reads.readonly(backend.db_path) as conn:
             sample = reads.latest_window(conn, "claude", backend.clock())
-        if sample is None:
-            return {"window": None}
-        return {
-            "window": {
+            needs_you = reads.open_question_count(conn)
+            linear_url = reads.linear_workspace_url(conn)
+        window = None
+        if sample is not None:
+            window = {
                 "utilization": sample.last,
                 "resets_at": iso(datetime.fromtimestamp(sample.resets_at, UTC)),
                 "alert": sample.last >= WINDOW_ALERT,
             }
-        }
+        return {"window": window, "needs_you_count": needs_you, "linear_url": linear_url}
 
     def workspace() -> tuple[int, int]:
         with reads.readonly(backend.db_path) as conn:

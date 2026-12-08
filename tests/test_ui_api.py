@@ -104,12 +104,26 @@ class HeaderTest(UiApiTestCase):
                     "utilization": 0.85,
                     "resets_at": (NOW + timedelta(hours=2)).isoformat(),
                     "alert": True,
-                }
+                },
+                "needs_you_count": 0,
+                "linear_url": None,
             },
         )
 
     def test_header_sem_amostra(self) -> None:
-        self.assertEqual(self.get("/api/header"), {"window": None})
+        self.assertEqual(
+            self.get("/api/header"), {"window": None, "needs_you_count": 0, "linear_url": None}
+        )
+
+    def test_header_needs_you_e_linear(self) -> None:
+        seed(
+            self.db,
+            issues=[issue_snapshot()],
+            events=[question_event("q1"), question_event("q2")],
+        )
+        body = self.get("/api/header")
+        self.assertEqual(body["needs_you_count"], 2)
+        self.assertEqual(body["linear_url"], "https://linear.app/x")
 
 
 class HealthTest(UiApiTestCase):
