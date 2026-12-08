@@ -121,6 +121,12 @@ def _view_json(view: ProviderView) -> dict[str, Any]:
             else None
         ),
         "error": view.error,
+        "env_var": view.env_var,
+        "status_reason": str(view.status_reason) if view.status_reason else None,
+        "expired_at": view.expired_at.astimezone(UTC).isoformat() if view.expired_at else None,
+        "renewal": view.renewal,
+        "account_display": view.account_display,
+        "plan_label": view.plan_label,
     }
 
 
@@ -242,6 +248,7 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
                 backend.tokens.latest_window(provider, now),
                 backend.limits.active(provider, now),
                 now,
+                env_var=registry.credentials.var_name(provider),
             )
         )
 

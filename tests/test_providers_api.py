@@ -254,6 +254,15 @@ class ProvidersApiTests(unittest.TestCase):
         last = self.providers(client)["claude"]["last_test"]
         self.assertEqual((last["error_code"], last["http_status"]), ("rejected", 401))
 
+    def test_view_has_new_fields_and_env_var_never_leaks_value(self) -> None:
+        client = self.client(env=EnvCredentials(anthropic_api_key=SECRET))
+        claude = self.providers(client)["claude"]
+        self.assertEqual(claude["env_var"], "ANTHROPIC_API_KEY")
+        for key in ("status_reason", "expired_at", "renewal", "account_display", "plan_label"):
+            self.assertIn(key, claude)
+        self.assertIsNone(self.providers(client)["codex"]["env_var"])
+        self.assertNotIn(SECRET, client.get("/api/providers", headers=AUTH).text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -454,6 +454,13 @@ ou `auth.json` inválido), `network` (rede fora), `blocked` (403 sem JSON, pági
 do provedor) ou `provider_error` (outro status não 2xx); `null` quando `ok`. `http_status` é o status
 HTTP que decidiu o resultado, quando houve. Use o código; `message` é diagnóstico livre.
 
+Cada provedor também traz: `env_var` (só o **nome** da variável quando a credencial vem do ambiente,
+ex.: `ANTHROPIC_API_KEY`; nunca o valor), `status_reason` (`credential_expired`, `test_rejected` ou
+`test_failed`; `null` quando conectado ou sem credencial), `expired_at` (quando a credencial venceu ou
+quando o teste foi recusado), `renewal` (`auto`: conta do Codex, que o worker renova; `expires`: a
+credencial tem `expires_at`, como o token do sign-in do Claude; `null` nos outros casos),
+`account_display` (conta mascarada, `j•••@gmail.com`) e `plan_label` (`Max plan`, `Team plan`).
+
 **Conectar pela API (sign-in).** Sem terminal: a API abre o fluxo, você autoriza no navegador e ela
 grava a credencial `account` (substitui até uma `api_key`) e roda o teste de conexão. Precisa de
 `FACTORY_CREDENTIALS_KEY` e do provedor sem credencial no ambiente. Os fluxos ficam só na memória da

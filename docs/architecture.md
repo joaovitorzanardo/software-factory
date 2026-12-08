@@ -682,6 +682,14 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `account` do Claude, o fallback de `/profile` para `/v1/models` continua decidido por
     `auth_error` e vale o resultado da segunda chamada. Linhas gravadas antes da migração leem
     `null`.
+  - View (`provider_view`, `status.py`): `status_reason` (`StatusReason`) segue a precedência do
+    `status`: `credential_expired` (`expires_at <= now`, com `expired_at = expires_at`),
+    `test_rejected` (teste com `auth_error`, `expired_at = tested_at`), `test_failed` (sem
+    `expired_at`). `renewal` sai da credencial, sem tocar em `codex_auth.py`: `auto` para conta do
+    Codex, `expires` com `expires_at`, senão `null`. `env_var` vem de `EnvCredentials.var_name`
+    (mesma precedência de `for_provider`) e só aparece com credencial do ambiente.
+    `account_display` mascara a parte local (sem `@`, devolve como veio) e `plan_label` tira o
+    prefixo `claude_` e acrescenta `plan`.
   - **Deploy PER-74 (PR 4):** sem restrição (nenhum workflow nem assinatura de activity muda; a
     coluna nova de `provider_tests` só é lida e gravada pela `api`).
 - **Orçamento por etapa (PER-49):** `_with_interruptions` chama `_check_budget` antes de cada
