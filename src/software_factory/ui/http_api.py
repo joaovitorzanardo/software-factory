@@ -132,7 +132,7 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
     def full_row(item, now: datetime, temporal: Any) -> dict[str, Any]:
         return {
             **row_json(item, now),
-            **expanded_json(item, backend.temporal_ui_url, _namespace(temporal)),
+            **expanded_json(item, backend.temporal_ui_url, _namespace(temporal), now),
         }
 
     @router.get("/header")
@@ -212,7 +212,8 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
                 "current": reads.tokens_json(*costs[0]),
                 "previous": reads.tokens_json(*costs[1]),
             },
-            "needs_you": needs_you_json(questions, issues),
+            "questions": questions,
+            "issues": issues,
         }
 
     @router.get("/overview")
@@ -235,7 +236,13 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
             reverse=True,
         )
         return {
-            "needs_you": sqlite["needs_you"],
+            # Com o Temporal fora não há runs: `answerable` fica false (a ação daria 503).
+            "needs_you": needs_you_json(
+                sqlite["questions"],
+                sqlite["issues"],
+                {item.issue_id: item.runs for item in collected.items},
+                now,
+            ),
             "cards": {
                 "active_issues": active_issues,
                 "merges": sqlite["merges"],
@@ -263,6 +270,9 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
                 "tests": {k: v for k, v in tests.items() if k == issue_id},
                 "sessions": reads.session_nodes(conn, issue_id),
                 "test_nodes": reads.test_nodes(conn, issue_id),
+                "running": {
+                    k: v for k, v in reads.running_providers(conn).items() if k == issue_id
+                },
             }
 
     @router.get("/executions/{ref}")
@@ -281,6 +291,7 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
         (item,) = build_items(
             {issue.issue_id: issue}, data["usage"], {issue.issue_id: runs} if runs else {},
             data["activity"], data["questions"], data["failures"], data["tests"], now,
+            running=data["running"],
         )  # fmt: skip
         view = item.view
         started_at = issue.started_at or (iso(runs[0].execution.started_at) if runs else None)
