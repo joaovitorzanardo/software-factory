@@ -151,12 +151,14 @@ class IssueRow:
     pr_url: str | None = None
     pr_state: str | None = None
     updated_at: str | None = None
+    blocked_by: tuple[str, ...] = ()  # identifiers que bloqueiam a issue (PER-74)
+    pr_merge_method: str | None = None  # squash/merge/rebase do merge feito (PER-74)
 
 
 _ISSUE_COLUMNS = (
     "issue_id", "identifier", "title", "url", "project_id", "type", "epic_identifier",
     "epic_title", "repo", "branch", "started_at", "finished_at", "pr_number", "pr_url",
-    "pr_state", "updated_at",
+    "pr_state", "updated_at", "blocked_by", "pr_merge_method",
 )  # fmt: skip
 
 
@@ -173,7 +175,24 @@ def _issue_select(conn: sqlite3.Connection) -> str:
 
 
 def _issue_row(row: sqlite3.Row) -> IssueRow:
-    return IssueRow(**{key: row[key] for key in row.keys()})
+    fields = {key: row[key] for key in row.keys()}
+    fields["blocked_by"] = tuple(str(item) for item in _json_list(fields.get("blocked_by")))
+    return IssueRow(**fields)
+
+
+def running_providers(conn: sqlite3.Connection | None) -> dict[str, str]:
+    """`issue_id → provider` da sessão em andamento mais recente de cada issue (PER-74)."""
+    if conn is None or "session_logs" not in tables(conn):
+        return {}
+    if not {"issue_id", "provider", "status", "started_at"} <= columns(conn, "session_logs"):
+        return {}
+    rows = conn.execute(
+        "SELECT issue_id, provider FROM session_logs"
+        " WHERE status = 'running' AND provider IS NOT NULL AND issue_id IS NOT NULL"
+        " ORDER BY started_at, rowid"
+    )
+    # O último de cada issue (o mais recente) sobrescreve os anteriores.
+    return {row[0]: row[1] for row in rows}
 
 
 def _orphan_ids(conn: sqlite3.Connection) -> set[str]:
