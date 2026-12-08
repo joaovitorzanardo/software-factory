@@ -132,6 +132,21 @@ class ProjectsApiTest(unittest.TestCase):
         self.assertEqual(by_id["p2"]["tokens"]["cost_usd"], 0.5)
         self.assertEqual(by_id["p1"]["last_activity"]["identifier"], "PER-1")
 
+    def test_lista_options(self) -> None:
+        seed(
+            self.db,
+            issues=[
+                issue_snapshot("abc", "PER-1", now=ago(days=1)),
+                issue_snapshot("def", "OUT-1", project=OTHER, type="Bug", now=ago(days=1)),
+                issue_snapshot("ghi", "SOLTA-1", project=None, type="chore", now=ago(days=1)),
+                issue_snapshot("old", "PER-9", type="antigo", now=ago(days=30)),
+            ],
+        )
+        body = self.get(self.client(), "/api/projects")
+        self.assertEqual(body["options"], {"types": ["Bug", "feature"]})
+        filtered = self.get(self.client(), "/api/projects", type="bug")
+        self.assertEqual(filtered["options"], {"types": ["Bug", "feature"]})
+
     def test_lista_filtros(self) -> None:
         self.seed_two_projects()
         client = self.client()

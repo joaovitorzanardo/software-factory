@@ -175,6 +175,26 @@ class ProjectCardsTest(unittest.TestCase):
         self.assertIsNone(card["last_activity"])
         self.assertEqual([p["cost_usd"] for p in card["cost_series"]], [0.0] * 7)
 
+    def test_descricao_e_custo_7d(self) -> None:
+        projects = {
+            "p1": ProjectRow("p1", "Projeto X", "PER", "Sobre"),
+            "p2": ProjectRow("p2", "Outro", "OUT"),
+            "p3": ProjectRow("p3", "Sem custo", "SC"),
+        }
+        items = [item("a", project_id="p1"), item("c", project_id="p3")]
+        costs = [
+            cost("a", days_ago(1), 1.0),
+            cost("a", days_ago(3), 2.5),
+            cost("a", days_ago(30), 9.0),
+            cost("c", days_ago(1), None),
+        ]
+        result = by_id(cards(items, costs, projects=projects))
+        self.assertEqual(result["p1"]["description"], "Sobre")
+        self.assertEqual(result["p1"]["cost_7d_usd"], 3.5)
+        self.assertIsNone(result["p2"]["description"])
+        self.assertEqual(result["p2"]["cost_7d_usd"], 0.0)
+        self.assertIsNone(result["p3"]["cost_7d_usd"])
+
 
 def stage_usage(value: float | None) -> StageUsage:
     return StageUsage(TokenCounts(1, 0, 0, 0), value, ("claude",), (), 1, False)
