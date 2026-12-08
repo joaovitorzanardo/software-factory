@@ -667,7 +667,7 @@ class TestReviewIssueWorkflow(SharedTemporalTestCase):
         await self.run_workflow(fake)
         self.assertEqual(fake.pull_requests, [BranchRequest("ENG-12", TARGET)] * 2)
         # Testes antes de cada review e depois da correção.
-        self.assertEqual(fake.test_requests, [RunTestsRequest("sbx-1", TARGET)] * 3)
+        self.assertEqual(fake.test_requests, [RunTestsRequest("sbx-1", TARGET, round=r) for r in (1, 1, 2)])
         self.assertEqual([r.target for r in fake.review_requests], [TARGET, TARGET])
         self.assertEqual([r.target for r in fake.fix_requests], [TARGET])
         self.assertEqual([c.target for c in fake.commits], [TARGET])

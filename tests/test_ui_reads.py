@@ -29,6 +29,7 @@ from software_factory.ui.reads import (
     search_issues,
     session_header,
     session_nodes,
+    session_windows,
     test_nodes,
     tokens_json,
     workspace_counts,
@@ -101,9 +102,12 @@ class TokensJsonTest(unittest.TestCase):
     def test_formato(self) -> None:
         self.assertEqual(
             tokens_json(TokenCounts(1, 2, 3, 4), 0.5),
-            {"input": 1, "output": 2, "cache_write": 3, "cache_read": 4, "total": 10, "cost_usd": 0.5},
+            {"input": 1, "output": 2, "cache_write": 3, "cache_read": 4, "in": 8, "total": 10, "cost_usd": 0.5},
         )
         self.assertIsNone(tokens_json(TokenCounts(), None)["cost_usd"])
+
+    def test_tokens_json_total_in(self) -> None:
+        self.assertEqual(tokens_json(TokenCounts(1, 2, 3, 4), None)["in"], 8)
 
 
 class IssueReadsTest(ReadTestCase):
@@ -458,6 +462,99 @@ class NodeReadsTest(ReadTestCase):
         self.assertTrue(node["has_log"])
         with readonly(self.db + "x") as conn:
             self.assertEqual(test_nodes(conn, "abc"), [])
+
+
+class FailoverEJanelasTest(ReadTestCase):
+    def _seed(self) -> None:
+        windows = (WindowSample(5000, 0.1, 0.2), WindowSample(9000, 0.0, 0.05))
+        seed(
+            self.db,
+            sessions=[
+                session_record("s1", provider="codex", failover_from="claude", windows=windows),
+                session_record("s2", recorded_at="2026-12-05T11:00:00+00:00"),
+            ],
+            logs=[session_log("s1")],
+            tests=[test_run("t1", round=2), test_run("t0")],
+        )
+
+    def test_session_nodes_failover_e_janelas(self) -> None:
+        self._seed()
+        with readonly(self.db) as conn:
+            nodes = {n["key"]: n for n in session_nodes(conn, "abc")}
+        self.assertEqual(nodes["s1"]["failover_from"], "claude")
+        self.assertEqual(nodes["s1"]["window_provider"], "codex")
+        self.assertEqual(
+            sorted(nodes["s1"]["windows"], key=lambda w: w.resets_at),
+            [WindowSample(5000, 0.1, 0.2), WindowSample(9000, 0.0, 0.05)],
+        )
+        self.assertEqual(
+            (nodes["s2"]["failover_from"], nodes["s2"]["windows"], nodes["s2"]["window_provider"]),
+            (None, [], None),
+        )
+
+    def test_session_windows(self) -> None:
+        self._seed()
+        with readonly(self.db) as conn:
+            result = session_windows(conn, ["s1", "s2", "nada"])
+            self.assertEqual(session_windows(conn, []), {})
+        self.assertEqual(set(result), {"s1"})
+        self.assertEqual(result["s1"][0], "codex")
+        with readonly(self.db + "x") as conn:
+            self.assertEqual(session_windows(conn, ["s1"]), {})
+
+    def test_test_nodes_command_e_round(self) -> None:
+        self._seed()
+        with readonly(self.db) as conn:
+            nodes = {n["key"]: n for n in test_nodes(conn, "abc")}
+        self.assertEqual((nodes["t1"]["command"], nodes["t1"]["round"]), ("make test", 2))
+        self.assertIsNone(nodes["t0"]["round"])
+
+    def test_session_header_failover_e_janelas(self) -> None:
+        self._seed()
+        with readonly(self.db) as conn:
+            ai = session_header(conn, "s1")
+            test = session_header(conn, "t1")
+            sem_log = session_header(conn, "s2")
+        self.assertEqual(ai["failover_from"], "claude")
+        self.assertEqual(ai["window_provider"], "codex")
+        self.assertEqual(len(ai["windows"]), 2)
+        self.assertEqual(test["round"], 2)
+        self.assertEqual((test["failover_from"], test["windows"], test["window_provider"]), (None, [], None))
+        self.assertEqual((sem_log["failover_from"], sem_log["windows"]), (None, []))
+
+    def test_banco_sem_colunas_novas(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.executescript(
+                """
+                CREATE TABLE sessions(
+                    key TEXT PRIMARY KEY, issue_id TEXT NOT NULL, stage TEXT NOT NULL,
+                    workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, recorded_at TEXT,
+                    model TEXT, complete INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+                    cache_creation_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL);
+                CREATE TABLE session_windows(
+                    session_key TEXT, resets_at INTEGER, util_first REAL, util_last REAL,
+                    PRIMARY KEY (session_key, resets_at));
+                CREATE TABLE test_runs(
+                    key TEXT PRIMARY KEY, issue_id TEXT, stage TEXT, workflow_id TEXT, run_id TEXT,
+                    activity TEXT, command TEXT, started_at TEXT, finished_at TEXT, status TEXT,
+                    exit_code INTEGER, failing_count INTEGER, failure_summary TEXT, log_path TEXT);
+                INSERT INTO sessions VALUES ('s1', 'abc', 'implement', 'w', 'r1', 'a', 1,
+                    '2026-12-05T10:00:00+00:00', 'm', 1, 1, 2, 3, 4, 0.5);
+                INSERT INTO session_windows VALUES ('s1', 5000, 0.1, 0.2);
+                INSERT INTO test_runs VALUES ('t1', 'abc', 'implement', 'w', 'r1', 'run_tests',
+                    'make test', '2026-12-05T10:00:00+00:00', NULL, 'running', NULL, NULL, NULL, NULL);
+                """
+            )
+        with readonly(self.db) as conn:
+            (node,) = session_nodes(conn, "abc")
+            (test,) = test_nodes(conn, "abc")
+            header = session_header(conn, "s1")
+            result = session_windows(conn, ["s1"])
+        self.assertEqual((node["failover_from"], node["window_provider"]), (None, "claude"))
+        self.assertEqual(node["windows"], [WindowSample(5000, 0.1, 0.2)])
+        self.assertEqual((test["command"], test["round"]), ("make test", None))
+        self.assertEqual((header["failover_from"], header["window_provider"]), (None, "claude"))
+        self.assertEqual(result["s1"][0], "claude")
 
 
 class SessionHeaderTest(ReadTestCase):

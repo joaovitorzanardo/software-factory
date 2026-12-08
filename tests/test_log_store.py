@@ -106,6 +106,34 @@ class LogStoreTest(unittest.TestCase):
         self.assertEqual(row["duration_s"], 12.5)
         self.assertEqual(row["log_path"], "/logs/t1.jsonl.gz")
 
+    def test_test_run_round_gravado(self) -> None:
+        self.store.start_test_run(
+            TestRunStart(
+                key="t2", issue_id="PER-1", stage="review", workflow_id="review-issue-1",
+                run_id="r1", activity="run_tests", attempt=1, command="pytest",
+                started_at="2026-12-04T10:00:00Z", log_path=None, round=2,
+            )
+        )
+        self.assertEqual(self.row("test_runs", "key", "t2")["round"], 2)
+
+    def test_adiciona_round_em_test_runs_antigo(self) -> None:
+        path = str(Path(self.path).with_name("old.db"))
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE test_runs(key TEXT PRIMARY KEY, issue_id TEXT, stage TEXT,"
+            " workflow_id TEXT, run_id TEXT, activity TEXT, attempt INTEGER, command TEXT,"
+            " started_at TEXT, finished_at TEXT, duration_s REAL, exit_code INTEGER,"
+            " status TEXT NOT NULL, failing_count INTEGER, failure_summary TEXT, log_path TEXT)"
+        )
+        conn.commit()
+        conn.close()
+        LogStore(path)
+        LogStore(path)
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(test_runs)")]
+        self.assertEqual(columns.count("round"), 1)
+
     def test_shares_database_with_token_store(self) -> None:
         for first, second in ((TokenStore, LogStore), (LogStore, TokenStore)):
             with self.subTest(first=first.__name__):

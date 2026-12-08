@@ -227,6 +227,7 @@ class CloneRepoRequest:
 class RunTestsRequest:
     sandbox_id: str
     target: RepoTarget
+    round: int | None = None  # tentativa de correção/rodada da review; None = inicial
 
 
 @dataclass(frozen=True)

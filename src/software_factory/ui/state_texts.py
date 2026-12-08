@@ -153,3 +153,15 @@ def resume_hint(view: IssueView | None) -> str | None:
         stage = STAGE_NAMES.get(view.stage)
         return f"{stage or 'Work'} starts automatically when it is."
     return None
+
+
+def window_text(provider: str | None, share: float | None) -> str | None:
+    """Fatia da janela de 5h usada pela sessão (PER-74); None sem amostra. O horário do reset
+    fica com o front (``resets_at``)."""
+    if share is None:
+        return None
+    pct = f"{share * 100:.1f}"
+    if share > 0 and pct == "0.0":
+        pct = "<0.1"
+    name = PROVIDER_NAMES.get(provider or "claude", (provider or "").capitalize())
+    return f"Used {pct}% of {name}'s 5-hour window"
