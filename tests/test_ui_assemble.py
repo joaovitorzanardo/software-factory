@@ -455,7 +455,20 @@ def test_node(key: str, run_id: str = "r1", start: datetime | None = None, **ext
     return data
 
 
+test_node.__test__ = False
+
+
 class RunTreeTest(unittest.TestCase):
+    def test_duracao_da_tentativa_soma_os_runs(self) -> None:
+        sessions = [node("a", run_id="r1", start=at(50)), node("b", run_id="r2", start=at(2))]
+        tests = [
+            test_node("ta", run_id="r1", start=at(50) + timedelta(minutes=10)),
+            test_node("tb", run_id="r2", start=at(2) + timedelta(minutes=10)),
+        ]
+        (attempt,) = run_tree([], sessions, tests, NOW)[0]["attempts"]
+        self.assertEqual(attempt["round"], 0)
+        # Cada run: sessão (10 min) + teste (5 min) = 15 min; o intervalo ocioso fica fora.
+        self.assertEqual(attempt["duration_s"], 2 * 15 * 60.0)
     def test_no_de_sessao_expoe_auth_kind(self) -> None:
         tests = [test_node("t1", start=at(1), status="failed", exit_code=1)]
         tree = run_tree([], [node("s1", auth_kind="api_key"), node("s2", start=at(1.5))], tests, NOW)

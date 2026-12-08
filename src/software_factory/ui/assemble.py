@@ -520,15 +520,32 @@ def _attempt_status(nodes: list[dict]) -> str | None:
     return (tests or nodes)[-1].get("status")
 
 
+def _segments_seconds(nodes: list[dict], now: datetime) -> float | None:
+    """Soma, por run (`workflow_id`, `run_id`), de primeiro início a maior fim dos nós do run.
+    Um retry abre outro run com os rounds recomeçando; o intervalo ocioso entre eles não conta."""
+    segments: dict[tuple, list[dict]] = {}
+    for node in nodes:
+        segments.setdefault((node.get("workflow_id"), node.get("run_id")), []).append(node)
+    total: float | None = None
+    for group in segments.values():
+        starts = [s for s in (parse_iso(node.get("started_at")) for node in group) if s is not None]
+        ends = [e for e in (_node_end(node, now) for node in group) if e is not None]
+        if not starts or not ends:
+            continue
+        seconds = _seconds(min(starts), max(ends))
+        if seconds is not None:
+            total = (total or 0.0) + seconds
+    return total
+
+
 def _attempt_json(number: int, nodes: list[dict], now: datetime) -> dict:
     starts = [s for s in (parse_iso(node.get("started_at")) for node in nodes) if s is not None]
-    ends = [e for e in (_node_end(node, now) for node in nodes) if e is not None]
     first = min(starts) if starts else None
     return {
         "round": number,
         "status": _attempt_status(nodes),
         "started_at": iso(first),
-        "duration_s": _seconds(first, max(ends)) if ends else None,
+        "duration_s": _segments_seconds(nodes, now),
         "tokens": _tokens_total(nodes),
         "sessions": [_node_json(node, now) for node in nodes],
     }

@@ -142,13 +142,13 @@ class ResumeHintTest(unittest.TestCase):
                 self.assertEqual(state_texts.resume_hint(view), expected)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WindowTextTest(unittest.TestCase):
     def test_textos(self):
         self.assertEqual(state_texts.window_text("claude", 0.032), "Used 3.2% of Claude's 5-hour window")
         self.assertEqual(state_texts.window_text("codex", 0.0004), "Used <0.1% of Codex's 5-hour window")
         self.assertEqual(state_texts.window_text("claude", 0.0), "Used 0.0% of Claude's 5-hour window")
         self.assertIsNone(state_texts.window_text("claude", None))
+
+
+if __name__ == "__main__":
+    unittest.main()
