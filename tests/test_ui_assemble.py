@@ -172,40 +172,40 @@ class ExpandedJsonTest(unittest.TestCase):
         ]:
             with self.subTest(stage=stage):
                 failed = item("a", [issue_run("a", stage, outcome="failed")])
-                self.assertEqual(expanded_json(failed, "u", "n")["status_block"]["retry_hint"], text)
+                self.assertEqual(expanded_json(failed, "u", "n", NOW)["status_block"]["retry_hint"], text)
 
     def test_retry_hint_etapa_desconhecida(self) -> None:
         failed = item("a", [issue_run("a", "plan", status="timed_out", published=False)])
-        block = expanded_json(failed, "u", "n")["status_block"]
+        block = expanded_json(failed, "u", "n", NOW)["status_block"]
         self.assertEqual(block["retry_hint"], "Check the run in Temporal before retrying.")
         self.assertEqual(block["hint"], {"action": "retry", "move_to": None})
 
     def test_retry_hint_null_sem_falha(self) -> None:
         merged = item("a", [issue_run("a", "review", outcome="merged")])
-        self.assertIsNone(expanded_json(merged, "u", "n")["status_block"]["retry_hint"])
+        self.assertIsNone(expanded_json(merged, "u", "n", NOW)["status_block"]["retry_hint"])
         running = item("b", [issue_run("b", status="running")])
-        self.assertIsNone(expanded_json(running, "u", "n")["status_block"]["retry_hint"])
+        self.assertIsNone(expanded_json(running, "u", "n", NOW)["status_block"]["retry_hint"])
 
     def test_links_compare_so_com_repo_e_branch(self) -> None:
         full = item("a", url="https://linear/PER-1", repo="o/r", default_branch="main", branch="factory/PER-1")
-        links = expanded_json(full, "http://ui", "ns")["links"]
+        links = expanded_json(full, "http://ui", "ns", NOW)["links"]
         self.assertEqual(links["compare"], "https://github.com/o/r/compare/main...factory/PER-1")
         self.assertEqual(links["linear"], "https://linear/PER-1")
-        self.assertIsNone(expanded_json(item("b", repo="o/r"), "http://ui", "ns")["links"]["compare"])
+        self.assertIsNone(expanded_json(item("b", repo="o/r"), "http://ui", "ns", NOW)["links"]["compare"])
 
     def test_link_temporal_run_mais_recente(self) -> None:
         runs = [issue_run("a", "plan", start=at(5)), issue_run("a", "review", start=at(1))]
-        links = expanded_json(item("a", runs), "http://ui", "ns")["links"]
+        links = expanded_json(item("a", runs), "http://ui", "ns", NOW)["links"]
         self.assertEqual(links["temporal"], "http://ui/namespaces/ns/workflows/review-issue-a")
-        self.assertIsNone(expanded_json(item("b"), "http://ui", "ns")["links"]["temporal"])
+        self.assertIsNone(expanded_json(item("b"), "http://ui", "ns", NOW)["links"]["temporal"])
 
     def test_activity_so_rodando(self) -> None:
         failed = item("a", [issue_run("a", outcome="failed", activity="run_tests")])
-        block = expanded_json(failed, "http://ui", "ns")["status_block"]
+        block = expanded_json(failed, "http://ui", "ns", NOW)["status_block"]
         self.assertIsNone(block["activity"])
         self.assertEqual(block["hint"], {"action": "retry", "move_to": "In Progress"})
         running = item("b", [issue_run("b", status="running", activity="run_tests")])
-        self.assertEqual(expanded_json(running, "http://ui", "ns")["status_block"]["activity"], "run_tests")
+        self.assertEqual(expanded_json(running, "http://ui", "ns", NOW)["status_block"]["activity"], "run_tests")
 
     def test_estagios_pergunta_teste_e_pr(self) -> None:
         base = item("a", pr_number=7, pr_url="https://github.com/o/r/pull/7", pr_state="open", branch="b")
@@ -215,20 +215,23 @@ class ExpandedJsonTest(unittest.TestCase):
         base.failure = {"text": "f", "created_at": "t2"}
         base.last_test = {"status": "failed", "failing_count": 2, "failure_summary": "s",
                           "finished_at": "t3", "key": "k"}
-        data = expanded_json(base, "http://ui", "ns")
+        data = expanded_json(base, "http://ui", "ns", NOW)
         self.assertEqual(data["stages"]["implement"]["round"], 2)
         self.assertEqual(data["stages"]["implement"]["tokens"]["total"], 10)
         self.assertEqual(data["stages"]["plan"]["tokens"]["total"], 0)
-        self.assertEqual(data["question"], {"text": "q", "reason": "decision", "created_at": "t",
-                                            "expires_at": None, "comment_id": "c1"})
+        self.assertEqual(data["question"], {
+            "text": "q", "reason": "decision", "reason_text": "The analysis needs a decision",
+            "created_at": "t", "expires_at": None, "expires_soon": False, "comment_id": "c1",
+            "merge_approval": False, "files": [], "sha": None, "sha_short": None, "answerable": False,
+        })
         self.assertEqual(data["failure"], {"text": "f", "created_at": "t2"})
         self.assertEqual(data["last_test"], {"status": "failed", "failing_count": 2,
                                              "failure_summary": "s", "finished_at": "t3"})
         self.assertEqual(data["pr"], {"number": 7, "url": "https://github.com/o/r/pull/7", "state": "open"})
         self.assertEqual(data["links"]["pr"], "https://github.com/o/r/pull/7")
         self.assertEqual(data["branch"], "b")
-        self.assertIsNone(expanded_json(item("x"), "u", "n")["status_block"])
-        self.assertIsNone(expanded_json(item("x"), "u", "n")["pr"])
+        self.assertIsNone(expanded_json(item("x"), "u", "n", NOW)["status_block"])
+        self.assertIsNone(expanded_json(item("x"), "u", "n", NOW)["pr"])
 
 
 class OverviewPiecesTest(unittest.TestCase):
@@ -249,14 +252,122 @@ class OverviewPiecesTest(unittest.TestCase):
             {"issue_id": "y", "workflow_id": "plan-issue-y", "reason": "decision", "text": "?",
              "created_at": "t2", "expires_at": None, "files": [], "comment_id": None},
         ]
-        result = needs_you_json(questions, {"x": IssueRow("x", "PER-9", title="Nove")})
+        result = needs_you_json(questions, {"x": IssueRow("x", "PER-9", title="Nove")}, {}, NOW)
         self.assertEqual(result[0], {
             "identifier": "PER-9", "issue_id": "x", "title": "Nove", "reason": "sensitive_merge",
-            "text": "merge?", "stage": "review", "waiting_since": "t1", "expires_at": "t9",
-            "merge_approval": True, "files": ["a.py"], "comment_id": "c1",
+            "reason_text": "Approve merge: changes a.py", "text": "merge?", "stage": "review",
+            "waiting_since": "t1", "created_at": "t1", "expires_at": "t9", "expires_soon": False,
+            "merge_approval": True, "files": ["a.py"], "comment_id": "c1", "sha": None,
+            "sha_short": None, "answerable": False,
         })
         self.assertEqual((result[1]["identifier"], result[1]["stage"], result[1]["merge_approval"]),
                          ("y", "plan", False))
+
+
+
+def merge_question(run_id: str = "r1", **extra) -> dict:
+    question = {
+        "issue_id": "a", "workflow_id": "review-issue-a", "run_id": run_id,
+        "reason": "sensitive_merge", "text": "?", "created_at": "t",
+        "expires_at": (NOW + timedelta(hours=5)).isoformat(), "comment_id": "c1",
+        "files": ["CLAUDE.md"], "sha": "a1b2c3d4e5f6",
+    }
+    question.update(extra)
+    return question
+
+
+class QuestionJsonTest(unittest.TestCase):
+    def with_question(self, question: dict, runs: list[IssueRun]) -> IssueItem:
+        result = item("a", runs, default_branch="main")
+        result.question = question
+        return result
+
+    def test_pergunta_merge_sensivel_com_sha(self) -> None:
+        runs = [issue_run("a", "review", status="running", run_id="r1", waiting=True)]
+        question = merge_question()
+        expanded = expanded_json(self.with_question(question, runs), "u", "n", NOW)["question"]
+        needs = needs_you_json([question], {}, {"a": runs}, NOW)[0]
+        for data in (expanded, needs):
+            with self.subTest(keys=sorted(data)):
+                self.assertEqual(data["sha"], "a1b2c3d4e5f6")
+                self.assertEqual(data["sha_short"], "a1b2c3d")
+                self.assertEqual(data["files"], ["CLAUDE.md"])
+                self.assertIs(data["merge_approval"], True)
+                self.assertEqual(data["reason_text"], "Approve merge: changes CLAUDE.md")
+                self.assertIs(data["expires_soon"], True)
+                self.assertIs(data["answerable"], True)
+
+    def test_pergunta_orfa_nao_responde(self) -> None:
+        # Review Focus 1: a pergunta é do run r0, que já fechou; quem roda é o r1.
+        runs = [
+            issue_run("a", "review", run_id="r0", start=at(5)),
+            issue_run("a", "review", status="running", run_id="r1"),
+        ]
+        question = merge_question(run_id="r0")
+        expanded = expanded_json(self.with_question(question, runs), "u", "n", NOW)["question"]
+        self.assertIs(expanded["answerable"], False)
+        self.assertIs(needs_you_json([question], {}, {"a": runs}, NOW)[0]["answerable"], False)
+        self.assertIs(needs_you_json([question], {}, {}, NOW)[0]["answerable"], False)
+
+    def test_expires_soon(self) -> None:
+        for expires_at, expected in [
+            ((NOW + timedelta(hours=25)).isoformat(), False),
+            ((NOW - timedelta(hours=1)).isoformat(), True),
+            (None, False),
+        ]:
+            with self.subTest(expires_at=expires_at):
+                data = needs_you_json([merge_question(expires_at=expires_at)], {}, {}, NOW)[0]
+                self.assertIs(data["expires_soon"], expected)
+
+    def test_sem_sha(self) -> None:
+        # Review Focus 4
+        question = merge_question(files=[])
+        del question["sha"]
+        data = needs_you_json([question], {}, {}, NOW)[0]
+        self.assertIsNone(data["sha"])
+        self.assertIsNone(data["sha_short"])
+        self.assertEqual(data["reason_text"], "Approve merge: changes sensitive files")
+
+
+class StatusBlockTextsTest(unittest.TestCase):
+    def block(self, value: IssueItem) -> dict:
+        return expanded_json(value, "u", "n", NOW)["status_block"]
+
+    def test_status_block_textos(self) -> None:
+        running = item("a", [issue_run("a", status="running", activity="implement_plan")])
+        running.running_provider = "codex"
+        self.assertEqual(
+            self.block(running)["activity_text"], "Codex is implementing the plan (implement_plan)."
+        )
+        merged = item(
+            "b", [issue_run("b", "review", outcome="merged")],
+            default_branch="main", pr_merge_method="squash", pr_number=142,
+        )
+        self.assertEqual(self.block(merged)["outcome_text"], "Squash merged into main · PR #142.")
+        paused = item("c", [issue_run("c", "plan", outcome="paused")])
+        self.assertEqual(
+            self.block(paused)["resume_hint"], "Move it back to To Do to resume from the last checkpoint."
+        )
+        queued = item("d", [issue_run("d", "plan", outcome="blocked")], blocked_by=("ATL-131",))
+        block = self.block(queued)
+        self.assertEqual(block["blocked_by"], ["ATL-131"])
+        self.assertEqual(block["outcome_text"], "Waiting for ATL-131 to be done.")
+        self.assertEqual(block["resume_hint"], "Planning starts automatically when it is.")
+        busy = item("e", [issue_run("e", status="running", activity="x")], blocked_by=("X",))
+        self.assertEqual(self.block(busy)["blocked_by"], [])
+
+    def test_steps_com_inicio_e_fim(self) -> None:
+        first = row_json(item("a", [issue_run("a", "plan", start=at(5), close=at(4))]), NOW)["steps"][0]
+        self.assertEqual(first["started_at"], at(5).isoformat())
+        self.assertEqual(first["finished_at"], at(4).isoformat())
+        for step in row_json(item("b"), NOW)["steps"]:
+            self.assertEqual((step["started_at"], step["finished_at"]), (None, None))
+
+    def test_build_items_provedor_em_andamento(self) -> None:
+        runs = {"a": [issue_run("a", status="running")]}
+        built = build_items({}, {}, runs, {}, [], {}, {}, NOW, running={"a": "claude"})
+        self.assertEqual(built[0].running_provider, "claude")
+        self.assertIsNone(build_items({}, {}, runs, {}, [], {}, {}, NOW)[0].running_provider)
 
 
 def node(key: str, run_id: str = "r1", stage: str = "implement", start: datetime | None = None, **extra) -> dict:

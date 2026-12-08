@@ -25,6 +25,7 @@ class _Sources:
     questions: list
     failures: dict
     tests: dict
+    running: dict
 
 
 def _load(db_path: str) -> _Sources:
@@ -36,13 +37,14 @@ def _load(db_path: str) -> _Sources:
             questions=reads.open_questions(conn),
             failures=reads.last_event(conn, "failure"),
             tests=reads.last_tests(conn),
+            running=reads.running_providers(conn),
         )
 
 
 def _build(sources: _Sources, runs: dict, now: datetime) -> list[IssueItem]:
     return build_items(
         sources.issues, sources.usage, runs, sources.activity, sources.questions,
-        sources.failures, sources.tests, now,
+        sources.failures, sources.tests, now, running=sources.running,
     )  # fmt: skip
 
 
