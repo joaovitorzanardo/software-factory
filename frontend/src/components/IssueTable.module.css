@@ -1,0 +1,114 @@
+/* Tabela de issues (Figma 126:2291 / 126:2361): linhas de 52, padding-x 20, borda inferior default. */
+.wrap {
+  width: 100%;
+}
+
+.table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.th {
+  padding: var(--space-10) var(--space-20);
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-muted);
+  text-align: left;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.th[data-align="right"],
+.td[data-align="right"] {
+  text-align: right;
+}
+
+.row {
+  height: 52px;
+}
+
+.row[data-clickable="true"] {
+  cursor: pointer;
+}
+
+.row:hover {
+  background: var(--color-bg-raised);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+.td {
+  position: relative;
+  padding: 0 var(--space-20);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.issue {
+  display: flex;
+  gap: var(--space-12);
+  align-items: center;
+  min-width: 0;
+}
+
+.id {
+  flex: none;
+  font: var(--font-mono-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage {
+  display: flex;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+.attempt {
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-secondary);
+}
+
+.num {
+  font: var(--font-numeric-13-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.updated {
+  font: var(--font-mono-12-regular);
+  color: var(--color-text-muted);
+}
+
+/* Ações sobre a coluna Updated, só no hover ou com foco dentro da linha (opacity, não display, para os botões seguirem focáveis por Tab). */
+.actions {
+  position: absolute;
+  top: 50%;
+  right: var(--space-20);
+  display: flex;
+  gap: var(--space-6);
+  align-items: center;
+  padding-left: var(--space-8);
+  background: var(--color-bg-raised);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+.row:hover .actions,
+.row:focus-within .actions {
+  pointer-events: auto;
+  opacity: 1;
+}
