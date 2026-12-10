@@ -22,6 +22,8 @@ from software_factory.orchestration.token_usage import (
     STAGE_LABELS,
     STAGE_REVIEW,
     TokenCounts,
+    WindowSample,
+    session_share,
     stage_for_workflow,
 )
 from software_factory.ui import state_texts
@@ -232,9 +234,20 @@ def project_json(issue: IssueRow) -> dict | None:
     return {"id": issue.project_id, "name": issue.project_name} if issue.project_id else None
 
 
+def _top_attempt(view: IssueView | None) -> tuple[int | None, int | None]:
+    """`attempt`/`attempt_limit` da etapa atual; só quando ela tem limite e já há tentativa."""
+    if view is None:
+        return None, None
+    limit = _ATTEMPT_LIMITS.get(view.stage)
+    if limit is None or view.attempt is None or view.attempt < 1:
+        return None, None
+    return view.attempt, limit
+
+
 def row_json(item: IssueItem, now: datetime) -> dict:
     """Linha da lista de Executions."""
     issue = item.issue
+    attempt, attempt_limit = _top_attempt(item.view)
     return {
         "identifier": issue.identifier,
         "issue_id": item.issue_id,
@@ -244,6 +257,8 @@ def row_json(item: IssueItem, now: datetime) -> dict:
         "type": issue.type,
         "state": item.view.state if item.view else None,
         "stage": item.view.stage if item.view else None,
+        "attempt": attempt,
+        "attempt_limit": attempt_limit,
         "steps": _steps(item.view),
         "tokens": _usage_tokens(item.usage),
         "updated_at": iso(item.updated_at),
@@ -292,11 +307,14 @@ def _links(item: IssueItem, temporal_ui_url: str, namespace: str) -> dict:
     compare = None
     if issue.repo and issue.default_branch and issue.branch:
         compare = f"https://github.com/{issue.repo}/compare/{issue.default_branch}...{issue.branch}"
+    branch = None
+    if issue.repo and issue.branch:
+        branch = f"https://github.com/{issue.repo}/tree/{issue.branch}"
     temporal = None
     if item.runs:
         latest = max(item.runs, key=lambda run: run.execution.started_at)
         temporal = f"{temporal_ui_url.rstrip('/')}/namespaces/{namespace}/workflows/{latest.workflow_id}"
-    return {"linear": issue.url, "pr": issue.pr_url, "compare": compare, "temporal": temporal}
+    return {"linear": issue.url, "pr": issue.pr_url, "branch": branch, "compare": compare, "temporal": temporal}
 
 
 def _answerable(question: dict, runs: list[IssueRun]) -> bool:
@@ -409,11 +427,23 @@ def _seconds(start: datetime | None, end: datetime | None) -> float | None:
     return (end - start).total_seconds()
 
 
-def _node_json(node: dict, now: datetime) -> dict:
-    start = parse_iso(node.get("started_at"))
+def window_json(provider: str | None, samples: list[WindowSample]) -> dict | None:
+    """Fatia da janela de 5h da sessão: soma das janelas e o maior `resets_at`; None sem amostra."""
+    if not samples:
+        return None
+    resets_at = datetime.fromtimestamp(max(sample.resets_at for sample in samples), UTC)
+    return {"provider": provider, "share": session_share(samples), "resets_at": iso(resets_at)}
+
+
+def _node_end(node: dict, now: datetime) -> datetime | None:
     end = parse_iso(node.get("finished_at"))
     if end is None and node.get("status") == "running":
-        end = now
+        return now
+    return end
+
+
+def _node_json(node: dict, now: datetime) -> dict:
+    start = parse_iso(node.get("started_at"))
     data = {
         "key": node["key"],
         "kind": node.get("kind"),
@@ -422,21 +452,28 @@ def _node_json(node: dict, now: datetime) -> dict:
         "provider": node.get("provider"),
         "model": node.get("model"),
         "started_at": node.get("started_at"),
-        "duration_s": _seconds(start, end),
+        "duration_s": _seconds(start, _node_end(node, now)),
         "status": node.get("status"),
         "error": node.get("error"),
         "has_log": node.get("has_log", False),
     }
     if node.get("kind") == "run_tests":
         data.update(
+            command=node.get("command"),
             exit_code=node.get("exit_code"),
             failing_count=node.get("failing_count"),
             failure_summary=node.get("failure_summary"),
         )
     else:
         tokens = node.get("tokens")
-        data["tokens"] = tokens_json(tokens, node.get("cost_usd")) if tokens is not None else None
-        data["auth_kind"] = node.get("auth_kind")
+        window = window_json(node.get("window_provider"), node.get("windows") or [])
+        data.update(
+            tokens=tokens_json(tokens, node.get("cost_usd")) if tokens is not None else None,
+            auth_kind=node.get("auth_kind"),
+            failover_from=node.get("failover_from"),
+            window=window,
+            window_text=state_texts.window_text(window["provider"], window["share"]) if window else None,
+        )
     return data
 
 
@@ -447,70 +484,114 @@ def _node_stage(node: dict) -> str | None:
     return found[0] if found else None
 
 
+def _tokens_total(nodes: Iterable[dict]) -> dict | None:
+    """Soma dos tokens dos nós de IA com tokens; custo = soma dos conhecidos. None sem nenhum."""
+    counted = [node for node in nodes if node.get("kind") != "run_tests" and node.get("tokens") is not None]
+    if not counted:
+        return None
+    tokens = TokenCounts()
+    for node in counted:
+        tokens = tokens + node["tokens"]
+    costs = [node["cost_usd"] for node in counted if node.get("cost_usd") is not None]
+    return tokens_json(tokens, sum(costs) if costs else None)
+
+
+def _attempt_rounds(nodes: list[dict]) -> list[int]:
+    """Round de cada nó (já em ordem de início): nó de IA sem round = 0; teste sem round herda o
+    do nó de IA mais recente do mesmo `(workflow_id, run_id)` iniciado antes dele, senão 0."""
+    last_ai: dict[tuple, int] = {}
+    rounds = []
+    for node in nodes:
+        run_key = (node.get("workflow_id"), node.get("run_id"))
+        if node.get("kind") == "run_tests":
+            found = node.get("round")
+            rounds.append(found if found is not None else last_ai.get(run_key, 0))
+        else:
+            found = node.get("round") or 0
+            last_ai[run_key] = found
+            rounds.append(found)
+    return rounds
+
+
+def _attempt_status(nodes: list[dict]) -> str | None:
+    if any(node.get("status") == "running" for node in nodes):
+        return "running"
+    tests = [node for node in nodes if node.get("kind") == "run_tests"]
+    return (tests or nodes)[-1].get("status")
+
+
+def _segments_seconds(nodes: list[dict], now: datetime) -> float | None:
+    """Soma, por run (`workflow_id`, `run_id`), de primeiro início a maior fim dos nós do run.
+    Um retry abre outro run com os rounds recomeçando; o intervalo ocioso entre eles não conta."""
+    segments: dict[tuple, list[dict]] = {}
+    for node in nodes:
+        segments.setdefault((node.get("workflow_id"), node.get("run_id")), []).append(node)
+    total: float | None = None
+    for group in segments.values():
+        starts = [s for s in (parse_iso(node.get("started_at")) for node in group) if s is not None]
+        ends = [e for e in (_node_end(node, now) for node in group) if e is not None]
+        if not starts or not ends:
+            continue
+        seconds = _seconds(min(starts), max(ends))
+        if seconds is not None:
+            total = (total or 0.0) + seconds
+    return total
+
+
+def _attempt_json(number: int, nodes: list[dict], now: datetime) -> dict:
+    starts = [s for s in (parse_iso(node.get("started_at")) for node in nodes) if s is not None]
+    first = min(starts) if starts else None
+    return {
+        "round": number,
+        "status": _attempt_status(nodes),
+        "started_at": iso(first),
+        "duration_s": _segments_seconds(nodes, now),
+        "tokens": _tokens_total(nodes),
+        "sessions": [_node_json(node, now) for node in nodes],
+    }
+
+
 def run_tree(
     runs: list[IssueRun], sessions: list[dict], tests: list[dict], now: datetime
 ) -> list[dict]:
-    """Etapa → run do workflow ("tentativa", em ordem de início) → sessões de IA e de teste.
+    """Etapa → tentativa de correção (o `round` dos nós; `None` = 0, a tentativa inicial) →
+    sessões de IA e de teste, em ordem de início. Teste sem `round` herda o do nó de IA
+    anterior do mesmo run (`_attempt_rounds`).
 
-    Sessão de um `(workflow_id, run_id)` que o visibility não trouxe vira um run sintético
-    (`status: null`, início = a primeira sessão)."""
+    Totais da etapa: tokens dos nós de IA; duração = soma dos runs do workflow no visibility
+    (fim = `closed_at` ou `now`), ou, sem run, soma das tentativas. Etapa com run e sem nó
+    aparece com `attempts: []`."""
     far = datetime.max.replace(tzinfo=UTC)
-    entries: dict[tuple[str, str], dict] = {}
+    run_seconds: dict[str, list[float]] = {}
     for run in runs:
         execution = run.execution
         end = execution.closed_at if execution.closed_at is not None else now
-        entries[(run.workflow_id, run.run_id)] = {
-            "stage": execution.stage,
-            "workflow_id": run.workflow_id,
-            "run_id": run.run_id,
-            "status": execution.status,
-            "start": execution.started_at,
-            "duration_s": _seconds(execution.started_at, end),
-            "nodes": [],
-        }
-    for node in [*sessions, *tests]:
-        key = (node.get("workflow_id") or "", node.get("run_id") or "")
-        entry = entries.get(key)
-        if entry is None:
-            entry = entries[key] = {
-                "stage": _node_stage(node),
-                "workflow_id": key[0] or None,
-                "run_id": key[1] or None,
-                "status": None,
-                "start": None,
-                "duration_s": None,
-                "nodes": [],
-                "synthetic": True,
-            }
-        entry["nodes"].append(node)
-    for entry in entries.values():
-        entry["nodes"].sort(key=lambda node: parse_iso(node.get("started_at")) or far)
-        if entry.get("synthetic"):
-            starts = [parse_iso(n.get("started_at")) for n in entry["nodes"]]
-            entry["start"] = next((s for s in starts if s is not None), None)
+        seconds = _seconds(execution.started_at, end)
+        run_seconds.setdefault(execution.stage, [])
+        if seconds is not None:
+            run_seconds[execution.stage].append(seconds)
+    ordered = sorted([*sessions, *tests], key=lambda node: parse_iso(node.get("started_at")) or far)
+    grouped: dict[str, dict[int, list[dict]]] = {}
+    for node, number in zip(ordered, _attempt_rounds(ordered), strict=True):
+        grouped.setdefault(_node_stage(node), {}).setdefault(number, []).append(node)
     result = []
     for stage in STAGE_ORDER:
-        stage_entries = sorted(
-            (e for e in entries.values() if e["stage"] == stage),
-            key=lambda entry: entry["start"] or far,
-        )
-        if not stage_entries:
+        if stage not in grouped and stage not in run_seconds:
             continue
+        by_round = grouped.get(stage, {})
+        attempts = [_attempt_json(number, by_round[number], now) for number in sorted(by_round)]
+        if run_seconds.get(stage):
+            duration = sum(run_seconds[stage])
+        else:
+            known = [a["duration_s"] for a in attempts if a["duration_s"] is not None]
+            duration = sum(known) if known else None
         result.append(
             {
                 "stage": stage,
-                "runs": [
-                    {
-                        "attempt": number,
-                        "workflow_id": entry["workflow_id"],
-                        "run_id": entry["run_id"],
-                        "status": entry["status"],
-                        "started_at": iso(entry["start"]),
-                        "duration_s": entry["duration_s"],
-                        "sessions": [_node_json(node, now) for node in entry["nodes"]],
-                    }
-                    for number, entry in enumerate(stage_entries, start=1)
-                ],
+                "duration_s": duration,
+                "tokens": _tokens_total(node for nodes in by_round.values() for node in nodes),
+                "attempt_limit": _ATTEMPT_LIMITS.get(stage),
+                "attempts": attempts,
             }
         )
     return result

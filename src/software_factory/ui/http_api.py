@@ -42,8 +42,10 @@ from software_factory.ui.assemble import (
     select,
     sort_items,
     type_options,
+    window_json,
 )
 from software_factory.ui.collect import collect
+from software_factory.ui.state_texts import window_text
 from software_factory.ui.temporal_reads import (
     TemporalUnavailable,
     ping,
@@ -343,7 +345,10 @@ def build_router(token: str, backend: UiBackend) -> APIRouter:
     def session(key: str) -> dict[str, Any]:
         now = backend.clock()
         header, issue = require_session(key)
-        data = {k: v for k, v in header.items() if k != "log_path"}
+        data = {k: v for k, v in header.items() if k not in ("log_path", "windows", "window_provider")}
+        window = window_json(header.get("window_provider"), header.get("windows") or [])
+        data["window"] = window
+        data["window_text"] = window_text(window["provider"], window["share"]) if window else None
         tokens = data.pop("tokens")
         cost = data.pop("cost_usd")
         data["tokens"] = reads.tokens_json(tokens, cost) if tokens is not None else None

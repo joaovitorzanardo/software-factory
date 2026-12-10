@@ -2804,6 +2804,13 @@ class TestRunTestsLog(unittest.IsolatedAsyncioTestCase):
         with gzip.open(row["log_path"], "rt", encoding="utf-8") as f:
             return [(e["level"], e["text"]) for e in map(json.loads, f.read().splitlines())]
 
+    async def test_run_tests_grava_round(self) -> None:
+        await self.env.run(
+            self.activities.run_tests,
+            RunTestsRequest("sbx-1", RepoTarget("acme/app", "npm test"), round=3),
+        )
+        self.assertEqual(self.only_row()["round"], 3)
+
     async def test_run_tests_red_records_run(self) -> None:
         FakeSandbox.instance.commands.fail = {
             "npm test": ("FAILED t.py::a - boom\nFAILED t.py::b\n", "E boom\n", 1)

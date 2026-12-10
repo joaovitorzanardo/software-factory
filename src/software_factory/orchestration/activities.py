@@ -1311,7 +1311,7 @@ class SandboxActivities:
                 except Exception:
                     activity.logger.warning("falha ao abrir o log dos testes", exc_info=True)
                 if writer is not None:
-                    await self._start_test_run(key, command, writer)
+                    await self._start_test_run(key, command, writer, request.round)
             try:
                 result = await _run_with_heartbeat(
                     sandbox,
@@ -1380,7 +1380,9 @@ class SandboxActivities:
 
         return feed
 
-    async def _start_test_run(self, key: str, command: str, writer: SessionLogWriter) -> None:
+    async def _start_test_run(
+        self, key: str, command: str, writer: SessionLogWriter, round: int | None = None
+    ) -> None:
         """Linha `running` em `test_runs`; nunca levanta."""
         if self.log_store is None:
             return
@@ -1391,6 +1393,7 @@ class SandboxActivities:
                 command=redact_log(command),
                 started_at=datetime.now(UTC).isoformat(),
                 log_path=writer.log_path,
+                round=round,
             )
             await asyncio.to_thread(self.log_store.start_test_run, start)
         except Exception:

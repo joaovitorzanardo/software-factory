@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS test_runs(
     key TEXT PRIMARY KEY, issue_id TEXT, stage TEXT, workflow_id TEXT, run_id TEXT,
     activity TEXT, attempt INTEGER, command TEXT, started_at TEXT, finished_at TEXT,
     duration_s REAL, exit_code INTEGER, status TEXT NOT NULL, failing_count INTEGER,
-    failure_summary TEXT, log_path TEXT);
+    failure_summary TEXT, log_path TEXT, round INTEGER);
 CREATE INDEX IF NOT EXISTS test_runs_issue ON test_runs(issue_id);
 """
 
@@ -89,6 +89,7 @@ class TestRunStart:
     command: str
     started_at: str
     log_path: str | None
+    round: int | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,9 @@ class LogStore:
         self._path = path
         with closing(connect(path)) as conn, conn:
             conn.executescript(_SCHEMA)
+            # Banco criado antes da PER-74: `test_runs` sem a rodada da correção.
+            if "round" not in {r[1] for r in conn.execute("PRAGMA table_info(test_runs)")}:
+                conn.execute("ALTER TABLE test_runs ADD COLUMN round INTEGER")
 
     def start_session(self, start: SessionLogStart) -> None:
         """Cria a linha `running`; a mesma key de novo é ignorada."""
@@ -145,12 +149,12 @@ class LogStore:
         with closing(connect(self._path)) as conn, conn:
             conn.execute(
                 "INSERT OR IGNORE INTO test_runs(key, issue_id, stage, workflow_id, run_id,"
-                " activity, attempt, command, started_at, status, log_path)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                " activity, attempt, command, started_at, status, log_path, round)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     start.key, start.issue_id, start.stage, start.workflow_id, start.run_id,
                     start.activity, start.attempt, start.command, start.started_at,
-                    TestRunStatus.RUNNING.value, start.log_path,
+                    TestRunStatus.RUNNING.value, start.log_path, start.round,
                 ),
             )
 

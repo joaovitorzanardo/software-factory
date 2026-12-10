@@ -116,6 +116,7 @@ def session_record(
     cost_usd: float | None = 0.5,
     windows: tuple[WindowSample, ...] = (),
     provider: str = "claude",
+    failover_from: str | None = None,
     kind: str | None = None,
     round: int | None = None,
     complete: bool = True,
@@ -132,6 +133,7 @@ def session_record(
         recorded_at=recorded_at,
         usage=SessionUsage(tokens, cost_usd, model, complete, windows),
         provider=provider,
+        failover_from=failover_from,
         kind=kind,
         round=round,
     )
@@ -266,10 +268,12 @@ def test_run(
     failing_count: int | None = 2,
     failure_summary: str | None = "2 testes falharam",
     log_path: str | None = None,
+    round: int | None = None,
 ) -> tuple[TestRunStart, TestRunEnd | None]:
     workflow_id = f"{stage}-issue-{issue_id}"
     start = TestRunStart(
-        key, issue_id, stage, workflow_id, run_id, "run_tests", 1, "make test", started_at, log_path
+        key, issue_id, stage, workflow_id, run_id, "run_tests", 1, "make test", started_at, log_path,
+        round,
     )
     if finished_at is None:
         return start, None

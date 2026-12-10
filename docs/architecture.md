@@ -137,8 +137,9 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 - **Log das sessões (PER-25):** no mesmo SQLite, `session_logs` (uma linha por sessão de IA, criada `running` no
   início e fechada no fim; `session_key` = `sessions.key`; status `running`/`completed`/`failed`/`timeout`/
   `interrupted`; `log_path`, `raw_path`, `skills`, `outputs`, `error`) e `test_runs` (uma por `run_tests`: comando,
-  `exit_code`, `duration_s`, `failing_count`, `failure_summary`, `log_path`), ambas por `CREATE TABLE IF NOT
-  EXISTS`, sem mexer no `user_version`. As linhas são JSONL legível em `FACTORY_LOG_DIR` (default `session-logs/`
+  `exit_code`, `duration_s`, `failing_count`, `failure_summary`, `log_path` e `round`, a tentativa de correção ou rodada da review que o
+  workflow informa em `RunTestsRequest.round`; `NULL` = tentativa inicial; `ALTER TABLE` idempotente em banco
+  antigo), ambas por `CREATE TABLE IF NOT EXISTS`, sem mexer no `user_version`. As linhas são JSONL legível em `FACTORY_LOG_DIR` (default `session-logs/`
   ao lado do `TOKEN_USAGE_DB`; `FactorySettings.log_dir = None` desliga). Cada provedor converte o próprio
   stream em linhas via `AIProvider.log_formatter()` (`claude_stream.LogFormatter`, `codex_stream.LogFormatter`);
   `_run_session` alimenta writer e formatter no mesmo `on_line` do `TokenMeter`. O log nunca passa pelo payload do
@@ -732,6 +733,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
   (`stagnation_question`, rótulo `STAGNATION_QUESTION`) quando as duas últimas tentativas da rodada
   (`stagnant`) têm a mesma assinatura não vazia, antes da checagem de `MAX_FIX_ATTEMPTS`. A
   implementação inicial não conta; a resposta reinicia a rodada (`round_start`).
+  **Deploy PER-74 (PR 2):** `RunTestsRequest` ganha `round` (default `None`; payload antigo desserializa) e o
+  workflow passa a preenchê-lo: deploy sem `implement-` ou `review-issue-*` rodando.
   **Deploy PER-49:** adiciona `stage_spend` antes de cada sessão e a pergunta de estagnação: deploy
   sem `plan-`, `implement-` ou `review-issue-*` rodando.
   **Deploy PER-47:** assinaturas e sequência das activities e dos workflows inalteradas
@@ -941,10 +944,32 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `session_logs`/`test_runs` e `issues.updated_at` (e a pergunta aberta); a issue entra no período
     por ela. Overview: semana corrente `[now−7d, now)` contra a anterior `[now−14d, now−7d)` para
     issues ativas (algum run aberto na janela), merges (`issue_merges`, senão `issues.finished_at` com
-    PR `merged`) e custo; `active` = estados `running`, `waiting` e `queued`. Detalhe: tentativa = um
-    run do workflow (`workflow_id`+`run_id`, numerado por início); sessão sem run no visibility vira um
-    run sintético (`status: null`); `fix_attempts` conta `implement_fix`/`implement_review_fix` pela
-    activity. Sessão `running` com o log sem escrita há mais de 10 min (ou sem arquivo) aparece como
+    PR `merged`) e custo; `active` = estados `running`, `waiting` e `queued`. Detalhe (PER-74, PR 2): a
+    árvore (`runs`) é uma lista de etapas; cada etapa traz `attempts`, uma por tentativa de correção
+    (`round` gravado nas sessões e em `test_runs.round`; `null` vira `0` = tentativa inicial). Teste
+    sem `round` (linha antiga) herda o round do nó de IA mais recente do mesmo run que começou antes
+    dele. Status da tentativa: `running` se algum nó roda, senão o do último teste, senão o do último
+    nó; duração = soma, por segmento `(workflow_id, run_id)`, de primeiro início a maior fim dos nós do
+    run (rodando = `now`), porque um retry abre outro run do `implement-issue-*` cujos rounds recomeçam e
+    o intervalo ocioso entre os runs não conta; a da etapa soma os runs do workflow (sem run no
+    visibility, soma as tentativas). O `round` da árvore é absoluto (`len(attempts)+1` /
+    `len(rounds)+1`) e não zera depois de resposta de travamento/estagnação, enquanto o `attempt` do
+    topo da linha é o contador relativo publicado; por isso `round` pode passar de `attempt_limit`.
+    Na review, sessões `resolve_conflicts` (round `null`) caem na tentativa 0. Tokens/custo da tentativa e da etapa somam só os nós de
+    IA (`run_tests` fica fora). Limitação conhecida: dentro da review, o loop de testes vermelhos
+    (`analyze_failure`/`implement_fix`) grava a numeração da correção, que pode coincidir com a da
+    rodada e cai na tentativa de mesmo número. Sessão sem run no visibility não some: entra na
+    tentativa pelo `round`. `fix_attempts` conta `implement_fix`/`implement_review_fix` pela
+    activity. Campos novos (aditivos): `GET /api/sessions/{key}` traz `failover_from` (provedor que
+    atingiu o limite antes), `window` (`{provider, share, resets_at}`: soma das fatias de janela de 5h
+    da sessão e o maior `resets_at`; `null` sem amostra, p.ex. chave de API) e `window_text` (texto
+    pronto, `Used 3.2% of Claude's 5-hour window`; `<0.1` para fatia positiva abaixo de 0,05%);
+    sessão de teste traz `command`; `header.links.branch` = `https://github.com/{repo}/tree/{branch}`
+    (`null` sem repo ou branch); todo bloco de tokens traz `in` = input + cache_write + cache_read; a
+    linha de Executions traz `attempt`/`attempt_limit` no topo (`attempt` só se a etapa atual tem
+    limite, `implement` ou `review`, e `attempt >= 1`; senão ambos `null`). Banco sem
+    `test_runs.round`, `sessions.failover_from` ou `session_windows.provider` responde 200 com `null`s.
+    Sessão `running` com o log sem escrita há mais de 10 min (ou sem arquivo) aparece como
     `stale` (o banco não muda). `run_tests` fica fora de custo e tokens (só aparece na árvore e como
     "último teste"). Tokens sempre em quatro partes + `total` e `cost_usd` (`null` sem custo
     conhecido; a soma usa só os conhecidos).
