@@ -39,3 +39,8 @@
   gap: var(--space-6);
   align-items: center;
 }
+
+/* Traço do status sem pill. */
+.vazio {
+  color: var(--color-text-muted);
+}

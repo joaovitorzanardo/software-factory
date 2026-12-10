@@ -39,5 +39,5 @@ export function StatusPill({ state, attempt }: { state: PillState; attempt?: Att
 // Célula de tabela: traço quando o estado não tem pill.
 export function StatusCell({ state, attempt }: { state: string | null; attempt?: Attempt }) {
   const estado = pillState(state);
-  return estado ? <StatusPill state={estado} attempt={attempt} /> : <span>—</span>;
+  return estado ? <StatusPill state={estado} attempt={attempt} /> : <span className={styles.vazio}>—</span>;
 }
