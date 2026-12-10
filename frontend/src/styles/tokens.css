@@ -1,0 +1,64 @@
+/* Tokens da coleção "Factory tokens" do Figma, modo "Dark · semantic".
+   Único arquivo que pode ter hex; o resto do front usa var(--…). */
+:root {
+  --color-bg-canvas: #11191d;
+  --color-bg-surface: #172024;
+  --color-bg-raised: #1b2428;
+  --color-bg-control: #202c31;
+  --color-bg-badge: #2c3a40;
+  --color-bg-row: #243238;
+  --color-border-default: #2b383e;
+  --color-border-divider: #344249;
+  --color-border-hover: #41545d;
+  --color-text-primary: #edf3f5;
+  --color-text-secondary: #a5b2ba;
+  --color-text-muted: #7e909a;
+  --color-brand-accent: #6ed6af;
+  --color-brand-selected: #1f3530;
+  --color-status-running: #8bc8f2;
+  --color-status-running-bg: #203b4d;
+  --color-status-attention: #e9b85c;
+  --color-status-attention-bg: #49391f;
+  --color-status-danger: #f07f76;
+  --color-status-danger-bg: #482a2c;
+  --color-status-success: #6ed6af;
+  --color-status-success-bg: #203f35;
+  --color-status-neutral: #a5b2ba;
+  --color-status-pending: #5c6b72;
+  --color-line-connector: #53676f;
+  --color-chart-planning: #b4ebd6;
+  --color-chart-implementation: #6ed6af;
+  --color-chart-review: #2e9c78;
+  --color-chart-input: #6ed6af;
+  --color-chart-cache: #1f6b53;
+  --color-chart-output: #b4ebd6;
+
+  --font-family-ui: "Inter", system-ui, sans-serif;
+  --font-family-mono: "Roboto Mono", ui-monospace, monospace;
+
+  --font-ui-12-regular: 400 12px/16px var(--font-family-ui);
+  --font-ui-12-medium: 500 12px/16px var(--font-family-ui);
+  --font-ui-13-regular: 400 13px/18px var(--font-family-ui);
+  --font-ui-13-medium: 500 13px/18px var(--font-family-ui);
+  --font-ui-14-medium: 500 14px/20px var(--font-family-ui);
+  --font-ui-16-semibold: 600 16px/22px var(--font-family-ui);
+  --font-ui-24-semibold: 600 24px/32px var(--font-family-ui);
+  --font-numeric-13-medium: 500 13px/18px var(--font-family-ui);
+  --font-numeric-24-semibold: 600 24px/32px var(--font-family-ui);
+  --font-mono-12-regular: 400 12px/16px var(--font-family-mono);
+  --font-mono-13-regular: 400 13px/18px var(--font-family-mono);
+
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-28: 28px;
+  --space-32: 32px;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
