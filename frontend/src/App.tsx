@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes, useParams } from "react-router";
 import { AuthProvider } from "./auth/AuthContext";
+import { ToastProvider } from "./components/Toast";
 import { AppLayout } from "./shell/AppLayout";
 import { EmptyPage } from "./shell/EmptyPage";
 import { PAGES } from "./shell/pages";
@@ -30,9 +31,11 @@ export function AppRoutes() {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+      <ToastProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </ToastProvider>
     </AuthProvider>
   );
 }
