@@ -103,6 +103,13 @@ describe("PeriodPicker", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("click outside does not force focus to Custom", async () => {
+    abrir();
+    await userEvent.click(botao("Custom"));
+    await userEvent.click(screen.getByText("fora"));
+    expect(botao("Custom")).not.toHaveFocus();
+  });
+
   it("custom selected label", async () => {
     abrir(RANGE);
     const custom = botao("Dec 1 – Dec 7");

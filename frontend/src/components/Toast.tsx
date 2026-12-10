@@ -51,8 +51,9 @@ function ToastView({ toast, onClose }: { toast: ToastItem; onClose: (id: number)
           type="button"
           className={styles.action}
           onClick={() => {
-            toast.action?.onClick();
+            // Fecha antes: um callback que lance não deixa o toast aberto.
             onClose(id);
+            toast.action?.onClick();
           }}
         >
           {toast.action.label}

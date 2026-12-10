@@ -97,10 +97,10 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
         <h2 id={`${id}-title`} className={styles.title}>
           {title}
         </h2>
-        <p id={`${id}-desc`} className={styles.description}>
-          {description}
-        </p>
-        {children}
+        <div id={`${id}-desc`} className={styles.described}>
+          <p className={styles.description}>{description}</p>
+          {children}
+        </div>
         <div className={styles.buttons}>
           <Button ref={cancelarRef} disabled={busy} onClick={onCancel}>
             Cancel

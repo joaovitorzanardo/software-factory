@@ -101,7 +101,7 @@ export function IssueTable({ rows, now = new Date(), tokenStyle = "full", render
           })}
         </tbody>
       </table>
-      {rows.length === 0 && empty}
+      {rows.length === 0 && empty && <div className={styles.empty}>{empty}</div>}
     </div>
   );
 }

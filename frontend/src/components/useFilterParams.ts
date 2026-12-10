@@ -45,7 +45,7 @@ function lerPeriodo(params: URLSearchParams, { defaultPeriod, presets }: Options
 
 function lerPagina(params: URLSearchParams): number {
   const page = params.get("page") ?? "";
-  return /^[1-9]\d*$/.test(page) ? Number(page) : 1;
+  return /^[1-9]\d*$/.test(page) && Number.isSafeInteger(Number(page)) ? Number(page) : 1;
 }
 
 function lerFiltros(params: URLSearchParams, options: Options): Filters {

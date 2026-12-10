@@ -96,6 +96,7 @@ describe("useFilterParams", () => {
     "?page=-1",
     "?page=1.5",
     "?page=2abc",
+    "?page=1234567890123456789012",
   ])("ignores invalid values: %s", (search) => {
     abrir(search);
     expect(filtros()).toEqual({

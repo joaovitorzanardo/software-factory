@@ -34,6 +34,15 @@ async function abrir() {
 }
 
 describe("ConfirmDialog", () => {
+  it("describes the dialog by description and children", async () => {
+    render(
+      <ConfirmDialog open title="T" description="D" confirmLabel="Stop" tone="primary" onConfirm={() => {}} onCancel={() => {}}>
+        <span>Extra detail</span>
+      </ConfirmDialog>,
+    );
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription("D Extra detail");
+  });
+
   it("closed renders nothing", () => {
     render(<Harness />);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -44,7 +53,7 @@ describe("ConfirmDialog", () => {
     await abrir();
     const dialogo = screen.getByRole("dialog", { name: "Stop COM-89?" });
     expect(dialogo).toHaveAttribute("aria-modal", "true");
-    expect(dialogo).toHaveAccessibleDescription("Pauses the run.");
+    expect(dialogo).toHaveAccessibleDescription(expect.stringContaining("Pauses the run."));
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop" })).toHaveAttribute("data-variant", "danger");
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();

@@ -52,13 +52,20 @@
   cursor: pointer;
 }
 
-.row:hover {
+.row:hover,
+.row:focus-within {
   background: var(--color-bg-raised);
 }
 
 .row:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: -2px;
+}
+
+/* Estado vazio: o EmptyState tem largura máxima e fica centralizado sob a tabela. */
+.empty {
+  display: flex;
+  justify-content: center;
 }
 
 .td {

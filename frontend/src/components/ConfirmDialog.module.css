@@ -36,6 +36,15 @@
   color: var(--color-text-primary);
 }
 
+/* Agrupa descrição e filhos para o aria-describedby, com o mesmo espaçamento do .dialog. */
+.described {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+}
+
 .description {
   margin: 0;
   font: var(--font-ui-13-regular);

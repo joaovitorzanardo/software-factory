@@ -32,13 +32,13 @@ export function PeriodPicker({ value, onChange, presets }: PeriodPickerProps) {
   const popover = useRef<HTMLDivElement>(null);
   const [aberto, setAberto] = useState(false);
 
-  // No clique fora, o navegador move o foco para o alvo logo depois.
   function fechar() {
     setAberto(false);
-    custom.current?.focus();
+    custom.current?.focus({ preventScroll: true });
   }
 
-  useDismiss(aberto, [custom, popover], fechar);
+  // No clique fora, o navegador move o foco para o alvo: só Esc devolve o foco ao Custom.
+  useDismiss(aberto, [custom, popover], (motivo) => (motivo === "escape" ? fechar() : setAberto(false)));
 
   return (
     <div className={styles.picker}>
