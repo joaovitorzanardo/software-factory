@@ -64,6 +64,17 @@ class SpaTestCase(unittest.TestCase):
             self.assertEqual(response.status_code, 200, path)
             self.assertIn("SPA", response.text)
 
+    def test_index_sem_cache(self) -> None:
+        client = self.client()
+        for path in ("/", "/executions/PER-12"):
+            self.assertEqual(client.get(path).headers["cache-control"], "no-cache", path)
+
+    def test_head_na_raiz(self) -> None:
+        client = self.client()
+        self.assertEqual(client.head("/").status_code, 200)
+        self.assertEqual(client.head("/api").status_code, 404)
+        self.assertEqual(client.head("/api/nao-existe").status_code, 404)
+
     def test_asset_servido(self) -> None:
         response = self.client().get("/assets/app.js")
         self.assertEqual(response.status_code, 200)

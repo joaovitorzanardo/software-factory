@@ -9,6 +9,9 @@ from fastapi.staticfiles import StaticFiles
 
 logger = logging.getLogger(__name__)
 
+# O index aponta para assets com hash; cache velho aponta para arquivos que já não existem.
+NO_CACHE = {"Cache-Control": "no-cache"}
+
 
 def mount_spa(app: FastAPI, dist_dir: str) -> bool:
     """Monta a SPA em `app`; chamar depois de todos os `include_router`. False se não há build."""
@@ -21,17 +24,17 @@ def mount_spa(app: FastAPI, dist_dir: str) -> bool:
     if (dist / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=dist / "assets"), name="ui-assets")
 
-    @app.get("/{path:path}", include_in_schema=False)
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def spa(path: str) -> FileResponse:
         if path == "api" or path.startswith("api/"):
             raise HTTPException(status_code=404)
         try:
             candidate = (root / path).resolve()
-            if candidate.is_file() and candidate.is_relative_to(root):
+            if candidate.is_relative_to(root) and candidate.is_file():
                 return FileResponse(candidate)
         except (ValueError, OSError):
             # Byte nulo ou caminho longo demais: não é arquivo do dist, cai no index.
             pass
-        return FileResponse(index)
+        return FileResponse(index, headers=NO_CACHE)
 
     return True
