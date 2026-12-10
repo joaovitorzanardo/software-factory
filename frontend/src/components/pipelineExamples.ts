@@ -69,7 +69,7 @@ export const PIPELINE_EXAMPLES: Record<PillState, IssueExpandedData> = {
     status_block: { ...SEM_STATUS, outcome: "merged", outcome_text: "Squash merged into main · PR #42." },
     branch: "factory/ATL-140",
     last_test: { status: "passed", failing_count: null, failure_summary: null, finished_at: null },
-    pr: { number: 42, url: null, state: "merged" },
+    pr: { number: 42, url: "https://github.com/acme/app/pull/42", state: "merged" },
   },
   stopped: {
     ...base("COM-87", "Refine payment validation", "implement", "stopped", passos(["done", 90], ["stopped", null, "2026-12-07T12:00:00Z"], ["not_started", null], ["not_started", null])),
