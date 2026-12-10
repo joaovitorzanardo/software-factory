@@ -1,0 +1,13 @@
+.progress {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.segment {
+  composes: tone from "./tone.module.css";
+  flex: none;
+  width: 14px;
+  height: 4px;
+  border-radius: var(--radius-xs);
+  background: var(--tone);
+}
