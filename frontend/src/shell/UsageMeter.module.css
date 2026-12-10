@@ -1,0 +1,56 @@
+/* "Usage meter" do Shell/Header: 119:719 (Normal), 119:736 (Warning), 119:753 (Unavailable).
+   Trilho 64×6 com raio 3, gap 8 até o texto. */
+.meter {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-8);
+  align-items: center;
+  white-space: nowrap;
+}
+
+.track,
+.trackDashed {
+  position: relative;
+  flex: 0 0 64px;
+  box-sizing: border-box;
+  width: 64px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+}
+
+/* 119:720 */
+.track {
+  background: var(--color-border-default);
+}
+
+/* 119:721 */
+.fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 6px;
+  border-radius: 3px;
+}
+
+/* 119:754: trilho vazio tracejado, nunca 0%. */
+.trackDashed {
+  border: 1px dashed var(--color-text-muted);
+}
+
+/* 119:722 / 119:739: UI/13 Medium; 119:755: UI/13 Regular. */
+.text {
+  font: var(--font-ui-13-medium);
+  letter-spacing: 0;
+}
+
+.normal .fill { background: var(--color-text-secondary); }
+.normal .text { color: var(--color-text-secondary); }
+
+.warning .fill { background: var(--color-status-attention); }
+.warning .text { color: var(--color-status-attention); }
+
+.unavailable .text {
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-muted);
+}

@@ -13,5 +13,7 @@ export default defineConfig({
     setupFiles: "./src/test/setup.ts",
     globals: true,
     css: true,
+    // Horários dos testes em UTC, definido antes de qualquer formatação de data.
+    env: { TZ: "UTC" },
   },
 });

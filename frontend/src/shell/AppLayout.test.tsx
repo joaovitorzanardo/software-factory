@@ -69,5 +69,6 @@ describe("AppLayout", () => {
     expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "PER-12" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTitle("Status unknown")).toBeInTheDocument());
+    expect(screen.getByText("Usage unavailable")).toBeInTheDocument();
   });
 });

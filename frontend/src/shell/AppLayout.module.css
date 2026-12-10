@@ -13,11 +13,6 @@
   min-width: 0;
 }
 
-.header {
-  flex: 0 0 64px;
-  height: 64px;
-}
-
 .content {
   display: flex;
   flex-direction: column;

@@ -1,0 +1,124 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import type { SearchItem } from "../api/types";
+import { SearchBox } from "./SearchBox";
+
+const fetchMock = vi.fn();
+
+function item(identifier: string, title: string): SearchItem {
+  return { identifier, title, project: null, state: null };
+}
+
+function responde(items: SearchItem[]) {
+  fetchMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ items }), { status: 200 })));
+}
+
+// Rota de teste: mostra o pathname atual para afirmar a navegação.
+function Onde() {
+  return <div data-testid="pathname">{useLocation().pathname}</div>;
+}
+
+function renderBusca() {
+  return render(
+    <MemoryRouter initialEntries={["/"]}>
+      <SearchBox />
+      <input aria-label="other input" />
+      <textarea aria-label="other textarea" />
+      <Routes>
+        <Route path="*" element={<Onde />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function campo(): HTMLInputElement {
+  return screen.getByPlaceholderText("Search issues…");
+}
+
+beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("SearchBox", () => {
+  it("shows the slash hint", () => {
+    renderBusca();
+    expect(screen.getByText("/", { selector: "kbd" })).toBeInTheDocument();
+  });
+
+  it("slash focuses the search", async () => {
+    const user = userEvent.setup();
+    renderBusca();
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("/");
+    expect(campo()).toHaveFocus();
+    expect(campo()).toHaveValue("");
+
+    await user.click(screen.getByLabelText("other input"));
+    await user.keyboard("/");
+    expect(screen.getByLabelText("other input")).toHaveValue("/");
+    expect(campo()).not.toHaveFocus();
+
+    await user.click(screen.getByLabelText("other textarea"));
+    await user.keyboard("/");
+    expect(screen.getByLabelText("other textarea")).toHaveValue("/");
+  });
+
+  it("exact identifier opens the detail", async () => {
+    const user = userEvent.setup();
+    responde([item("PER-12", "Header"), item("PER-120", "Outra")]);
+    renderBusca();
+    await user.type(campo(), "per-12");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByTestId("pathname")).toHaveTextContent("/executions/PER-12"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/search?q=per-12");
+    expect(campo()).toHaveValue("");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("several matches show a list", async () => {
+    const user = userEvent.setup();
+    responde([item("PER-3", "Fix login"), item("PER-9", "Login page")]);
+    renderBusca();
+    await user.type(campo(), "login{Enter}");
+    const lista = await screen.findByRole("listbox");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/search?q=login");
+    const opcoes = screen.getAllByRole("option");
+    expect(opcoes.map((o) => o.textContent)).toEqual(["PER-3 · Fix login", "PER-9 · Login page"]);
+    expect(screen.getByTestId("pathname")).toHaveTextContent(/^\/$/);
+
+    await user.keyboard("{Escape}");
+    expect(lista).not.toBeInTheDocument();
+
+    await user.keyboard("{Enter}");
+    await user.click(await screen.findByRole("option", { name: "PER-9 · Login page" }));
+    expect(screen.getByTestId("pathname")).toHaveTextContent("/executions/PER-9");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(campo()).toHaveValue("");
+  });
+
+  it("no match", async () => {
+    const user = userEvent.setup();
+    responde([]);
+    renderBusca();
+    await user.type(campo(), "zzz{Enter}");
+    expect(await screen.findByText("No issues found")).toBeInTheDocument();
+  });
+
+  it("empty query does nothing", async () => {
+    const user = userEvent.setup();
+    renderBusca();
+    await user.click(campo());
+    await user.keyboard("{Enter}");
+    await user.type(campo(), "   {Enter}");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+});

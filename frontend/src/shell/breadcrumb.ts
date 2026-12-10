@@ -1,0 +1,25 @@
+import { PAGES } from "./pages";
+
+const RAIZ = "Factory";
+
+function decodificar(segmento: string): string {
+  try {
+    return decodeURIComponent(segmento);
+  } catch {
+    // Escape malformado: mostra como veio na URL.
+    return segmento;
+  }
+}
+
+// Trilha do header a partir do pathname; as rotas são as mesmas do App.
+export function breadcrumb(pathname: string): string[] {
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") || "/" : pathname;
+  const pagina = Object.values(PAGES).find((p) => p.path === path);
+  if (pagina) return [RAIZ, pagina.label];
+  const prefixo = `${PAGES.executions.path}/`;
+  if (path.startsWith(prefixo)) {
+    const ref = path.slice(prefixo.length);
+    if (ref && !ref.includes("/")) return [RAIZ, PAGES.executions.label, decodificar(ref)];
+  }
+  return [RAIZ, "Not found"];
+}

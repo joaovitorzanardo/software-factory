@@ -1,6 +1,7 @@
 import { Outlet } from "react-router";
 import { AuthNotice } from "../auth/AuthNotice";
 import styles from "./AppLayout.module.css";
+import { Header } from "./Header";
 import { Sidebar } from "./Sidebar";
 import { useShellData } from "./useShellData";
 
@@ -11,8 +12,7 @@ export function AppLayout() {
     <div className={styles.shell}>
       <Sidebar header={header} health={health} />
       <div className={styles.column}>
-        {/* Lugar do header da Task 5. */}
-        <header className={styles.header} />
+        <Header header={header} />
         <main className={styles.content}>
           <AuthNotice />
           <Outlet />
