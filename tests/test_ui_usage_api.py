@@ -107,6 +107,7 @@ class UsageTest(UsageApiTestCase):
         )
         self.assertEqual(body["cards"]["cost"]["cost_usd"], 3.5)
         self.assertEqual([p["project"]["id"] for p in body["by_project"]], ["p2", "p1"])
+        self.assertEqual([p["issues"] for p in body["by_project"]], [1, 1])
         self.assertEqual(len(body["options"]["projects"]), 2)
         self.assertEqual([k["stage"] for k in body["by_kind"]], ["plan", "implement"])
         self.assertEqual(len(body["token_mix"]), 2)
@@ -174,6 +175,7 @@ class UsageTest(UsageApiTestCase):
                 "utilization": 0.85,
                 "resets_at": (NOW + timedelta(hours=2)).isoformat(),
                 "alert": True,
+                "alert_at": 0.8,
             },
         )
 
@@ -281,7 +283,7 @@ class EmptyTest(UsageApiTestCase):
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.executescript(OLD_DDL)
         body = self.get("/api/usage")
-        self.assertEqual(body["by_kind"][0]["kinds"][0]["kind"], "implement_fix")
+        self.assertEqual(body["by_kind"][0]["kinds"][0]["kind"], "fix")
         body = self.get("/api/usage/issues")
         self.assertEqual(body["items"][0]["identifier"], "abc")
         self.assertEqual(body["items"][0]["rounds"], 0)

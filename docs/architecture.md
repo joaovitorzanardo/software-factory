@@ -1007,7 +1007,8 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     soma das durações dos runs, mediana do custo e fatia do custo, nas mergeadas do período atual.
     Projeto sem nenhuma issue: `empty: true`, só o cabeçalho, e o Linear não é chamado.
   - **Up next:** a única leitura que vai ao Linear na hora (`LINEAR_API_KEY` na `api`, opcional; sem
-    ela `reason: "not_configured"`). Issues do projeto no To Do (primeira página de 50), só as com label
+    ela `reason: "not_configured"`). Issues do projeto no To Do (páginas de 50, no máximo 4; ver PER-74
+    PR 3 abaixo), só as com label
     de gatilho (o `type` vem dela); ordem prioridade 1→4 com 0 por último, depois a mais antiga no To
     Do (`history`; sem entrada, `createdAt`); 5 itens, com bloqueios (`unfinished_blockers`). Cache em
     memória por projeto e por processo: sucesso 60 s, falha 15 s, prazo de 5 s por chamada, um
@@ -1053,6 +1054,37 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     `notes.token_mix`: aviso quando `cache_read` ≥ 50% dos tokens. Sem dados → `summary: null` e
     notas `null`.
   - **Sem deploy coordenado:** nenhum workflow, activity ou schema mudou (nem na PER-70).
+- **Projects, Usage e filtros (PER-74, PR 3):** só leitura e montagem, sem migration, sem env nova
+  e **sem deploy coordenado** (nenhum workflow, activity ou `models.py` mudou). O contrato só ganha
+  campos, com uma exceção: `by_kind[].kinds[]` da Usage passou a vir agrupado.
+  - **`/api/header`:** sempre `window` (ou `null`), `needs_you_count` (perguntas abertas, o mesmo
+    conjunto do `needs_you` do `/api/overview`; banco sem `events` → 0) e `linear_url`. O
+    `linear_url` sai do banco: prefixo `https://linear.app/<workspace>` da `issues.url` mais recente
+    (por `updated_at`); sem issue que case, da `projects.url`; url nula ou de outro host é ignorada;
+    sem nada, `null`.
+  - **`/api/executions`:** `options.types` = tipos distintos das issues atualizadas no período, sem
+    os filtros de `state`/`type` (sem diferenciar maiúsculas; fica a grafia que ordena primeiro).
+    `sort=updated` (padrão, mais recente primeiro) ou `sort=cost` (custo total desc, custo `null` no
+    fim, empate pelo mais recente); outro valor → 422.
+  - **`/api/projects`:** `options.types` como em Executions, só com issues de projetos conhecidos.
+    Cada card ganha `description` e `cost_7d_usd` (soma das sessões nos 7 dias da `cost_series`:
+    sem sessão `0.0`, só sessões sem custo `null`).
+  - **`/api/projects/{id}`:** `header.running` (issues em `running`/`waiting`, como no card; `null`
+    com o Temporal fora) e `header.repo_url` (`https://github.com/<repo>` ou `null`), inclusive no
+    estado vazio; cada item de `recent` ganha `stages` (o mesmo da linha expandida,
+    `assemble.stages_json`). `up_next.total` = issues no To Do com label de gatilho: a consulta
+    pagina com `after`/`pageInfo` (50 por página, teto `UP_NEXT_MAX_PAGES = 4`, todas dentro do
+    mesmo prazo de 5 s); sem `pageInfo` vale uma página; passando do teto, o total é parcial e sai
+    um warning. `null` quando `available` é `false`.
+  - **Usage:** `by_project[].issues` (issues distintas com sessão no período, depois dos filtros);
+    `by_kind[].kinds[]` = `{kind, label, sessions, cost, members}`, com os kinds legados normalizados
+    (`implement_plan→implement`, `analyze_failure→analyze`, `implement_fix→fix`,
+    `implement_review_fix→review_fix`) e as lentes `lens_*` num grupo `lens` cujos `members` listam
+    cada lente (rótulos em `usage.KIND_LABELS`; desconhecido → nome legível); `cards.window.alert_at`
+    = 0,8; `issue_rows[].outlier` = custo ≥ 2× a mediana (`usage.OUTLIER_MULTIPLE`, o mesmo limiar
+    do `summary`), `false` sem custo ou sem mediana.
+  - **Fora, por decisão:** a comparação com o período anterior nos cards da Usage não entra (saiu do
+    mock).
 - **Ações pela UI (PER-53):** `linear/actions.py` e `ui/actions_api.py`, montado só em `create_private_app`
   (com `LinearClient` da `LINEAR_API_KEY`; sem a chave, 503). As rotas escrevem no Linear e nunca sinalizam o
   Temporal: o reply volta ao workflow pelo webhook, como se fosse digitado no Linear.

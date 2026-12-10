@@ -132,6 +132,21 @@ class ProjectsApiTest(unittest.TestCase):
         self.assertEqual(by_id["p2"]["tokens"]["cost_usd"], 0.5)
         self.assertEqual(by_id["p1"]["last_activity"]["identifier"], "PER-1")
 
+    def test_lista_options(self) -> None:
+        seed(
+            self.db,
+            issues=[
+                issue_snapshot("abc", "PER-1", now=ago(days=1)),
+                issue_snapshot("def", "OUT-1", project=OTHER, type="Bug", now=ago(days=1)),
+                issue_snapshot("ghi", "SOLTA-1", project=None, type="chore", now=ago(days=1)),
+                issue_snapshot("old", "PER-9", type="antigo", now=ago(days=30)),
+            ],
+        )
+        body = self.get(self.client(), "/api/projects")
+        self.assertEqual(body["options"], {"types": ["Bug", "feature"]})
+        filtered = self.get(self.client(), "/api/projects", type="bug")
+        self.assertEqual(filtered["options"], {"types": ["Bug", "feature"]})
+
     def test_lista_filtros(self) -> None:
         self.seed_two_projects()
         client = self.client()
@@ -181,9 +196,13 @@ class ProjectsApiTest(unittest.TestCase):
         self.assertEqual(body["performance"]["cost_per_merged_usd"]["current"], 0.5)
         self.assertEqual(body["about"]["links"]["repo"], "https://github.com/o/r")
         self.assertEqual([r["identifier"] for r in body["recent"]], ["PER-1"])
+        self.assertEqual(body["recent"][0]["stages"]["implement"]["tokens"]["cost_usd"], 0.5)
+        self.assertEqual(body["header"]["repo_url"], "https://github.com/o/r")
+        self.assertEqual(body["header"]["running"], 0)
         self.assertTrue(body["temporal_available"])
         self.assertTrue(body["up_next"]["available"])
         self.assertEqual([i["identifier"] for i in body["up_next"]["items"]], ["PER-10", "PER-11"])
+        self.assertEqual(body["up_next"]["total"], 2)
         self.get(client, "/api/projects/p1")
         self.assertEqual(len(self.linear_calls), 1)
 
@@ -194,7 +213,7 @@ class ProjectsApiTest(unittest.TestCase):
         self.assertEqual(
             body["up_next"],
             {"available": False, "reason": "unavailable", "items": [],
-             "fetched_at": NOW.isoformat()},
+             "fetched_at": NOW.isoformat(), "total": None},
         )  # fmt: skip
 
     def test_detalhe_temporal_fora(self) -> None:

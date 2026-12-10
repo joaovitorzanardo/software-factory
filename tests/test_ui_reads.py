@@ -6,6 +6,7 @@ import unittest
 from contextlib import closing
 from datetime import UTC, datetime
 
+from software_factory.orchestration.metadata import ProjectSnapshot
 from software_factory.orchestration.metadata_store import MetadataStore
 from software_factory.orchestration.token_usage import TokenCounts, WindowSample
 from software_factory.orchestration.log_store import SessionStatus
@@ -17,9 +18,11 @@ from software_factory.ui.reads import (
     last_event,
     last_tests,
     latest_window,
+    linear_workspace_url,
     load_issues,
     load_usage,
     merges_between,
+    open_question_count,
     open_questions,
     readonly,
     running_providers,
@@ -334,6 +337,19 @@ class EventReadsTest(ReadTestCase):
         self.assertEqual(questions[0]["files"], ["a.py"])
         self.assertEqual(failure["text"], "nova")
 
+    def test_open_question_count(self) -> None:
+        seed(
+            self.db,
+            events=[
+                question_event("q1"),
+                question_event("q2", created_at="2026-12-05T09:00:00+00:00"),
+                question_event("a9", kind=EventKind.ANSWER.value, question_key="qx"),
+            ],
+        )
+        with readonly(self.db) as conn:
+            self.assertEqual(open_question_count(conn), 2)
+        self.assertEqual(open_question_count(None), 0)
+
     def test_last_tests_e_activity_times(self) -> None:
         seed(
             self.db,
@@ -347,6 +363,51 @@ class EventReadsTest(ReadTestCase):
         with readonly(self.db) as conn:
             self.assertEqual(last_tests(conn)["abc"]["key"], "t2")
             self.assertEqual(activity_times(conn)["abc"], "2026-12-05T11:30:00+00:00")
+
+
+class LinearWorkspaceUrlTest(ReadTestCase):
+    def test_linear_workspace_url(self) -> None:
+        seed(self.db, issues=[issue_snapshot()])
+        with readonly(self.db) as conn:
+            self.assertEqual(linear_workspace_url(conn), "https://linear.app/x")
+
+    def test_linear_workspace_url_mais_recente(self) -> None:
+        old = issue_snapshot("a", "PER-1", now="2026-12-01T09:00:00+00:00")
+        new = issue_snapshot("b", "PER-2", now="2026-12-05T09:00:00+00:00")
+        old = dataclasses.replace(old, snapshot=dataclasses.replace(
+            old.snapshot, url="https://linear.app/a/issue/PER-1"))
+        new = dataclasses.replace(new, snapshot=dataclasses.replace(
+            new.snapshot, url="https://linear.app/b/issue/PER-2"))
+        seed(self.db, issues=[new, old])
+        with readonly(self.db) as conn:
+            self.assertEqual(linear_workspace_url(conn), "https://linear.app/b")
+
+    def test_linear_workspace_url_fallbacks(self) -> None:
+        with readonly(self.db) as conn:
+            self.assertIsNone(linear_workspace_url(conn))
+        self.assertIsNone(linear_workspace_url(None))
+        store = MetadataStore(self.db)
+        store.upsert_project(
+            ProjectSnapshot("p1", "Proj", "PER", None, "https://linear.app/w/project/p1"),
+            None, (), "2026-12-05T09:00:00+00:00",
+        )
+        with readonly(self.db) as conn:
+            self.assertEqual(linear_workspace_url(conn), "https://linear.app/w")
+        store.upsert_project(
+            ProjectSnapshot("p1", "Proj", "PER", None, "https://example.com/x"),
+            None, (), "2026-12-05T10:00:00+00:00",
+        )
+        with readonly(self.db) as conn:
+            self.assertIsNone(linear_workspace_url(conn))
+
+    def test_linear_workspace_url_issue_fora_do_padrao(self) -> None:
+        item = issue_snapshot(project=ProjectSnapshot(
+            "p1", "Proj", "PER", None, "https://linear.app/w/project/p1"))
+        item = dataclasses.replace(item, snapshot=dataclasses.replace(
+            item.snapshot, url="https://example.com/issue/PER-1"))
+        seed(self.db, issues=[item])
+        with readonly(self.db) as conn:
+            self.assertEqual(linear_workspace_url(conn), "https://linear.app/w")
 
 
 class NodeReadsTest(ReadTestCase):

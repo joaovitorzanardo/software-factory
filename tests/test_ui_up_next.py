@@ -10,6 +10,7 @@ from software_factory.linear.client import LinearClient
 from software_factory.orchestration.models import Blocker
 from software_factory.ui.up_next import (
     NOT_CONFIGURED,
+    UP_NEXT_MAX_PAGES,
     UP_NEXT_QUERY,
     UpNext,
     UpNextItem,
@@ -67,6 +68,9 @@ class ParseTest(unittest.TestCase):
         self.assertIn('eqIgnoreCase: "To Do"', UP_NEXT_QUERY)
         self.assertIn("issues(first: 50", UP_NEXT_QUERY)
         self.assertIn("inverseRelations(first: 20)", UP_NEXT_QUERY)
+        self.assertIn("$after: String", UP_NEXT_QUERY)
+        self.assertIn("after: $after", UP_NEXT_QUERY)
+        self.assertIn("pageInfo { hasNextPage endCursor }", UP_NEXT_QUERY)
 
     def test_parse_ordem(self) -> None:
         nodes = [
@@ -115,21 +119,37 @@ class ParseTest(unittest.TestCase):
     def test_parse_limite(self) -> None:
         nodes = [node(f"N{i}") for i in range(7)]
         self.assertEqual(len(parse_up_next(nodes, {"feature"})), 5)
+        self.assertEqual(len(parse_up_next(nodes, {"feature"}, limit=None)), 7)
 
 
 class FakeLinear:
-    def __init__(self, nodes: list[dict] | None = None, status: int = 200, body=None, delay=0.0):
+    """Sem `pages`, devolve `nodes` sem `pageInfo` (uma página). Com `pages`, devolve a página
+    `n` com `pageInfo {hasNextPage, endCursor: "c<n>"}`; `endless` mantém `hasNextPage` true."""
+
+    def __init__(self, nodes: list[dict] | None = None, status: int = 200, body=None, delay=0.0,
+                 pages: list[list[dict]] | None = None, endless: bool = False):
         self.nodes = nodes or []
         self.status = status
         self.body = body
         self.delay = delay
+        self.pages = pages
+        self.endless = endless
         self.calls: list[dict] = []
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(json.loads(request.content))
         if self.delay:
             await asyncio.sleep(self.delay)
-        body = self.body if self.body is not None else {"data": {"issues": {"nodes": self.nodes}}}
+        if self.body is not None:
+            body = self.body
+        elif self.pages is not None:
+            index = len(self.calls) - 1
+            page = self.pages[index] if index < len(self.pages) else []
+            info = {"hasNextPage": self.endless or index + 1 < len(self.pages),
+                    "endCursor": f"c{index + 1}"}
+            body = {"data": {"issues": {"nodes": page, "pageInfo": info}}}
+        else:
+            body = {"data": {"issues": {"nodes": self.nodes}}}
         return httpx.Response(self.status, json=body)
 
     def client(self) -> LinearClient:
@@ -146,12 +166,40 @@ class UpNextTest(unittest.IsolatedAsyncioTestCase):
     async def test_get_variaveis(self) -> None:
         fake = FakeLinear([node("A")])
         result = await self.build(fake).get("p1")
-        self.assertEqual(fake.calls[0]["variables"], {"projectId": "p1"})
+        self.assertEqual(fake.calls[0]["variables"], {"projectId": "p1", "after": None})
         self.assertEqual(fake.calls[0]["query"], UP_NEXT_QUERY)
         self.assertTrue(result.available)
         self.assertIsNone(result.reason)
         self.assertEqual([i.identifier for i in result.items], ["A"])
         self.assertEqual(result.fetched_at, NOW)
+
+    async def test_total_e_corte(self) -> None:
+        fake = FakeLinear([node(f"N{i}") for i in range(7)] + [node("D", labels=("Docs",))])
+        result = await self.build(fake).get("p1")
+        self.assertEqual(len(result.items), 5)
+        self.assertEqual(result.total, 7)
+
+    async def test_paginas(self) -> None:
+        first = [node(f"A{i}", priority=3) for i in range(3)]
+        second = [node(f"B{i}", priority=1) for i in range(4)]
+        fake = FakeLinear(pages=[first, second])
+        result = await self.build(fake).get("p1")
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(fake.calls[1]["variables"], {"projectId": "p1", "after": "c1"})
+        self.assertEqual(result.total, 7)
+        self.assertEqual([i.identifier for i in result.items], ["B0", "B1", "B2", "B3", "A0"])
+
+    async def test_teto_de_paginas(self) -> None:
+        fake = FakeLinear(pages=[[node("A")]], endless=True)
+        with self.assertLogs("software_factory.ui.up_next", "WARNING"):
+            result = await self.build(fake).get("p1")
+        self.assertEqual(len(fake.calls), UP_NEXT_MAX_PAGES)
+        self.assertTrue(result.available)
+        self.assertEqual(result.total, 1)
+
+    async def test_falha_sem_total(self) -> None:
+        result = await self.build(FakeLinear(status=500, body={})).get("p1")
+        self.assertIsNone(result.total)
 
     async def test_cache_60s(self) -> None:
         fake = FakeLinear([node("A")])
@@ -212,7 +260,7 @@ class JsonTest(unittest.TestCase):
             "A", "Título", "u", "Feature", 1, "Urgent", NOW - timedelta(hours=1),
             (Blocker("X-1", "B", "Started", "bu"),),
         )  # fmt: skip
-        result = UpNextResult(True, None, (item,), NOW)
+        result = UpNextResult(True, None, (item,), NOW, total=3)
         data = up_next_json(result, NOW)
         self.assertEqual(
             data,
@@ -220,6 +268,7 @@ class JsonTest(unittest.TestCase):
                 "available": True,
                 "reason": None,
                 "fetched_at": "2026-12-05T12:00:00+00:00",
+                "total": 3,
                 "items": [
                     {
                         "identifier": "A",
@@ -242,7 +291,10 @@ class JsonTest(unittest.TestCase):
     def test_not_configured(self) -> None:
         self.assertEqual(
             up_next_json(NOT_CONFIGURED, NOW),
-            {"available": False, "reason": "not_configured", "fetched_at": None, "items": []},
+            {
+                "available": False, "reason": "not_configured", "fetched_at": None,
+                "total": None, "items": [],
+            },
         )
 
 

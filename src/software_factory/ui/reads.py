@@ -5,6 +5,7 @@ ausente, tabela ausente ou coluna ausente (banco antigo) viram "sem dados", nunc
 """
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
@@ -340,6 +341,34 @@ def open_questions(conn: sqlite3.Connection | None) -> list[dict]:
         " ORDER BY created_at, rowid"
     ).fetchall()
     return [_event(row) for row in rows]
+
+
+def open_question_count(conn: sqlite3.Connection | None) -> int:
+    """Quantas perguntas estão sem fechamento (o mesmo conjunto de `open_questions`)."""
+    if "events" not in tables(conn):
+        return 0
+    return conn.execute(
+        "SELECT COUNT(*) FROM events WHERE kind = 'question' AND closed_at IS NULL"
+    ).fetchone()[0]
+
+
+_LINEAR_WORKSPACE = re.compile(r"^(https://linear\.app/[^/]+)/")
+
+
+def linear_workspace_url(conn: sqlite3.Connection | None) -> str | None:
+    """Prefixo `https://linear.app/<workspace>` da url de issue mais recente; sem issue que
+    case, da url de projeto; sem nada, `None`."""
+    present = tables(conn)
+    for table in ("issues", "projects"):
+        if table not in present or not {"url", "updated_at"} <= columns(conn, table):
+            continue
+        for (url,) in conn.execute(
+            f"SELECT url FROM {table} WHERE url IS NOT NULL ORDER BY updated_at DESC, rowid DESC"
+        ):
+            match = _LINEAR_WORKSPACE.match(url)
+            if match:
+                return match.group(1)
+    return None
 
 
 def last_event(conn: sqlite3.Connection | None, kind: str) -> dict[str, dict]:

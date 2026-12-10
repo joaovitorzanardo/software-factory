@@ -61,6 +61,7 @@ def _window(sample) -> dict | None:
         "utilization": sample.last,
         "resets_at": iso(datetime.fromtimestamp(sample.resets_at, UTC)),
         "alert": sample.last >= WINDOW_ALERT,
+        "alert_at": WINDOW_ALERT,
     }
 
 

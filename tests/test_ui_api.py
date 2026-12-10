@@ -104,12 +104,26 @@ class HeaderTest(UiApiTestCase):
                     "utilization": 0.85,
                     "resets_at": (NOW + timedelta(hours=2)).isoformat(),
                     "alert": True,
-                }
+                },
+                "needs_you_count": 0,
+                "linear_url": None,
             },
         )
 
     def test_header_sem_amostra(self) -> None:
-        self.assertEqual(self.get("/api/header"), {"window": None})
+        self.assertEqual(
+            self.get("/api/header"), {"window": None, "needs_you_count": 0, "linear_url": None}
+        )
+
+    def test_header_needs_you_e_linear(self) -> None:
+        seed(
+            self.db,
+            issues=[issue_snapshot()],
+            events=[question_event("q1"), question_event("q2")],
+        )
+        body = self.get("/api/header")
+        self.assertEqual(body["needs_you_count"], 2)
+        self.assertEqual(body["linear_url"], "https://linear.app/x")
 
 
 class HealthTest(UiApiTestCase):
@@ -175,6 +189,23 @@ class ExecutionsTest(UiApiTestCase):
                                stage="review", outcome="failed"),
             ]
         )
+
+    def test_options_types(self) -> None:
+        self.seed_two()
+        self.assertEqual(self.get("/api/executions")["options"], {"types": ["bug", "feature"]})
+        filtered = self.get("/api/executions", state="running")
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["options"], {"types": ["bug", "feature"]})
+
+    def test_sort_cost(self) -> None:
+        self.seed_two()
+        record_sessions(self.db, session_record("s3", "b", recorded_at=ago(hours=5).isoformat(), cost_usd=2.0))
+        ids = lambda data: [i["identifier"] for i in data["items"]]
+        self.assertEqual(ids(self.get("/api/executions")), ["PER-1", "PER-2"])
+        self.assertEqual(ids(self.get("/api/executions", sort="cost")), ["PER-2", "PER-1"])
+
+    def test_sort_invalido_422(self) -> None:
+        self.assertEqual(self.client().get("/api/executions?sort=x", headers=AUTH).status_code, 422)
 
     def test_lista(self) -> None:
         self.seed_two()

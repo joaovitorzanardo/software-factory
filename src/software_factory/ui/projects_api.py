@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from software_factory.http_auth import auth_dependency
 from software_factory.ui import projects_reads, reads
-from software_factory.ui.assemble import parse_period
+from software_factory.ui.assemble import parse_period, select, type_options
 from software_factory.ui.collect import collect
 from software_factory.ui.http_api import STATES, UiBackend
 from software_factory.ui.projects import SERIES_DAYS, project_cards, project_detail
@@ -79,8 +79,10 @@ def build_projects_router(token: str, backend: UiBackend, up_next: UpNext | None
             start=start, end=end, now=now, states=frozenset(state) if state else None,
             type_=type_, q=q, temporal_available=collected.temporal_available,
         )  # fmt: skip
+        known = [item for item in collected.items if item.issue.project_id in sources.projects]
         return {
             "items": items,
+            "options": {"types": type_options(select(known, start, end, None, None))},
             "temporal_available": collected.temporal_available,
             "truncated": collected.truncated,
         }
@@ -105,7 +107,7 @@ def build_projects_router(token: str, backend: UiBackend, up_next: UpNext | None
         items = [item for item in collected.items if item.issue.project_id == project_id]
         body = project_detail(
             found, items, sources.merges, sources.first_tests, sources.answers,
-            start=start, end=end, now=now,
+            start=start, end=end, now=now, temporal_available=collected.temporal_available,
         )  # fmt: skip
         if body["empty"]:
             body["up_next"] = None

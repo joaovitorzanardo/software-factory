@@ -160,6 +160,34 @@ def select(
     return chosen
 
 
+def type_options(items: Iterable[IssueItem]) -> list[str]:
+    """Tipos distintos dos itens, sem diferenciar maiúsculas (fica a grafia que ordena primeiro),
+    em ordem alfabética."""
+    chosen: dict[str, str] = {}
+    for value in sorted({i.issue.type for i in items if i.issue.type}, key=lambda t: (t.casefold(), t)):
+        chosen.setdefault(value.casefold(), value)
+    return list(chosen.values())
+
+
+SORTS = ("updated", "cost")
+
+
+def _item_cost(item: IssueItem) -> float | None:
+    total = item.usage.usage.total if item.usage else None
+    return total.cost_usd if total else None
+
+
+def sort_items(items: list[IssueItem], sort: str) -> list[IssueItem]:
+    """Ordena sem mutar a entrada: `updated` (atualizados mais recentemente primeiro) ou `cost`
+    (custo total desc, custo desconhecido no fim, empate pelo mais recente)."""
+    by_update = sorted(items, key=lambda item: item.updated_at, reverse=True)
+    if sort == "updated":
+        return by_update
+    if sort != "cost":
+        raise ValueError(f"sort desconhecido: {sort}")
+    return sorted(by_update, key=lambda item: (_item_cost(item) is None, -(_item_cost(item) or 0.0)))
+
+
 def paginate(items: list[IssueItem], page: int, page_size: int) -> list[IssueItem]:
     start = (page - 1) * page_size
     return items[start : start + page_size]
@@ -247,7 +275,8 @@ def _status_block(item: IssueItem) -> dict | None:
     }
 
 
-def _stages(row: UsageRow | None) -> dict:
+def stages_json(row: UsageRow | None) -> dict:
+    """Tokens e rodada por etapa (plan, implement, review); sem uso, zeros e `None`."""
     result = {}
     for stage in STAGE_LABELS:
         usage = row.usage.stages.get(stage) if row else None
@@ -322,7 +351,7 @@ def expanded_json(
     failure = item.failure
     test = item.last_test
     return {
-        "stages": _stages(item.usage),
+        "stages": stages_json(item.usage),
         "status_block": _status_block(item),
         "question": question_json(question, issue, item.runs, now) if question else None,
         "failure": {"text": failure.get("text"), "created_at": failure.get("created_at")}

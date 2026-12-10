@@ -2,7 +2,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 
 from software_factory.orchestration.token_usage import IssueUsage, StageUsage, TokenCounts
-from software_factory.ui.assemble import row_json
+from software_factory.ui.assemble import row_json, stages_json
 from software_factory.ui.projects import cost_series, project_cards, project_detail
 from software_factory.ui.reads import UsageRow
 from software_factory.ui.projects_reads import ProjectRow, SessionCost
@@ -175,6 +175,26 @@ class ProjectCardsTest(unittest.TestCase):
         self.assertIsNone(card["last_activity"])
         self.assertEqual([p["cost_usd"] for p in card["cost_series"]], [0.0] * 7)
 
+    def test_descricao_e_custo_7d(self) -> None:
+        projects = {
+            "p1": ProjectRow("p1", "Projeto X", "PER", "Sobre"),
+            "p2": ProjectRow("p2", "Outro", "OUT"),
+            "p3": ProjectRow("p3", "Sem custo", "SC"),
+        }
+        items = [item("a", project_id="p1"), item("c", project_id="p3")]
+        costs = [
+            cost("a", days_ago(1), 1.0),
+            cost("a", days_ago(3), 2.5),
+            cost("a", days_ago(30), 9.0),
+            cost("c", days_ago(1), None),
+        ]
+        result = by_id(cards(items, costs, projects=projects))
+        self.assertEqual(result["p1"]["description"], "Sobre")
+        self.assertEqual(result["p1"]["cost_7d_usd"], 3.5)
+        self.assertIsNone(result["p2"]["description"])
+        self.assertEqual(result["p2"]["cost_7d_usd"], 0.0)
+        self.assertIsNone(result["p3"]["cost_7d_usd"])
+
 
 def stage_usage(value: float | None) -> StageUsage:
     return StageUsage(TokenCounts(1, 0, 0, 0), value, ("claude",), (), 1, False)
@@ -193,10 +213,11 @@ DETAIL_PROJECT = ProjectRow(
 )  # fmt: skip
 
 
-def detail(items=(), merges=None, first_tests=None, answers=None, project=DETAIL_PROJECT):
+def detail(items=(), merges=None, first_tests=None, answers=None, project=DETAIL_PROJECT,
+           temporal_available=True):
     return project_detail(
         project, list(items), merges or {}, first_tests or {}, answers or {},
-        start=START, end=END, now=NOW,
+        start=START, end=END, now=NOW, temporal_available=temporal_available,
     )  # fmt: skip
 
 
@@ -209,7 +230,8 @@ class ProjectDetailTest(unittest.TestCase):
             {
                 "id": "p1", "name": "Projeto X", "prefix": "PER",
                 "url": "https://linear.app/x/project/p1", "repo": "o/r", "default_branch": "main",
-                "done": {"merged": 0, "since": None},
+                "done": {"merged": 0, "since": None}, "running": 0,
+                "repo_url": "https://github.com/o/r",
             },
         )  # fmt: skip
         for key in ("performance", "where_time_and_money_go", "about", "recent"):
@@ -226,6 +248,23 @@ class ProjectDetailTest(unittest.TestCase):
         self.assertEqual(
             result["header"]["done"], {"merged": 1, "since": "2026-10-01T00:00:00+00:00"}
         )
+        self.assertEqual(result["header"]["repo_url"], "https://github.com/o/r")
+        self.assertEqual(result["header"]["running"], 0)
+
+    def test_cabecalho_running(self) -> None:
+        items = [
+            item("a", [issue_run("a", status="running")], project_id="p1"),
+            item("b", [issue_run("b", status="running", waiting=True)], project_id="p1"),
+            item("c", [issue_run("c")], project_id="p1"),
+        ]
+        self.assertEqual(detail(items)["header"]["running"], 2)
+        bare = detail(items, project=ProjectRow("p1", "P"))["header"]
+        self.assertIsNone(bare["repo_url"])
+
+    def test_cabecalho_temporal_fora(self) -> None:
+        items = [item("a", [issue_run("a", status="running")], project_id="p1")]
+        self.assertIsNone(detail(items, temporal_available=False)["header"]["running"])
+        self.assertIsNone(detail(temporal_available=False)["header"]["running"])
 
     def test_desempenho(self) -> None:
         a = item("a", started_at=days_ago(3).isoformat(), project_id="p1")
@@ -312,7 +351,11 @@ class ProjectDetailTest(unittest.TestCase):
         items = [item(f"i{n}", updated_at=days_ago(n), project_id="p1") for n in range(12)]
         recent = detail(items)["recent"]
         self.assertEqual(len(recent), 10)
-        self.assertEqual(recent[0], row_json(items[0], NOW))
+        self.assertEqual(recent[0], {**row_json(items[0], NOW), "stages": stages_json(None)})
+        for row in recent:
+            self.assertEqual(set(row["stages"]), {"plan", "implement", "review"})
+            for stage in row["stages"].values():
+                self.assertEqual(set(stage), {"tokens", "round"})
         self.assertEqual([r["issue_id"] for r in recent], [f"i{n}" for n in range(10)])
 
 

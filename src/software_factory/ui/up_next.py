@@ -22,10 +22,12 @@ from software_factory.ui.reads import parse_iso
 logger = logging.getLogger(__name__)
 
 UP_NEXT_LIMIT = 5
+UP_NEXT_PAGE_SIZE = 50
+UP_NEXT_MAX_PAGES = 4
 
 UP_NEXT_QUERY = f"""
-query UpNext($projectId: ID!) {{
-  issues(first: 50, filter: {{
+query UpNext($projectId: ID!, $after: String) {{
+  issues(first: {UP_NEXT_PAGE_SIZE}, after: $after, filter: {{
     project: {{ id: {{ eq: $projectId }} }},
     state: {{ name: {{ eqIgnoreCase: "{STATE_TODO}" }} }}
   }}) {{
@@ -40,6 +42,7 @@ query UpNext($projectId: ID!) {{
         }}
       }}
     }}
+    pageInfo {{ hasNextPage endCursor }}
   }}
 }}
 """
@@ -63,6 +66,7 @@ class UpNextResult:
     reason: str | None  # "not_configured" | "unavailable" | None
     items: tuple[UpNextItem, ...]
     fetched_at: datetime | None
+    total: int | None = None  # issues no To Do com label de gatilho (todas as páginas lidas)
 
 
 NOT_CONFIGURED = UpNextResult(False, "not_configured", (), None)
@@ -95,10 +99,10 @@ def _todo_since(node: dict) -> datetime | None:
 
 
 def parse_up_next(
-    nodes: list[dict], trigger_labels: Iterable[str], limit: int = UP_NEXT_LIMIT
+    nodes: list[dict], trigger_labels: Iterable[str], limit: int | None = UP_NEXT_LIMIT
 ) -> list[UpNextItem]:
     """Só issues com label de gatilho; prioridade 1→4 com 0 (sem prioridade) por último, depois a
-    mais antiga no To Do."""
+    mais antiga no To Do. `limit=None` devolve todas."""
     triggers = {label.lower() for label in trigger_labels}
     items: list[UpNextItem] = []
     for node in nodes:
@@ -119,7 +123,7 @@ def parse_up_next(
             )
         )
     items.sort(key=lambda item: (item.priority if 1 <= item.priority <= 4 else 5, item.todo_since))
-    return items[:limit]
+    return items if limit is None else items[:limit]
 
 
 def _utc_now() -> datetime:
@@ -153,6 +157,28 @@ class UpNext:
             return None
         return cls(LinearClient(settings.linear_api_key), settings.trigger_labels)
 
+    async def _fetch_nodes(self, project_id: str) -> list[dict]:
+        """Lê as páginas do To Do até `hasNextPage` falso, `pageInfo` ausente ou o teto de
+        `UP_NEXT_MAX_PAGES` (aí o total fica parcial e sai um warning)."""
+        nodes: list[dict] = []
+        after: str | None = None
+        for page in range(1, UP_NEXT_MAX_PAGES + 1):
+            data = await self._linear.execute(
+                UP_NEXT_QUERY, {"projectId": project_id, "after": after}
+            )
+            issues = data["issues"]
+            nodes.extend(_nodes(issues))
+            info = issues.get("pageInfo") or {}
+            after = info.get("endCursor")
+            if not info.get("hasNextPage") or not after:
+                return nodes
+            if page == UP_NEXT_MAX_PAGES:
+                logger.warning(
+                    "Up next do projeto %s passou de %d páginas; total parcial",
+                    project_id, UP_NEXT_MAX_PAGES,
+                )  # fmt: skip
+        return nodes
+
     async def get(self, project_id: str) -> UpNextResult:
         lock = self._locks.setdefault(project_id, asyncio.Lock())
         async with lock:
@@ -161,11 +187,11 @@ class UpNext:
                 return cached[1]
             fetched_at = self._clock()
             try:
-                async with asyncio.timeout(self._timeout_s):
-                    data = await self._linear.execute(UP_NEXT_QUERY, {"projectId": project_id})
-                nodes = _nodes(data["issues"])
+                async with asyncio.timeout(self._timeout_s):  # cobre todas as páginas
+                    nodes = await self._fetch_nodes(project_id)
+                ordered = parse_up_next(nodes, self._trigger_labels, limit=None)
                 result = UpNextResult(
-                    True, None, tuple(parse_up_next(nodes, self._trigger_labels)), fetched_at
+                    True, None, tuple(ordered[:UP_NEXT_LIMIT]), fetched_at, total=len(ordered)
                 )
                 ttl = self._ttl
             except Exception as error:  # Linear fora não derruba a rota.
@@ -185,6 +211,7 @@ def up_next_json(result: UpNextResult, now: datetime) -> dict:
         "available": result.available,
         "reason": result.reason,
         "fetched_at": iso(result.fetched_at),
+        "total": result.total,
         "items": [
             {
                 "identifier": item.identifier,
