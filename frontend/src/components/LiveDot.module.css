@@ -1,0 +1,55 @@
+/* Halo de raio 7 (opacidade 0.3) e ponto de raio 4. A animação alterna On e Dim a cada 600 ms. */
+.dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-status-running);
+}
+
+.dot::before,
+.dot::after {
+  position: absolute;
+  content: "";
+  background: currentcolor;
+  border-radius: 50%;
+}
+
+.dot::before {
+  inset: 0;
+  opacity: 0.3;
+  animation: halo 1200ms steps(1) infinite;
+}
+
+.dot::after {
+  inset: 3px;
+  animation: ponto 1200ms steps(1) infinite;
+}
+
+@keyframes halo {
+  0% {
+    opacity: 0.3;
+  }
+
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes ponto {
+  0% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot::before,
+  .dot::after {
+    animation: none;
+  }
+}

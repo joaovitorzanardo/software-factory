@@ -1,0 +1,41 @@
+/* "Status pill" (Figma 120:2242): min 96, padding 3/10, altura 22, fundo = cor do status a 16%. */
+.pill {
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  min-width: 96px;
+  padding: 3px 10px;
+  font: var(--font-ui-12-medium);
+  color: var(--pill-cor);
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--pill-cor) 16%, transparent);
+  border-radius: var(--radius-full);
+}
+
+.pill[data-state="running"] {
+  --pill-cor: var(--color-status-running);
+}
+
+.pill[data-state="waiting"] {
+  --pill-cor: var(--color-status-attention);
+}
+
+.pill[data-state="stopped"],
+.pill[data-state="queued"] {
+  --pill-cor: var(--color-status-neutral);
+}
+
+.pill[data-state="failed"] {
+  --pill-cor: var(--color-status-danger);
+}
+
+.pill[data-state="merged"] {
+  --pill-cor: var(--color-status-success);
+}
+
+.running {
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+}
