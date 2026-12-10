@@ -33,7 +33,14 @@ describe("Stepper", () => {
 
   it("delivered without a run shows no 'not started'", () => {
     const issue = { ...PIPELINE_EXAMPLES.queued, state: "merged", status_block: { ...PIPELINE_EXAMPLES.queued.status_block!, outcome: "delivered" } };
-    render(<Stepper issue={issue} now={PIPELINE_NOW} />);
+    const { container } = render(<Stepper issue={issue} now={PIPELINE_NOW} />);
     expect(textos()).toEqual(["Planning", "Implementation", "Review", "Done"]);
+    expect(nos(container)).toEqual(["done", "done", "done", "done"]);
+  });
+
+  it("só o detalhe de etapa ativa tem tom", () => {
+    render(<Stepper issue={PIPELINE_EXAMPLES.running} now={PIPELINE_NOW} />);
+    expect(screen.getByText("running · 4m 10s")).toHaveAttribute("data-tone", "running");
+    expect(screen.getByText("1m 12s · 38.1K tokens")).not.toHaveAttribute("data-tone");
   });
 });

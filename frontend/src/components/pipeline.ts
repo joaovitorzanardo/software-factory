@@ -29,6 +29,16 @@ export function stepTone(status: StepStatus): Tone {
   return TOM_DO_PASSO[status];
 }
 
+// Etapa em foco: em andamento ou parada esperando alguém.
+export function isCurrentStep(status: StepStatus): boolean {
+  return ["running", "waiting", "failed", "stopped"].includes(status);
+}
+
+// O detalhe só ganha cor nas etapas ativas, com pergunta ou com falha.
+export function hasDetailTone(status: StepStatus): boolean {
+  return ["running", "attention", "danger"].includes(stepTone(status));
+}
+
 // Merged pinta tudo como feito, mesmo etapas que a API devolve not_started (issue entregue por fora).
 export function displaySteps(steps: PipelineStep[], state: string | null): PipelineStep[] {
   return state === "merged" ? steps.map((s) => ({ ...s, status: "done" })) : steps;

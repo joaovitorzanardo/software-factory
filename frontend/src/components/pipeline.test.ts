@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PipelineStep } from "../api/types";
-import { displaySteps, stateTone, stepDetail, stepTone, type DetailContext } from "./pipeline";
+import { displaySteps, hasDetailTone, isCurrentStep, stateTone, stepDetail, stepTone, type DetailContext } from "./pipeline";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const step = (over: Partial<PipelineStep> = {}): PipelineStep => ({
@@ -53,5 +53,11 @@ describe("pipeline", () => {
     expect(detalhe(done, { state: "queued" })).toBe("squash merge");
     expect(detalhe({ ...done, status: "done" }, { state: "merged", outcome: "merged" })).toBe("squash merged");
     expect(detalhe({ ...done, status: "done" }, { state: "merged", outcome: "delivered" })).toBeNull();
+  });
+
+  it("isCurrentStep e hasDetailTone", () => {
+    const todos = ["done", "running", "waiting", "failed", "stopped", "not_started"] as const;
+    expect(todos.filter(isCurrentStep)).toEqual(["running", "waiting", "failed", "stopped"]);
+    expect(todos.filter(hasDetailTone)).toEqual(["running", "waiting", "failed"]);
   });
 });
