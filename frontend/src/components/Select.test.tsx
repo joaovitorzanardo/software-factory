@@ -124,4 +124,19 @@ describe("Select", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "depois" })).toHaveFocus();
   });
+
+  it("keeps a valid active option when options shrink while open", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <Select label="Status" allLabel="All statuses" options={opcoes} value={null} onChange={onChange} />,
+    );
+    const caixa = screen.getByRole("combobox");
+    caixa.focus();
+    await user.keyboard("{ArrowDown}{End}");
+    rerender(<Select label="Status" allLabel="All statuses" options={[opcoes[0]]} value={null} onChange={onChange} />);
+    expect(document.getElementById(caixa.getAttribute("aria-activedescendant") ?? "")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
 });

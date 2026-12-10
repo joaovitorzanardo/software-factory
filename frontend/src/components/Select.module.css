@@ -1,5 +1,5 @@
 /* "Select" na barra de filtros (Figma 197:4851): 235×44, rótulo e valor na mesma linha,
-   valor alinhado em 68px (rótulo de 57px com o gap), chevron de 16px a 13px da borda.
+   valor alinhado em 68px (rótulo de 45px mais gap de 12px; rótulo maior empurra o valor), chevron de 16px a 13px da borda.
    O traço fica dentro do frame no Figma; aqui a borda de 1px sai do padding. */
 .select {
   position: relative;
@@ -31,7 +31,9 @@
 }
 
 .label {
-  flex: 0 0 57px;
+  flex: none;
+  min-width: 45px;
+  margin-right: var(--space-12);
   color: var(--color-text-secondary);
   font: var(--font-ui-12-regular);
 }
@@ -95,4 +97,10 @@
 
 .option[aria-selected="true"] {
   background: var(--color-brand-selected);
+}
+
+/* Cursor do teclado sobre a opção selecionada: o fundo continua o do selecionado. */
+.option[data-active][aria-selected="true"] {
+  outline: 1px solid var(--color-border-hover);
+  outline-offset: -1px;
 }

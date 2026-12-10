@@ -12,6 +12,8 @@ type SelectProps = {
   onChange: (value: string | null) => void;
 };
 
+const TODAS = "__all";
+
 // Select "somente escolha" (APG select-only combobox): o foco fica no botão e a opção
 // ativa é apontada por aria-activedescendant. A primeira opção é sempre `allLabel` (null).
 export function Select({ label, allLabel, options, value, onChange }: SelectProps) {
@@ -19,16 +21,23 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
   const raiz = useRef<HTMLDivElement>(null);
   const botao = useRef<HTMLButtonElement>(null);
   const [aberto, setAberto] = useState(false);
-  const [ativo, setAtivo] = useState(0);
+  // A opção ativa é guardada pela chave (valor), não pelo índice: se as opções mudarem
+  // com a lista aberta, cai na primeira em vez de apontar para algo que não existe.
+  const [chaveAtiva, setChaveAtiva] = useState(TODAS);
 
   const itens: { value: string | null; label: string }[] = [{ value: null, label: allLabel }, ...options];
   const selecionado = value === null ? 0 : itens.findIndex((o) => o.value === value);
   // Valor fora das opções (ex.: URL compartilhada): mostra o valor cru, sem opção selecionada.
   const textoValor = value === null ? allLabel : (itens[selecionado]?.label ?? value);
+  const chaveDe = (i: number) => itens[i].value ?? TODAS;
+  const ativo = Math.max(
+    itens.findIndex((o) => (o.value ?? TODAS) === chaveAtiva),
+    0,
+  );
   const idOpcao = (i: number) => `${base}-opcao-${i}`;
 
   function abrir() {
-    setAtivo(Math.max(selecionado, 0));
+    setChaveAtiva(chaveDe(Math.max(selecionado, 0)));
     setAberto(true);
   }
 
@@ -62,19 +71,19 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
     switch (ev.key) {
       case "ArrowDown":
         ev.preventDefault();
-        setAtivo((i) => Math.min(i + 1, itens.length - 1));
+        setChaveAtiva(chaveDe(Math.min(ativo + 1, itens.length - 1)));
         break;
       case "ArrowUp":
         ev.preventDefault();
-        setAtivo((i) => Math.max(i - 1, 0));
+        setChaveAtiva(chaveDe(Math.max(ativo - 1, 0)));
         break;
       case "Home":
         ev.preventDefault();
-        setAtivo(0);
+        setChaveAtiva(chaveDe(0));
         break;
       case "End":
         ev.preventDefault();
-        setAtivo(itens.length - 1);
+        setChaveAtiva(chaveDe(itens.length - 1));
         break;
       case "Enter":
       case " ":
@@ -87,6 +96,11 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
         fechar(true);
         break;
     }
+  }
+
+  // Firefox dispara o click no keyup do Espaço mesmo com o keydown cancelado.
+  function aoSoltar(ev: KeyboardEvent<HTMLButtonElement>) {
+    if (ev.key === " ") ev.preventDefault();
   }
 
   return (
@@ -103,6 +117,7 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
         aria-activedescendant={aberto ? idOpcao(ativo) : undefined}
         onClick={() => (aberto ? fechar(false) : abrir())}
         onKeyDown={aoTeclar}
+        onKeyUp={aoSoltar}
         onBlur={() => setAberto(false)}
       >
         <span id={`${base}-rotulo`} className={styles.label}>
@@ -114,18 +129,19 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
         <span className={styles.chevron} aria-hidden="true" />
       </button>
       {aberto && (
-        <ul id={`${base}-lista`} role="listbox" aria-labelledby={`${base}-rotulo`} className={styles.list}>
+        <ul id={`${base}-lista`} role="listbox" aria-labelledby={`${base}-rotulo`} className={styles.list}
+          // Mantém o foco no botão ao clicar na opção, no padding ou na barra de rolagem.
+          onMouseDown={(ev) => ev.preventDefault()}
+        >
           {itens.map((o, i) => (
             <li
-              key={o.value ?? "__all"}
+              key={o.value ?? TODAS}
               id={idOpcao(i)}
               role="option"
               aria-selected={i === selecionado}
               data-active={i === ativo || undefined}
               className={styles.option}
-              // Mantém o foco no botão ao clicar na opção.
-              onMouseDown={(ev) => ev.preventDefault()}
-              onMouseEnter={() => setAtivo(i)}
+              onMouseEnter={() => setChaveAtiva(chaveDe(i))}
               onClick={() => escolher(i)}
             >
               {o.label}
