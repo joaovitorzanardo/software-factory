@@ -45,6 +45,33 @@ describe("apiGet", () => {
   });
 });
 
+describe("401 atrasado", () => {
+  it("does not call the handler when the request was aborted", async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    const controller = new AbortController();
+    fetchMock.mockImplementation(async () => {
+      controller.abort();
+      return resposta(401);
+    });
+    await expect(apiGet("/api/header", controller.signal)).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("does not call the handler for a 401 from a request started before sign-in", async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    let resolver: (r: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (resolver = r)));
+    const pendente = apiGet("/api/header").catch((e: unknown) => e);
+    fetchMock.mockResolvedValueOnce(resposta(204));
+    expect(await signIn("abc")).toBe("ok");
+    resolver(resposta(401));
+    expect(await pendente).toBeInstanceOf(UnauthorizedError);
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
 describe("apiSend", () => {
   it("apiSend adds X-Factory-UI: 1 and JSON body", async () => {
     fetchMock.mockResolvedValue(resposta(204));
