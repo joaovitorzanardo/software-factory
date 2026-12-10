@@ -15,6 +15,7 @@ const base: IssueRowData = {
   attempt_limit: 5,
   tokens: { total: 124602, cost_usd: 8.4 },
   updated_at: "2026-12-10T11:58:00Z",
+  steps: [],
 };
 const rows: IssueRowData[] = [
   base,

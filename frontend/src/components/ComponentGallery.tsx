@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
-import type { IssueRowData } from "../api/types";
+import type { IssueRowData, PipelineStep, StepStatus } from "../api/types";
 import { PAGES } from "../shell/pages";
 import { Alert } from "./Alert";
 import { Button, ExternalLinkButton } from "./Button";
@@ -45,7 +45,24 @@ function linha(
   updated_at: string,
 ): IssueRowData {
   const [attempt, attempt_limit] = tentativa ?? [null, null];
-  return { identifier, title, url: null, stage, state, attempt, attempt_limit, tokens: { total, cost_usd }, updated_at };
+  return { identifier, title, url: null, stage, state, attempt, attempt_limit, tokens: { total, cost_usd }, updated_at, steps: etapas(stage, state) };
+}
+
+const ETAPAS: PipelineStep["stage"][] = ["plan", "implement", "review", "done"];
+
+// Quatro etapas coerentes com a linha: anteriores done, atual com o status do estado, futuras not_started.
+function etapas(stage: string, state: string): PipelineStep[] {
+  const atual = ETAPAS.indexOf(stage as PipelineStep["stage"]);
+  const statusAtual: StepStatus = state === "merged" ? "done" : state === "running" || state === "waiting" || state === "failed" || state === "stopped" ? state : "not_started";
+  return ETAPAS.map((etapa, i) => ({
+    stage: etapa,
+    status: i < atual ? "done" : i === atual ? statusAtual : "not_started",
+    duration_s: null,
+    attempt: null,
+    attempt_limit: null,
+    started_at: null,
+    finished_at: null,
+  }));
 }
 
 function Secao({ titulo, children }: { titulo: string; children: ReactNode }) {
