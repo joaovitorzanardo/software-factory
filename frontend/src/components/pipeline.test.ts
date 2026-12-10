@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PipelineStep } from "../api/types";
-import { displaySteps, hasDetailTone, isCurrentStep, stateTone, stepDetail, stepTone, type DetailContext } from "./pipeline";
+import { displaySteps, hasDetailTone, isCurrentStep, semExecucao, stateTone, stepDetail, stepTone, type DetailContext } from "./pipeline";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const step = (over: Partial<PipelineStep> = {}): PipelineStep => ({
@@ -57,7 +57,13 @@ describe("pipeline", () => {
 
   it("isCurrentStep e hasDetailTone", () => {
     const todos = ["done", "running", "waiting", "failed", "stopped", "not_started"] as const;
-    expect(todos.filter(isCurrentStep)).toEqual(["running", "waiting", "failed", "stopped"]);
+    expect(todos.filter((t) => isCurrentStep(step({ stage: "implement", status: t }), "implement"))).toEqual(["running", "waiting", "failed", "stopped"]);
+    expect(isCurrentStep(step({ stage: "implement", status: "stopped" }), "plan")).toBe(false);
+    expect(isCurrentStep(step({ stage: "plan", status: "running" }), null)).toBe(false);
     expect(todos.filter(hasDetailTone)).toEqual(["running", "waiting", "failed"]);
+  });
+
+  it("semExecucao: estados que não vão mais rodar", () => {
+    expect(["failed", "stopped", "merged", "running", "waiting", "queued", null].map(semExecucao)).toEqual([true, true, true, false, false, false, false]);
   });
 });

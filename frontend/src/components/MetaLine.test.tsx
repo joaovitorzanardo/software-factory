@@ -43,6 +43,11 @@ describe("MetaLine", () => {
     expect(screen.queryByText("Linear")).not.toBeInTheDocument();
   });
 
+  it("merged sem branch e sem PR omite os dois itens", () => {
+    render(<MetaLine issue={{ ...PIPELINE_EXAMPLES.merged, branch: null, pr: null, last_test: null }} />);
+    expect(pares()).toEqual(["Last test: not run", "Linear: Open in Linear ↗"]);
+  });
+
   it("PR without a number or URL", () => {
     render(<MetaLine issue={{ ...PIPELINE_EXAMPLES.merged, pr: { number: null, url: null, state: "open" }, links: { ...PIPELINE_EXAMPLES.merged.links, pr: null } }} />);
     expect(pares()).toContain("Pull request: open");

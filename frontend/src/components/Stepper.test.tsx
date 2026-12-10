@@ -31,6 +31,13 @@ describe("Stepper", () => {
     expect(screen.getAllByRole("listitem")[0]).not.toHaveAttribute("aria-current");
   });
 
+  it("com a issue reiniciada, só a etapa da issue é a atual", () => {
+    const base = PIPELINE_EXAMPLES.running;
+    const steps = base.steps.map((s) => (s.stage === "plan" ? { ...s, status: "running" as const } : s.stage === "implement" ? { ...s, status: "stopped" as const } : s));
+    render(<Stepper issue={{ ...base, stage: "plan", steps }} now={PIPELINE_NOW} />);
+    expect(screen.getAllByRole("listitem").map((i) => i.hasAttribute("aria-current"))).toEqual([true, false, false, false]);
+  });
+
   it("delivered without a run shows no 'not started'", () => {
     const issue = { ...PIPELINE_EXAMPLES.queued, state: "merged", status_block: { ...PIPELINE_EXAMPLES.queued.status_block!, outcome: "delivered" } };
     const { container } = render(<Stepper issue={issue} now={PIPELINE_NOW} />);

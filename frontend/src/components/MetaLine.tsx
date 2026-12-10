@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { IssueExpandedData } from "../api/types";
+import { semExecucao } from "./pipeline";
 import { pillState } from "./StatusPill";
 import styles from "./MetaLine.module.css";
 
@@ -17,7 +18,7 @@ function Externo({ href, children }: { href: string; children: ReactNode }) {
 
 function UltimoTeste({ issue }: { issue: Issue }) {
   const teste = issue.last_test;
-  if (teste == null) return <>{["failed", "stopped", "merged"].includes(issue.state ?? "") ? "not run" : "not run yet"}</>;
+  if (teste == null) return <>{semExecucao(issue.state) ? "not run" : "not run yet"}</>;
   if (teste.status !== "failed") return <>{STATUS_DO_TESTE[teste.status] ?? teste.status}</>;
   const primeira = teste.failure_summary?.split("\n")[0];
   if (primeira) {
@@ -38,9 +39,10 @@ function PullRequest({ issue }: { issue: Issue }) {
   return url ? <Externo href={url}>{`${texto} ↗`}</Externo> : <>{texto}</>;
 }
 
-// Linha de metadados do detalhe (Figma 214:5177). Na fila só mostra branch e Linear.
+// Linha de metadados do detalhe (Figma 214:5177). Na fila só mostra branch e Linear; merged sem branch ou PR (entregue por fora) omite o item.
 export function MetaLine({ issue }: { issue: Issue }) {
   const fila = pillState(issue.state) === "queued";
+  const entregue = issue.state === "merged";
   const item = (rotulo: string, valor: ReactNode) => (
     <div className={styles.pair} key={rotulo}>
       <dt className={styles.term}>{rotulo}</dt>
@@ -49,9 +51,9 @@ export function MetaLine({ issue }: { issue: Issue }) {
   );
   return (
     <dl className={styles.meta}>
-      {item("Branch", issue.branch ? <span className={styles.mono}>{issue.branch}</span> : "not created yet")}
+      {(!entregue || issue.branch) && item("Branch", issue.branch ? <span className={styles.mono}>{issue.branch}</span> : "not created yet")}
       {!fila && item("Last test", <UltimoTeste issue={issue} />)}
-      {!fila && item("Pull request", <PullRequest issue={issue} />)}
+      {!fila && (!entregue || issue.pr) && item("Pull request", <PullRequest issue={issue} />)}
       {issue.links.linear && item("Linear", <Externo href={issue.links.linear}>Open in Linear ↗</Externo>)}
     </dl>
   );

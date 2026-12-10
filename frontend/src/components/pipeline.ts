@@ -29,9 +29,15 @@ export function stepTone(status: StepStatus): Tone {
   return TOM_DO_PASSO[status];
 }
 
-// Etapa em foco: em andamento ou parada esperando alguém.
-export function isCurrentStep(status: StepStatus): boolean {
-  return ["running", "waiting", "failed", "stopped"].includes(status);
+// Etapa em foco: a da issue, em andamento ou parada esperando alguém.
+// A API guarda a última execução de cada etapa, então só o estágio da issue conta.
+export function isCurrentStep(step: PipelineStep, issueStage: string | null): boolean {
+  return step.stage === issueStage && ["running", "waiting", "failed", "stopped"].includes(step.status);
+}
+
+// Estados em que a issue não vai mais rodar teste: o texto fica "not run", não "not run yet".
+export function semExecucao(state: string | null): boolean {
+  return ["failed", "stopped", "merged"].includes(state ?? "");
 }
 
 // O detalhe só ganha cor nas etapas ativas, com pergunta ou com falha.

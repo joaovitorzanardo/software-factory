@@ -10,7 +10,7 @@ export function StatusLine({ state }: { state: string | null }) {
   return (
     <span className={styles.line} data-tone={tom}>
       {tom !== "neutral" && <span className={styles.glyph} data-glyph={tom} aria-hidden="true" />}
-      <span className={styles.text}>{PILL_LABELS[estado]}</span>
+      {PILL_LABELS[estado]}
     </span>
   );
 }

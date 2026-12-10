@@ -6,7 +6,7 @@ import { TrackNode } from "./TrackNode";
 import styles from "./Stepper.module.css";
 
 // Quatro etapas ligadas por linhas (Figma 214:5154); sem moldura.
-export function Stepper({ issue, now = new Date() }: { issue: Pick<IssueExpandedData, "state" | "steps" | "stages" | "status_block">; now?: Date }) {
+export function Stepper({ issue, now = new Date() }: { issue: Pick<IssueExpandedData, "state" | "stage" | "steps" | "stages" | "status_block">; now?: Date }) {
   const passos = displaySteps(issue.steps, issue.state);
   const ctx = { state: issue.state, stages: issue.stages, outcome: issue.status_block?.outcome, now };
   return (
@@ -16,7 +16,7 @@ export function Stepper({ issue, now = new Date() }: { issue: Pick<IssueExpanded
         return (
           <Fragment key={passo.stage}>
             {i > 0 && <li role="presentation" className={styles.connector} data-connector={passos[i - 1].status === "done" ? "done" : "pending"} />}
-            <li className={styles.step} aria-current={isCurrentStep(passo.status) ? "step" : undefined}>
+            <li className={styles.step} aria-current={isCurrentStep(passo, issue.stage) ? "step" : undefined}>
               <TrackNode status={passo.status} />
               <span className={styles.label} data-pending={passo.status === "not_started" || undefined}>{STAGE_LABELS[passo.stage]}</span>
               {detalhe != null && (
