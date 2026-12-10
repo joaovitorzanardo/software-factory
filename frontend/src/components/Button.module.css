@@ -1,10 +1,11 @@
-/* "Button" (Figma 120:2222): medium 8/14 (altura 34), small 6/12 (altura 30), sem gap nem ícone. */
+/* "Button" (Figma 120:2222): medium 8/14 (altura 34), small 6/12 (altura 30), sem gap nem ícone.
+   No Figma o traço fica dentro do frame; aqui a borda de 1px sai do padding para manter 34/30. */
 .button {
   display: inline-flex;
   box-sizing: border-box;
   align-items: center;
   justify-content: center;
-  padding: var(--space-8) 14px;
+  padding: calc(var(--space-8) - 1px) calc(14px - 1px);
   font: var(--font-ui-13-medium);
   color: var(--color-text-primary);
   text-decoration: none;
@@ -16,7 +17,7 @@
 }
 
 .button[data-size="small"] {
-  padding: var(--space-6) var(--space-12);
+  padding: calc(var(--space-6) - 1px) calc(var(--space-12) - 1px);
 }
 
 .button:focus-visible {
