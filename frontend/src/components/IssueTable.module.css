@@ -2,10 +2,13 @@
    (vira padding-left das células; as larguras das <col> incluem esse padding), borda inferior default. */
 .wrap {
   width: 100%;
+  overflow-x: auto;
 }
 
 .table {
   width: 100%;
+  /* As seis colunas fixas somam 866: abaixo disto a tabela rola em vez de sumir com a coluna Issue. */
+  min-width: 1100px;
   table-layout: fixed;
   border-collapse: collapse;
 }

@@ -1,4 +1,5 @@
-/* "KPI card": o traço de 1px sai do padding (Figma 172:4189 = 16/18; 117:4275 e 117:5229 = 12/14). */
+/* "KPI card": a borda de 1px soma ao padding (Figma 172:4189 = 16/18, altura 112; 117:4275 = 12/14, altura 98).
+   No 117:5229 os textos têm linha de 15 e a altura é 96: aqui a linha é de 16, então o padding vertical perde 1. */
 .card {
   display: flex;
   flex: 1;
@@ -11,18 +12,19 @@
 
 .card[data-variant="metric"] {
   gap: var(--space-6);
-  padding: calc(var(--space-16) - 1px) calc(18px - 1px);
+  padding: var(--space-16) 18px;
   border-radius: 10px;
 }
 
 .card[data-variant="total"],
 .card[data-variant="stat"] {
   gap: var(--space-4);
-  padding: calc(var(--space-12) - 1px) calc(14px - 1px);
+  padding: var(--space-12) 14px;
   border-radius: var(--radius-md);
 }
 
 .card[data-variant="stat"] {
+  padding-block: calc(var(--space-12) - 1px);
   background: var(--color-bg-raised);
   border-color: var(--color-border-divider);
 }
