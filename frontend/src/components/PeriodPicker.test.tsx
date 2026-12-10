@@ -106,8 +106,9 @@ describe("PeriodPicker", () => {
   it("click outside does not force focus to Custom", async () => {
     abrir();
     await userEvent.click(botao("Custom"));
+    const focar = vi.spyOn(botao("Custom"), "focus");
     await userEvent.click(screen.getByText("fora"));
-    expect(botao("Custom")).not.toHaveFocus();
+    expect(focar).not.toHaveBeenCalled();
   });
 
   it("custom selected label", async () => {
