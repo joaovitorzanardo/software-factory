@@ -129,6 +129,15 @@ describe("ComponentGallery", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("generic dialog", async () => {
+    const user = await abrirGaleria();
+    await user.click(screen.getByRole("button", { name: "Open dialog" }));
+    const dialogo = screen.getByRole("dialog", { name: "Example dialog" });
+    expect(dialogo).toHaveAttribute("data-width", "560");
+    await user.click(within(dialogo).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("approve merge dialog", async () => {
     const user = await abrirGaleria();
     await user.click(screen.getByRole("button", { name: "Approve merge" }));

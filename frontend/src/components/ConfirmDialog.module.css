@@ -1,35 +1,3 @@
-.overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--color-overlay);
-}
-
-/* Figma: a borda soma ao padding 24/24/20 (frames 122:2347, 480×170, e 122:2371, 480×250). */
-.dialog {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  width: 480px;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 32px);
-  overflow-y: auto;
-  padding: 24px 24px 20px;
-  background: var(--color-bg-surface);
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-dialog);
-}
-
-.dialog:focus {
-  outline: none;
-}
-
 .title {
   margin: 0;
   font: var(--font-ui-16-semi-bold);
@@ -49,14 +17,6 @@
   margin: 0;
   font: var(--font-ui-13-regular);
   color: var(--color-text-secondary);
-}
-
-.buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  width: 100%;
-  padding-top: 8px;
 }
 
 .monoList {

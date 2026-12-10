@@ -6,6 +6,7 @@ import { Alert } from "./Alert";
 import { Button, ExternalLinkButton } from "./Button";
 import styles from "./ComponentGallery.module.css";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { FilterBar } from "./FilterBar";
 import { IssueTable } from "./IssueTable";
@@ -87,6 +88,7 @@ export function ComponentGallery() {
       <Filtros />
       <Paginacao />
       <Dialogos />
+      <DialogoGenerico />
       <Toasts />
       <Alertas />
       <Secao titulo="Empty state">
@@ -247,6 +249,47 @@ function Dialogos() {
           Merges commit <code className={styles.sha}>a1b2c3d</code> with squash.
         </p>
       </ConfirmDialog>
+    </Secao>
+  );
+}
+
+function DialogoGenerico() {
+  const [aberto, setAberto] = useState(false);
+  const id = useId();
+  const fechar = () => setAberto(false);
+  return (
+    <Secao titulo="Dialog">
+      <div className={styles.row}>
+        <Button onClick={() => setAberto(true)}>Open dialog</Button>
+      </div>
+      <Dialog
+        open={aberto}
+        onClose={fechar}
+        width={560}
+        labelledBy={`${id}-title`}
+        footer={
+          <>
+            <Button onClick={fechar}>Cancel</Button>
+            <Button variant="primary" onClick={fechar}>
+              Done
+            </Button>
+          </>
+        }
+      >
+        <div className={styles.dialogHeader}>
+          <h2 id={`${id}-title`} className={styles.dialogTitle}>
+            Example dialog
+          </h2>
+          <button type="button" className={styles.dialogClose} aria-label="Close" onClick={fechar}>
+            ×
+          </button>
+        </div>
+        <p className={styles.dialogText}>Free content goes here, with a footer for the actions.</p>
+        <label className={styles.dialogField}>
+          Name
+          <input className={styles.dialogInput} />
+        </label>
+      </Dialog>
     </Secao>
   );
 }
