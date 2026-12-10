@@ -89,7 +89,15 @@ class SpaTestCase(unittest.TestCase):
         client = self.client()
         for path in ("/..%2fsegredo.txt", "/assets/..%2f..%2fsegredo.txt"):
             response = client.get(path)
+            self.assertIn(response.status_code, (200, 404), path)
             self.assertNotIn(SEGREDO, response.text, path)
+
+    def test_byte_nulo_e_caminho_longo_caem_no_index(self) -> None:
+        client = self.client()
+        for path in ("/%00", "/a%00b", "/" + "a" * 5000):
+            response = client.get(path)
+            self.assertEqual(response.status_code, 200, path[:20])
+            self.assertIn("SPA", response.text)
 
     def test_sem_dist_api_funciona(self) -> None:
         empty = os.path.join(self.dir, "vazio")

@@ -25,9 +25,13 @@ def mount_spa(app: FastAPI, dist_dir: str) -> bool:
     async def spa(path: str) -> FileResponse:
         if path == "api" or path.startswith("api/"):
             raise HTTPException(status_code=404)
-        candidate = (root / path).resolve()
-        if candidate.is_file() and candidate.is_relative_to(root):
-            return FileResponse(candidate)
+        try:
+            candidate = (root / path).resolve()
+            if candidate.is_file() and candidate.is_relative_to(root):
+                return FileResponse(candidate)
+        except (ValueError, OSError):
+            # Byte nulo ou caminho longo demais: não é arquivo do dist, cai no index.
+            pass
         return FileResponse(index)
 
     return True
