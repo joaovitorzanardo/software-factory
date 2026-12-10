@@ -73,7 +73,7 @@ export const PIPELINE_EXAMPLES: Record<PillState, IssueExpandedData> = {
   },
   stopped: {
     ...base("COM-87", "Refine payment validation", "implement", "stopped", passos(["done", 90], ["stopped", null, "2026-12-07T12:00:00Z"], ["not_started", null], ["not_started", null])),
-    status_block: { ...SEM_STATUS, activity_text: "The issue was paused in Linear.", resume_hint: "Move it back to To Do to resume from the last checkpoint." },
+    status_block: { ...SEM_STATUS, outcome_text: "The issue was paused in Linear.", resume_hint: "Move it back to To Do to resume from the last checkpoint." },
     branch: "factory/COM-87",
     last_test: { status: "failed", failing_count: 2, failure_summary: null, finished_at: null },
   },
@@ -85,6 +85,6 @@ export const PIPELINE_EXAMPLES: Record<PillState, IssueExpandedData> = {
   },
   queued: {
     ...base("ATL-138", "Add organization settings", "plan", "queued", passos(["not_started", null], ["not_started", null], ["not_started", null], ["not_started", null])),
-    status_block: { ...SEM_STATUS, activity_text: "Waiting for ATL-131 to be done.", resume_hint: "Planning starts automatically when it is." },
+    status_block: { ...SEM_STATUS, outcome_text: "Waiting for ATL-131 to be done.", resume_hint: "Planning starts automatically when it is." },
   },
 };

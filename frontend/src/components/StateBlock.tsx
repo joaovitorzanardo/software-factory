@@ -26,7 +26,7 @@ function textos(estado: PillState, issue: Issue): [string, string | null, string
       return [TITULOS.merged, bloco?.outcome_text ?? null, null];
     case "stopped":
     case "queued":
-      return [TITULOS[estado], bloco?.outcome_text ?? bloco?.activity_text ?? null, bloco?.resume_hint ?? null];
+      return [TITULOS[estado], bloco?.outcome_text ?? null, bloco?.resume_hint ?? null];
     case "failed":
       return [TITULOS.failed, issue.failure?.text ?? null, bloco?.retry_hint ?? null];
   }
