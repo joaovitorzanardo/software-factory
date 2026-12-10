@@ -1,5 +1,7 @@
 import { BrowserRouter, Route, Routes, useParams } from "react-router";
 import { AuthProvider } from "./auth/AuthContext";
+import { ComponentGallery } from "./components/ComponentGallery";
+import { ToastProvider } from "./components/Toast";
 import { AppLayout } from "./shell/AppLayout";
 import { EmptyPage } from "./shell/EmptyPage";
 import { PAGES } from "./shell/pages";
@@ -21,6 +23,7 @@ export function AppRoutes() {
         <Route path={PAGES.projects.path} element={<EmptyPage title={PAGES.projects.label} />} />
         <Route path={PAGES.usage.path} element={<EmptyPage title={PAGES.usage.label} />} />
         <Route path={PAGES.settings.path} element={<EmptyPage title={PAGES.settings.label} />} />
+        <Route path="components" element={<ComponentGallery />} />
         <Route path="*" element={<EmptyPage title="Not found" />} />
       </Route>
     </Routes>
@@ -30,9 +33,11 @@ export function AppRoutes() {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+      <ToastProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </ToastProvider>
     </AuthProvider>
   );
 }

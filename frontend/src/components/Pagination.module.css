@@ -1,0 +1,55 @@
+/* "Pagination" (Figma 197:4936): padding 14/20, gap 12; itens 5/10 sem borda, então as medidas batem. */
+.pagination {
+  display: flex;
+  gap: var(--space-12);
+  align-items: center;
+  padding: 14px 20px;
+}
+
+.text {
+  flex: 1;
+  margin: 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+.item {
+  padding: 5px 10px;
+  font: var(--font-numeric-13-medium);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+}
+
+.item:hover:not(:disabled) {
+  background: var(--color-bg-row);
+}
+
+.item[aria-current="page"]:hover:not(:disabled) {
+  background: var(--color-brand-selected);
+}
+
+.item:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.item:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.item[aria-current="page"] {
+  color: var(--color-text-primary);
+  background: var(--color-brand-selected);
+}
+
+/* Lacuna: só texto, não clicável. */
+.gap {
+  padding: 5px 10px;
+  font: var(--font-numeric-13-medium);
+  color: var(--color-text-secondary);
+}

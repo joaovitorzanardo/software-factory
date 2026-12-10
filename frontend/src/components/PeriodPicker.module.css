@@ -1,0 +1,148 @@
+/* "Quick date filters" (Figma 197:4865): caixa de 44px; os 3px de respiro são contados
+   por dentro do traço de 1px, sobrando 36px para os botões. */
+.picker {
+  position: relative;
+  display: flex;
+  flex: none;
+  box-sizing: border-box;
+  align-items: center;
+  height: 44px;
+  padding: 3px;
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+}
+
+/* Larguras do Figma (70/96/114) dão 17 a 20,5px de respiro lateral por preset. */
+.preset,
+.custom {
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 18px;
+  color: var(--color-text-secondary);
+  font: var(--font-ui-12-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+
+.preset:hover,
+.custom:hover {
+  color: var(--color-text-primary);
+}
+
+.preset:focus-visible,
+.custom:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.divider {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 3px 0 var(--space-6);
+  background: var(--color-border-divider);
+}
+
+.custom {
+  display: flex;
+  gap: var(--space-8);
+  align-items: center;
+  padding: 0 var(--space-8);
+  color: var(--color-text-primary);
+}
+
+.preset[aria-pressed="true"],
+.custom[aria-pressed="true"] {
+  color: var(--color-text-primary);
+  font: var(--font-ui-12-semi-bold);
+  background: var(--color-brand-selected);
+}
+
+.calendarIcon,
+.chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: var(--color-text-secondary);
+}
+
+.calendarIcon {
+  mask: url("./icons/calendar.svg") center / 16px 16px no-repeat;
+}
+
+/* No Figma são 16px entre o texto e o chevron. */
+.chevron {
+  margin-left: var(--space-8);
+  mask: url("./icons/chevron-down.svg") center / 16px 16px no-repeat;
+}
+
+/* Visual do Menu (Figma 281:4366), alinhado à direita da caixa. */
+.popover {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--space-4));
+  right: -1px;
+  padding: calc(var(--space-12) - 1px);
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+}
+
+.popover:focus {
+  outline: none;
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-8);
+  justify-content: flex-end;
+  margin-top: var(--space-12);
+}
+
+/* react-day-picker v10: as variáveis são declaradas no próprio .rdp-root. */
+.calendar :global(.rdp-root) {
+  --rdp-accent-color: var(--color-brand-accent);
+  --rdp-accent-background-color: var(--color-brand-selected);
+  --rdp-range_middle-background-color: var(--color-brand-selected);
+  --rdp-range_start-color: var(--color-bg-canvas);
+  --rdp-range_end-color: var(--color-bg-canvas);
+  --rdp-today-color: var(--color-status-running);
+  --rdp-day-width: 32px;
+  --rdp-day-height: 32px;
+  --rdp-day_button-width: 32px;
+  --rdp-day_button-height: 32px;
+  --rdp-nav_button-width: 32px;
+  --rdp-nav_button-height: 32px;
+  --rdp-nav-height: 32px;
+
+  color: var(--color-text-primary);
+  font: var(--font-ui-13-regular);
+}
+
+.calendar :global(.rdp-month_caption) {
+  align-items: center;
+  font: var(--font-ui-13-medium);
+}
+
+.calendar :global(.rdp-weekday) {
+  font: var(--font-ui-12-medium);
+}
+
+.calendar :global(.rdp-selected) {
+  font: var(--font-ui-13-medium);
+}
+
+.calendar :global(.rdp-chevron) {
+  fill: var(--color-text-secondary);
+}
+
+.calendar :global(.rdp-day_button):focus-visible,
+.calendar :global(.rdp-nav) button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}

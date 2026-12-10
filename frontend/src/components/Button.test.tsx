@@ -1,0 +1,42 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Button, ExternalLinkButton, type ButtonVariant } from "./Button";
+
+describe("Button", () => {
+  it.each<ButtonVariant>(["primary", "secondary", "danger", "ghost"])("renders variants: %s", (variant) => {
+    render(<Button variant={variant}>Stop</Button>);
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveAttribute("data-variant", variant);
+  });
+
+  it("defaults to secondary medium button type", () => {
+    render(<Button>Stop</Button>);
+    const botao = screen.getByRole("button", { name: "Stop" });
+    expect(botao).toHaveAttribute("data-variant", "secondary");
+    expect(botao).toHaveAttribute("data-size", "medium");
+    expect(botao).toHaveAttribute("type", "button");
+  });
+
+  it("small size", () => {
+    render(<Button size="small">Stop</Button>);
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveAttribute("data-size", "small");
+  });
+
+  it("disabled does not fire", async () => {
+    const onClick = vi.fn();
+    render(
+      <Button disabled onClick={onClick}>
+        Stop
+      </Button>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("external link", () => {
+    render(<ExternalLinkButton href="https://linear.app/x">Open in Linear</ExternalLinkButton>);
+    const link = screen.getByRole("link", { name: /Open in Linear\s+↗/ });
+    expect(link).toHaveAttribute("href", "https://linear.app/x");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link.getAttribute("rel")).toContain("noopener");
+  });
+});

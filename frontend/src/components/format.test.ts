@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { formatAttempt, formatCost, formatRelative, formatTokens } from "./format";
+
+const now = new Date("2026-12-10T12:00:00Z");
+const antes = (ms: number) => new Date(now.getTime() - ms).toISOString();
+
+describe("format", () => {
+  it("formatCost", () => {
+    expect(formatCost(8.4)).toBe("$8.40");
+    expect(formatCost(1284.07)).toBe("$1,284.07");
+    expect(formatCost(0)).toBe("$0.00");
+    expect(formatCost(null)).toBe("—");
+    expect(formatCost(Number.NaN)).toBe("—");
+  });
+
+  it("formatTokens full", () => {
+    expect(formatTokens(124602)).toBe("124,602");
+    expect(formatTokens(12480311)).toBe("12,480,311");
+    expect(formatTokens(0)).toBe("—");
+    expect(formatTokens(null)).toBe("—");
+  });
+
+  it("formatTokens compact", () => {
+    expect(formatTokens(124602, "compact")).toBe("124.6K");
+    expect(formatTokens(81200, "compact")).toBe("81.2K");
+    expect(formatTokens(24800000, "compact")).toBe("24.8M");
+    expect(formatTokens(950, "compact")).toBe("950");
+    expect(formatTokens(0, "compact")).toBe("—");
+    expect(formatTokens(999960, "compact")).toBe("1.0M");
+    expect(formatTokens(999949, "compact")).toBe("999.9K");
+  });
+
+  it("formatRelative", () => {
+    expect(formatRelative(antes(30_000), now)).toBe("just now");
+    expect(formatRelative(antes(2 * 60_000), now)).toBe("2m ago");
+    expect(formatRelative(antes(6 * 3_600_000), now)).toBe("6h ago");
+    expect(formatRelative(antes(26 * 3_600_000), now)).toBe("1d ago");
+    expect(formatRelative(null, now)).toBe("—");
+    expect(formatRelative("não é data", now)).toBe("—");
+    expect(formatRelative(new Date(now.getTime() + 60_000).toISOString(), now)).toBe("just now");
+  });
+
+  it("formatAttempt", () => {
+    expect(formatAttempt(3, 5)).toBe("3/5");
+    expect(formatAttempt(null, 5)).toBe("—");
+    expect(formatAttempt(3, null)).toBe("—");
+  });
+});

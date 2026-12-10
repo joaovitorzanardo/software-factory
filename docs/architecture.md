@@ -168,6 +168,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 ```
 frontend/src/       # PER-55: SPA React (Vite)
   api/              # cliente fetch (`/api/*`, 401 notificado) e `usePolling`
+  components/       # componentes base (PER-56), página de exemplo em `/components`
   auth/             # cookie de sessão pelo formulário de token e o aviso de 401
   shell/            # casca: sidebar, header, medidor de uso, busca, layout, rotas e ícones do Figma
   styles/           # tokens do Figma (`tokens.css`) e CSS global

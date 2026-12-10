@@ -1,0 +1,12 @@
+/* "Live timer" (Figma 120:2211): gap 6, mono 12 em text-secondary. */
+.timer {
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+}
+
+.time {
+  font: var(--font-mono-12-regular);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}

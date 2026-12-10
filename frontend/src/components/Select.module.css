@@ -1,0 +1,106 @@
+/* "Select" na barra de filtros (Figma 197:4851): 235×44, rótulo e valor na mesma linha,
+   valor alinhado em 68px (rótulo de 45px mais gap de 12px; rótulo maior empurra o valor), chevron de 16px a 13px da borda.
+   O traço fica dentro do frame no Figma; aqui a borda de 1px sai do padding. */
+.select {
+  position: relative;
+  width: 235px;
+}
+
+.box {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  width: 100%;
+  height: 44px;
+  padding: 0 calc(var(--space-12) - 1px);
+  font: var(--font-ui-12-regular);
+  text-align: left;
+  cursor: pointer;
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+}
+
+.box:hover {
+  border-color: var(--color-border-hover);
+}
+
+.box:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.label {
+  flex: none;
+  min-width: 45px;
+  margin-right: var(--space-12);
+  color: var(--color-text-secondary);
+  font: var(--font-ui-12-regular);
+}
+
+.value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font: var(--font-ui-12-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: var(--color-text-secondary);
+  mask: url("./icons/chevron-down.svg") center / 16px 16px no-repeat;
+}
+
+/* Menu (Figma 281:4366): popover logo abaixo da caixa, com a largura dela. */
+.list {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--space-4));
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  max-height: 280px;
+  padding: var(--space-4);
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+}
+
+/* Menu item (Figma 281:4365): 6/10, texto de 13px. */
+.option {
+  flex: none;
+  padding: var(--space-6) var(--space-10);
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font: var(--font-ui-13-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.option[data-active] {
+  background: var(--color-bg-row);
+}
+
+.option[aria-selected="true"] {
+  background: var(--color-brand-selected);
+}
+
+/* Cursor do teclado sobre a opção selecionada: o fundo continua o do selecionado. */
+.option[data-active][aria-selected="true"] {
+  outline: 1px solid var(--color-border-hover);
+  outline-offset: -1px;
+}

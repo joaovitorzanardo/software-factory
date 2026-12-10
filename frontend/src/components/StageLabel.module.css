@@ -1,0 +1,29 @@
+/* "Stage label" (Figma 120:2252): gap 6, ponto de 8 px com a cor chart-* da etapa. */
+.label {
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: var(--color-text-muted);
+  border-radius: 50%;
+}
+
+.dot[data-stage="plan"] {
+  background: var(--color-chart-planning);
+}
+
+.dot[data-stage="implement"] {
+  background: var(--color-chart-implementation);
+}
+
+.dot[data-stage="review"] {
+  background: var(--color-chart-review);
+}

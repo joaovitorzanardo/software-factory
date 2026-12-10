@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import type { SearchItem } from "../api/types";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { SearchBox } from "./SearchBox";
 
 const fetchMock = vi.fn();
@@ -163,5 +164,25 @@ describe("SearchBox", () => {
     await user.type(campo(), "   {Enter}");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("slash does not steal focus from an open dialog, but works once it is closed", async () => {
+    const { rerender } = render(
+      <MemoryRouter>
+        <SearchBox />
+        <ConfirmDialog open title="T" description="D" confirmLabel="Stop" tone="danger" onConfirm={() => {}} onCancel={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.keyboard("/");
+    expect(campo()).not.toHaveFocus();
+    rerender(
+      <MemoryRouter>
+        <SearchBox />
+        <ConfirmDialog open={false} title="T" description="D" confirmLabel="Stop" tone="danger" onConfirm={() => {}} onCancel={() => {}} />
+      </MemoryRouter>,
+    );
+    await userEvent.keyboard("/");
+    expect(campo()).toHaveFocus();
   });
 });

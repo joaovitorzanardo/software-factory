@@ -34,6 +34,8 @@ export function SearchBox() {
   useEffect(() => {
     function aoTeclar(ev: globalThis.KeyboardEvent) {
       if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey || editando(ev.target)) return;
+      // Diálogo modal aberto: o foco fica nele.
+      if (document.querySelector('[aria-modal="true"]')) return;
       ev.preventDefault();
       campo.current?.focus();
     }

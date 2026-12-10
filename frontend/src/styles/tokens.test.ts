@@ -9,6 +9,7 @@ const TOKEN_NAMES = [
   "line-connector",
   "chart-planning", "chart-implementation", "chart-review",
   "chart-input", "chart-cache", "chart-output",
+  "focus-ring", "overlay",
 ].map((n) => `--color-${n}`);
 
 const sources = import.meta.glob("/src/**/*.{ts,tsx,css}", {
@@ -31,6 +32,6 @@ describe("tokens", () => {
     expect(css).toBeDefined();
     const missing = TOKEN_NAMES.filter((name) => !css.includes(`${name}:`));
     expect(missing).toEqual([]);
-    expect(TOKEN_NAMES).toHaveLength(31);
+    expect(TOKEN_NAMES).toHaveLength(33);
   });
 });

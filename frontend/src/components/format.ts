@@ -1,0 +1,36 @@
+const MILHAR = new Intl.NumberFormat("en-US");
+const CUSTO = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const TRACO = "—";
+
+export function formatCost(usd: number | null): string {
+  if (usd == null || !Number.isFinite(usd)) return TRACO;
+  return `$${CUSTO.format(usd)}`;
+}
+
+// Zero tokens vira traço; `compact` abrevia em K/M (Project detail).
+export function formatTokens(total: number | null, style: "full" | "compact" = "full"): string {
+  if (total == null || !Number.isFinite(total) || total === 0) return TRACO;
+  if (style === "full") return MILHAR.format(total);
+  if (total < 1000) return String(total);
+  const mil = (total / 1000).toFixed(1);
+  // 999.960 arredonda para "1000.0": sobe para M.
+  if (total < 1_000_000 && Number(mil) < 1000) return `${mil}K`;
+  return `${(total / 1_000_000).toFixed(1)}M`;
+}
+
+export function formatRelative(iso: string | null, now: Date): string {
+  if (iso == null) return TRACO;
+  const tempo = Date.parse(iso);
+  if (Number.isNaN(tempo)) return TRACO;
+  const segundos = Math.floor((now.getTime() - tempo) / 1000);
+  if (segundos < 60) return "just now";
+  const minutos = Math.floor(segundos / 60);
+  if (minutos < 60) return `${minutos}m ago`;
+  const horas = Math.floor(minutos / 60);
+  if (horas < 24) return `${horas}h ago`;
+  return `${Math.floor(horas / 24)}d ago`;
+}
+
+export function formatAttempt(n: number | null, limit: number | null): string {
+  return n == null || limit == null ? TRACO : `${n}/${limit}`;
+}

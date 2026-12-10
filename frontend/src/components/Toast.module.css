@@ -1,0 +1,61 @@
+/* Pilha no canto superior direito, acima do overlay do diálogo (z-index 50). */
+.stack {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+
+/* Figma: a borda soma ao padding 12/16 (frame 122:2387, 138×44). */
+.toast {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  pointer-events: auto;
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-status-success);
+}
+
+.toast[data-kind="error"] .dot {
+  background: var(--color-status-danger);
+}
+
+.message {
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-primary);
+}
+
+.action {
+  flex: none;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 2px;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
