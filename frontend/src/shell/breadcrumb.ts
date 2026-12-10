@@ -18,10 +18,13 @@ export function breadcrumb(pathname: string): string[] {
   if (pagina) return [RAIZ, pagina.label];
   // Página de exemplo dos componentes: fora de PAGES, porque não aparece na sidebar.
   if (path === "/components") return [RAIZ, "Components"];
-  const prefixo = `${PAGES.executions.path}/`;
-  if (path.startsWith(prefixo)) {
-    const ref = path.slice(prefixo.length);
-    if (ref && !ref.includes("/")) return [RAIZ, PAGES.executions.label, decodificar(ref)];
+  // Detalhe: `<página>/<id>` para execuções e projetos.
+  for (const base of [PAGES.executions, PAGES.projects]) {
+    const prefixo = `${base.path}/`;
+    if (path.startsWith(prefixo)) {
+      const ref = path.slice(prefixo.length);
+      if (ref && !ref.includes("/")) return [RAIZ, base.label, decodificar(ref)];
+    }
   }
   return [RAIZ, "Not found"];
 }

@@ -1,4 +1,4 @@
-// Formas das respostas de `/api/*` que a casca consome.
+// Tipos de /api/* usados por mais de uma tela ou pela casca. O que só uma tela usa fica em pages/<tela>/types.ts.
 export type HeaderWindow = { utilization: number; resets_at: string; alert: boolean };
 export type HeaderResponse = { window: HeaderWindow | null; needs_you_count: number; linear_url: string | null };
 export type HealthResponse = {

@@ -117,3 +117,62 @@ describe("signIn", () => {
     expect(await signIn("x")).toBe("error");
   });
 });
+
+describe("ApiError body", () => {
+  async function erroDe(res: Response, chamar = () => apiGet("/api/x")): Promise<ApiError> {
+    fetchMock.mockResolvedValue(res);
+    return (await chamar().catch((e: unknown) => e)) as ApiError;
+  }
+
+  const formatos: Array<[string, number, unknown, string | null, unknown]> = [
+    ["providers", 409, { detail: "vem do ambiente", error: "env_managed" }, "env_managed", "vem do ambiente"],
+    [
+      "invalid code", 400,
+      { detail: { state: "pending", error: "invalid_code", message: "m" }, error: "invalid_code" },
+      "invalid_code", { state: "pending", error: "invalid_code", message: "m" },
+    ],
+    ["actions", 409, { detail: "a issue não está aguardando resposta" }, null, "a issue não está aguardando resposta"],
+    [
+      "FastAPI validation", 422,
+      { detail: [{ type: "int_parsing", loc: ["query", "page"], msg: "m", input: "abc" }] },
+      null, [{ type: "int_parsing", loc: ["query", "page"], msg: "m", input: "abc" }],
+    ],
+    ["non-string error", 500, { error: 7 }, null, null],
+    ["JSON null", 500, null, null, null],
+    ["JSON string", 500, "falhou", null, null],
+    ["JSON list", 500, ["falhou"], null, null],
+  ];
+
+  it.each(formatos)("%s", async (_nome, status, corpo, code, detail) => {
+    const erro = await erroDe(resposta(status, corpo));
+    expect(erro).toBeInstanceOf(ApiError);
+    expect(erro).toMatchObject({ status, code });
+    expect(erro.detail).toEqual(detail);
+    expect(erro.message).toBe(`API error ${status}`);
+  });
+
+  it("no body", async () => {
+    expect(await erroDe(resposta(503))).toMatchObject({ status: 503, code: null, detail: null });
+  });
+
+  it("HTML body", async () => {
+    const erro = await erroDe(new Response("<h1>Bad gateway</h1>", { status: 502 }));
+    expect(erro).toBeInstanceOf(ApiError);
+    expect(erro).toMatchObject({ status: 502, code: null, detail: null });
+  });
+
+  it("apiSend exposes the code too", async () => {
+    const res = resposta(404, { detail: "sign-in desconhecido ou expirado", error: "signin_not_found" });
+    const erro = await erroDe(res, () => apiSend("DELETE", "/api/x"));
+    expect(erro).toMatchObject({ status: 404, code: "signin_not_found", detail: "sign-in desconhecido ou expirado" });
+  });
+
+  it("401 does not wait for the body", async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    // Stream que nunca fecha: ler o corpo travaria o teste.
+    fetchMock.mockResolvedValue(new Response(new ReadableStream(), { status: 401 }));
+    await expect(apiGet("/api/x")).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+});
