@@ -1,0 +1,95 @@
+/* Shell/Header (119:714): 64 de altura, padding 0/32, gap 24, borda inferior. */
+.header {
+  display: flex;
+  flex: 0 0 64px;
+  gap: var(--space-24);
+  box-sizing: border-box;
+  align-items: center;
+  height: 64px;
+  padding: 0 var(--space-32);
+  background: var(--color-bg-canvas);
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+/* 119:715: ocupa o resto da linha, gap 10 entre os segmentos. */
+.breadcrumb {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.crumbs {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  white-space: nowrap;
+}
+
+/* 119:716 */
+.crumb {
+  flex-shrink: 0;
+  font: var(--font-ui-13-regular);
+  letter-spacing: 0;
+  color: var(--color-text-secondary);
+}
+
+/* 119:717 */
+.separator {
+  flex-shrink: 0;
+  font: var(--font-ui-13-regular);
+  letter-spacing: 0;
+  color: var(--color-text-muted);
+}
+
+/* 119:718 */
+.current {
+  min-width: 0;
+  overflow: hidden;
+  font: var(--font-ui-13-medium);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+}
+
+/* 119:726 */
+.help {
+  flex-shrink: 0;
+  font: var(--font-ui-13-regular);
+  letter-spacing: 0;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+/* 119:727: avatar e rótulo com gap 8. */
+.account {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+/* 119:728 / 119:729: 28 px, redondo, UI/12 Medium. */
+.avatar {
+  display: flex;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 14px;
+  background: var(--color-bg-raised);
+  font: var(--font-ui-12-medium);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+}
+
+/* 119:730 */
+.accountLabel {
+  font: var(--font-ui-13-regular);
+  letter-spacing: 0;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}

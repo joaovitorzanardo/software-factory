@@ -18,6 +18,8 @@ pelo Temporal, com Claude Code/Codex rodando em sandboxes E2B.
 | Provedores/credenciais | `software-factory-providers show` |
 | KPIs de consumo | `software-factory-kpis` |
 | Backfill dos metadados das issues | `software-factory-backfill` |
+| Front em dev | `cd frontend && npm run dev` |
+| Testes do front | `cd frontend && npm test` |
 | Tudo em containers | `docker compose up --build` |
 
 ## External References

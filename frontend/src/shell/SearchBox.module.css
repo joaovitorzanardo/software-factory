@@ -1,0 +1,96 @@
+/* "Search" do Shell/Header (119:723): 240 de largura, padding 8/12, raio 6. */
+.search {
+  position: relative;
+  display: flex;
+  flex: 0 0 240px;
+  box-sizing: border-box;
+  align-items: center;
+  width: 240px;
+  padding: var(--space-8) var(--space-12);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+}
+
+.search:focus-within {
+  border-color: var(--color-border-hover);
+}
+
+/* 119:724 */
+.input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  font: var(--font-ui-13-regular);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+  background: transparent;
+  border: 0;
+  outline: none;
+  appearance: none;
+}
+
+.input::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+.input::-webkit-search-cancel-button {
+  display: none;
+}
+
+/* 119:725 */
+.hint {
+  flex-shrink: 0;
+  font: var(--font-mono-12-regular);
+  letter-spacing: 0;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+/* Lista de resultados: não está no Figma; segue a superfície elevada do DS. */
+.popup {
+  position: absolute;
+  top: calc(100% + var(--space-4));
+  right: 0;
+  left: 0;
+  z-index: 10;
+  margin: 0;
+  padding: var(--space-4);
+  list-style: none;
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+}
+
+.option,
+.empty {
+  box-sizing: border-box;
+  padding: var(--space-8);
+  overflow: hidden;
+  font: var(--font-ui-13-regular);
+  letter-spacing: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: var(--radius-sm);
+}
+
+.option {
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+/* Opção ativa (setas ou mouse): mesmo realce de linha do DS. */
+.active {
+  background: var(--color-bg-row);
+  color: var(--color-text-primary);
+}
+
+.identifier {
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+}
+
+.empty {
+  color: var(--color-text-muted);
+}

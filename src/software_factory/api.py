@@ -19,6 +19,7 @@ from software_factory.ui.actions_api import build_actions_router
 from software_factory.ui.http_api import UiBackend
 from software_factory.ui.http_api import build_router as build_ui_router
 from software_factory.ui.projects_api import UpNext, build_projects_router
+from software_factory.ui.spa import mount_spa
 from software_factory.ui.usage_http import build_usage_router
 from software_factory.orchestration.reconcile_workflow import (
     RECONCILE_WORKFLOW_ID,
@@ -126,4 +127,5 @@ def create_private_app(
     if linear_client is None and settings.linear_api_key:
         linear_client = LinearClient(settings.linear_api_key)
     app.include_router(build_actions_router(token, ui_backend, linear_client))
+    mount_spa(app, settings.ui_dist_dir)
     return app

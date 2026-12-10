@@ -1,0 +1,28 @@
+/* Medidas do frame "Factory web — Overview" (172:4147): sidebar 208 px, header 64 px,
+   conteúdo com padding 28/32. */
+.shell {
+  display: flex;
+  min-height: 100vh;
+  background: var(--color-bg-canvas);
+}
+
+.column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-20);
+  padding: var(--space-28) var(--space-32);
+}
+
+.title {
+  margin: 0;
+  font: var(--font-ui-24-semi-bold);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+}
