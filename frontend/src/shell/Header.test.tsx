@@ -28,6 +28,8 @@ describe("breadcrumb", () => {
     ["/projects", ["Factory", "Projects"]],
     ["/usage", ["Factory", "Usage"]],
     ["/settings", ["Factory", "Settings"]],
+    ["/components", ["Factory", "Components"]],
+    ["/components/", ["Factory", "Components"]],
     ["/nao-existe", ["Factory", "Not found"]],
     ["/executions/PER-1/x", ["Factory", "Not found"]],
   ];

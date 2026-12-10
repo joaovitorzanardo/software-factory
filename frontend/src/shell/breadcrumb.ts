@@ -16,6 +16,8 @@ export function breadcrumb(pathname: string): string[] {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") || "/" : pathname;
   const pagina = Object.values(PAGES).find((p) => p.path === path);
   if (pagina) return [RAIZ, pagina.label];
+  // Página de exemplo dos componentes: fora de PAGES, porque não aparece na sidebar.
+  if (path === "/components") return [RAIZ, "Components"];
   const prefixo = `${PAGES.executions.path}/`;
   if (path.startsWith(prefixo)) {
     const ref = path.slice(prefixo.length);
