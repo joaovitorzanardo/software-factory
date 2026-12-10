@@ -27,6 +27,9 @@ const GITHUB = "https://github.com";
 
 // Dados de exemplo, com um "agora" fixo para o tempo relativo não mudar.
 const AGORA = new Date("2026-12-10T12:00:00Z");
+// Antes de LINHAS: etapas() roda na carga do módulo.
+const ETAPAS: PipelineStep["stage"][] = ["plan", "implement", "review", "done"];
+
 const LINHAS: IssueRowData[] = [
   linha("ATL-157", "Bulk invite members from CSV", "implement", "running", [2, 5], 82410, 3.12, "2026-12-10T11:58:00Z"),
   linha("COM-89", "Fix checkout timeout", "implement", "waiting", [3, 5], 124602, 8.4, "2026-12-08T12:00:00Z"),
@@ -47,8 +50,6 @@ function linha(
   const [attempt, attempt_limit] = tentativa ?? [null, null];
   return { identifier, title, url: null, stage, state, attempt, attempt_limit, tokens: { total, cost_usd }, updated_at, steps: etapas(stage, state) };
 }
-
-const ETAPAS: PipelineStep["stage"][] = ["plan", "implement", "review", "done"];
 
 // Quatro etapas coerentes com a linha: anteriores done, atual com o status do estado, futuras not_started.
 function etapas(stage: string, state: string): PipelineStep[] {
