@@ -49,7 +49,7 @@
 }
 
 /* Lista de resultados: não está no Figma; segue a superfície elevada do DS. */
-.results {
+.popup {
   position: absolute;
   top: calc(100% + var(--space-4));
   right: 0;
@@ -65,6 +65,7 @@
 
 .option,
 .empty {
+  box-sizing: border-box;
   padding: var(--space-8);
   overflow: hidden;
   font: var(--font-ui-13-regular);
@@ -79,7 +80,8 @@
   cursor: pointer;
 }
 
-.option:hover {
+/* Opção ativa (setas ou mouse): mesmo realce de linha do DS. */
+.active {
   background: var(--color-bg-row);
   color: var(--color-text-primary);
 }

@@ -109,7 +109,50 @@ describe("SearchBox", () => {
     responde([]);
     renderBusca();
     await user.type(campo(), "zzz{Enter}");
-    expect(await screen.findByText("No issues found")).toBeInTheDocument();
+    // Estado vazio fora do listbox, como status.
+    expect(await screen.findByRole("status")).toHaveTextContent("No issues found");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(campo()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("arrow keys pick an option and Enter opens it", async () => {
+    const user = userEvent.setup();
+    responde([item("PER-3", "Fix login"), item("PER-9", "Login page")]);
+    renderBusca();
+    await user.type(campo(), "login{Enter}");
+    await screen.findByRole("listbox");
+    expect(campo()).toHaveAttribute("role", "combobox");
+    expect(campo()).toHaveAttribute("aria-expanded", "true");
+    expect(campo()).toHaveAttribute("aria-controls", screen.getByRole("listbox").id);
+    expect(campo()).not.toHaveAttribute("aria-activedescendant");
+
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    const segunda = screen.getByRole("option", { name: "PER-9 · Login page" });
+    expect(segunda).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("option", { name: "PER-3 · Fix login" })).toHaveAttribute("aria-selected", "false");
+    expect(campo()).toHaveAttribute("aria-activedescendant", segunda.id);
+
+    await user.keyboard("{ArrowUp}");
+    expect(screen.getByRole("option", { name: "PER-3 · Fix login" })).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(screen.getByTestId("pathname")).toHaveTextContent("/executions/PER-9");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(campo()).toHaveValue("");
+  });
+
+  it("typing again drops a stale search", async () => {
+    const user = userEvent.setup();
+    let responder: (r: Response) => void = () => {};
+    fetchMock.mockImplementation(() => new Promise<Response>((r) => (responder = r)));
+    renderBusca();
+    await user.type(campo(), "per-12{Enter}");
+    await user.type(campo(), "3");
+    responder(new Response(JSON.stringify({ items: [item("PER-12", "Header")] }), { status: 200 }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    // Dá tempo da resposta velha chegar: ela não navega nem limpa o campo.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByTestId("pathname")).toHaveTextContent(/^\/$/);
+    expect(campo()).toHaveValue("per-123");
   });
 
   it("empty query does nothing", async () => {
