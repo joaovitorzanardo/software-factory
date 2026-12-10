@@ -45,7 +45,11 @@ class TestAppSplit(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.settings = Settings(
-            linear_webhook_secret="s", api_token=TOKEN, token_usage_db=os.path.join(tmp.name, "t.db")
+            linear_webhook_secret="s",
+            api_token=TOKEN,
+            token_usage_db=os.path.join(tmp.name, "t.db"),
+            # Sem build da SPA, mesmo que exista frontend/dist na máquina: estes testes são só da API.
+            ui_dist_dir=os.path.join(tmp.name, "sem-dist"),
         )
 
     def test_publico_nao_serve_api(self) -> None:  # critério 1 e contrato da PER-53

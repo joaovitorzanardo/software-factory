@@ -206,6 +206,7 @@ de 3 interrupções seguidas na mesma sessão, o workflow pergunta no Linear ant
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/)
 - [Temporal CLI](https://docs.temporal.io/develop/python/set-up-your-local-python)
+- Node 22+ (só para o front em `frontend/`; a imagem Docker já faz o build)
 
 ## Setup
 
@@ -544,6 +545,25 @@ HTTP local). `GET /api/session` diz se a sessão é válida e `DELETE /api/sessi
 (`POST`, `PUT`, `PATCH`, `DELETE`) autenticadas por cookie, o cabeçalho `X-Factory-UI: 1` é obrigatório (sem
 ele, 403); com Bearer não precisa. Trocar o `FACTORY_API_TOKEN` derruba todas as sessões. O navegador ignora a porta ao enviar cookies, então o
 `factory_session` vai para todo serviço em `localhost` (o Temporal UI na :8233, por exemplo, também o recebe).
+
+### UI web
+
+SPA React + Vite em `frontend/`, servida como estático pelo app privado.
+
+```bash
+# dev: Vite em http://localhost:5173, com proxy de /api para 127.0.0.1:8001
+# (o backend precisa estar no ar com FACTORY_API_TOKEN)
+cd frontend && npm install && npm run dev
+
+# build: gera frontend/dist, servido pelo app privado em http://127.0.0.1:8001/
+cd frontend && npm run build
+
+# testes (Vitest + Testing Library)
+cd frontend && npm test
+```
+
+Login: sem cookie, a casca abre com um aviso pedindo o token; cole o `FACTORY_API_TOKEN` no campo e a UI
+passa a carregar os dados. No Docker, o build do front roda no primeiro estágio do `Dockerfile`.
 
 ### Aviso de uso da sessão
 

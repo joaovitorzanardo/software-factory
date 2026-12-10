@@ -160,12 +160,17 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
   `log_dir`. Serve também ao `.raw.jsonl`. Na `api`, `Settings.log_dir` vem de `FACTORY_LOG_DIR` com o mesmo
   default do worker (`config.default_log_dir`). A API dos logs fica para a PER-29; retenção não existe (sem
   limpeza).
-- **Front (PER-31):** SPA React + Vite servido como estático pelo FastAPI no app privado; consome só `/api/*`, com polling (cursor no log) e gráficos em CSS/SVG. Detalhes em `AGENTS.md` › Stack definida.
+- **Front (PER-31):** SPA React + Vite servido como estático pelo FastAPI no app privado; consome só `/api/*`, com polling (cursor no log) e gráficos em CSS/SVG. Roteamento com react-router, testes com Vitest + Testing Library, fontes por `@fontsource` (Inter e Roboto Mono). Detalhes em `AGENTS.md` › Stack definida.
 
 
 ## Estrutura
 
 ```
+frontend/src/       # PER-55: SPA React (Vite)
+  api/              # cliente fetch (`/api/*`, 401 notificado) e `usePolling`
+  auth/             # cookie de sessão pelo formulário de token e o aviso de 401
+  shell/            # casca: sidebar, header, medidor de uso, busca, layout, rotas e ícones do Figma
+  styles/           # tokens do Figma (`tokens.css`) e CSS global
 src/software_factory/
   __init__.py         # __version__
   __main__.py         # entrypoint (script `software-factory`): carrega .env, conecta o Temporal uma vez e sobe dois uvicorn no mesmo loop (`run_servers`)
