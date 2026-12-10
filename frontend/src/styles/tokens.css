@@ -61,4 +61,18 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
+
+  /* PER-56: foco, overlay, sombras e escalas extras dos componentes base. */
+  --color-focus-ring: #8bc8f2;
+  --color-overlay: #050a0cb8;
+  --shadow-popover: 0 8px 24px #00000059;
+  --shadow-dialog: 0 16px 40px #00000066;
+  --space-6: 6px;
+  --space-10: 10px;
+  --space-40: 40px;
+  --space-48: 48px;
+  --radius-xs: 2px;
+  --radius-xl: 12px;
+  --radius-full: 999px;
+  --font-ui-12-semi-bold: 600 12px/16px var(--font-family-ui);
 }
