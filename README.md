@@ -565,7 +565,7 @@ cd frontend && npm test
 Login: sem cookie, a casca abre com um aviso pedindo o token; cole o `FACTORY_API_TOKEN` no campo e a UI
 passa a carregar os dados. No Docker, o build do front roda no primeiro estágio do `Dockerfile`.
 
-A página `/components` (fora da sidebar) mostra os componentes base da UI com dados de exemplo.
+A página `/components` (fora da sidebar) mostra os componentes base da UI e os de pipeline (progresso das etapas, linha de estado, stepper, bloco de estado e metadados, nos seis estados) com dados de exemplo.
 
 ### Aviso de uso da sessão
 

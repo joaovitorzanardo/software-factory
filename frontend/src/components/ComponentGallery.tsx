@@ -12,10 +12,16 @@ import { FilterBar } from "./FilterBar";
 import { IssueTable } from "./IssueTable";
 import { KpiCard } from "./KpiCard";
 import { LiveTimer } from "./LiveTimer";
+import { MetaLine } from "./MetaLine";
 import { Pagination } from "./Pagination";
 import { PeriodPicker } from "./PeriodPicker";
+import { PIPELINE_EXAMPLES, PIPELINE_NOW } from "./pipelineExamples";
 import { Select } from "./Select";
 import { StageLabel, STAGE_LABELS } from "./StageLabel";
+import { StageProgress } from "./StageProgress";
+import { StateBlock } from "./StateBlock";
+import { StatusLine } from "./StatusLine";
+import { Stepper } from "./Stepper";
 import { PILL_LABELS, StatusPill, type PillState } from "./StatusPill";
 import { useToast } from "./Toast";
 import { useFilterParams, type PresetPeriod } from "./useFilterParams";
@@ -98,6 +104,7 @@ export function ComponentGallery() {
           ))}
         </div>
       </Secao>
+      <Pipeline />
       <Secao titulo="Live timer">
         <LiveTimer seconds={272} />
       </Secao>
@@ -151,6 +158,28 @@ function Botoes() {
   );
 }
 
+function Pipeline() {
+  return (
+    <Secao titulo="Pipeline">
+      {Object.values(PIPELINE_EXAMPLES).map((issue) => (
+        <div key={issue.identifier} className={styles.pipelinePanel}>
+          <div className={styles.pipelineHeader}>
+            <span className={styles.identifier}>{issue.identifier}</span>
+            <StageProgress steps={issue.steps} state={issue.state} />
+            <span className={styles.pipelineStatus}>
+              <StageLabel stage={issue.stage} />
+              <StatusLine state={issue.state} />
+            </span>
+          </div>
+          <Stepper issue={issue} now={PIPELINE_NOW} />
+          <StateBlock issue={issue} />
+          <MetaLine issue={issue} />
+        </div>
+      ))}
+    </Secao>
+  );
+}
+
 function Cards() {
   return (
     <Secao titulo="KPI cards">
@@ -179,6 +208,7 @@ function Tabela() {
         <IssueTable
           rows={LINHAS}
           now={AGORA}
+          renderProgress={(row) => <StageProgress steps={row.steps} state={row.state} />}
           onOpen={(ref) => navigate(`${PAGES.executions.path}/${ref}`)}
           renderActions={(row) =>
             row.state === "waiting" && (
