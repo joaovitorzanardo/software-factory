@@ -1,4 +1,5 @@
-/* Tabela de issues (Figma 126:2291 / 126:2361): linhas de 52, padding-x 20, borda inferior default. */
+/* Tabela de issues (Figma 126:2291 / 126:2361): cabeçalho e linhas de 52, padding-x 20, gap de 16 entre colunas
+   (vira padding-left das células; as larguras das <col> incluem esse padding), borda inferior default. */
 .wrap {
   width: 100%;
 }
@@ -9,8 +10,26 @@
   border-collapse: collapse;
 }
 
+.th,
+.td {
+  padding: 0 0 0 var(--space-16);
+}
+
+.th:first-child,
+.td:first-child {
+  padding-left: var(--space-20);
+}
+
+.th:last-child,
+.td:last-child {
+  padding-right: var(--space-20);
+}
+
+.thead {
+  height: 52px;
+}
+
 .th {
-  padding: var(--space-10) var(--space-20);
   font: var(--font-ui-12-medium);
   color: var(--color-text-muted);
   text-align: left;
@@ -41,7 +60,6 @@
 
 .td {
   position: relative;
-  padding: 0 var(--space-20);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -72,7 +90,7 @@
 
 .stage {
   display: flex;
-  gap: var(--space-8);
+  gap: var(--space-10);
   align-items: center;
 }
 
@@ -100,7 +118,7 @@
   display: flex;
   gap: var(--space-6);
   align-items: center;
-  padding-left: var(--space-8);
+  padding-left: var(--space-16);
   background: var(--color-bg-raised);
   pointer-events: none;
   opacity: 0;
@@ -111,4 +129,15 @@
 .row:focus-within .actions {
   pointer-events: auto;
   opacity: 1;
+}
+
+/* A última célula deixa o bloco de ações passar da sua largura; o corte com reticências fica no texto. */
+.td:last-child {
+  overflow: visible;
+}
+
+.updatedText {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -23,16 +23,17 @@ export function IssueTable({ rows, now = new Date(), tokenStyle = "full", render
     <div className={styles.wrap}>
       <table className={styles.table}>
         <colgroup>
+          {/* Larguras do Figma (210, 200, 64, 88, 104, 84) mais os 16px de gap; a última leva também o padding-right de 20. */}
           <col />
-          <col style={{ width: 210 }} />
-          <col style={{ width: 200 }} />
-          <col style={{ width: 64 }} />
-          <col style={{ width: 88 }} />
+          <col style={{ width: 226 }} />
+          <col style={{ width: 216 }} />
+          <col style={{ width: 80 }} />
           <col style={{ width: 104 }} />
-          <col style={{ width: 84 }} />
+          <col style={{ width: 120 }} />
+          <col style={{ width: 120 }} />
         </colgroup>
         <thead>
-          <tr>
+          <tr className={styles.thead}>
             {COLUNAS.map((nome) => (
               <th key={nome} scope="col" className={styles.th} data-align={nome === "Cost" || nome === "Tokens" ? "right" : undefined}>
                 {nome}
@@ -88,7 +89,7 @@ export function IssueTable({ rows, now = new Date(), tokenStyle = "full", render
                   {formatTokens(row.tokens.total, tokenStyle)}
                 </td>
                 <td className={`${styles.td} ${styles.updated}`}>
-                  {formatRelative(row.updated_at, now)}
+                  <span className={styles.updatedText}>{formatRelative(row.updated_at, now)}</span>
                   {renderActions && (
                     <div className={styles.actions} onClick={(e) => e.stopPropagation()}>
                       {renderActions(row)}
