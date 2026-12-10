@@ -9,10 +9,16 @@ export class UnauthorizedError extends Error {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number) {
+  // `code` vem do campo `error` do corpo; `detail` é texto, objeto ou lista, conforme a rota.
+  // Nenhum dos dois entra em `message`.
+  code: string | null;
+  detail: unknown;
+  constructor(status: number, code: string | null = null, detail: unknown = null) {
     super(`API error ${status}`);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -26,12 +32,31 @@ export function setUnauthorizedHandler(fn: () => void): void {
 // Sobe a cada login bem-sucedido. Um 401 de requisição iniciada antes do login é velho e não vale.
 let sessionEpoch = 0;
 
-function checar(res: Response, epochInicial: number, signal?: AbortSignal): void {
+// Corpo que não é JSON de objeto (HTML, texto, lista, null) não traz código nem detalhe.
+async function lerErro(res: Response): Promise<{ code: string | null; detail: unknown }> {
+  let corpo: unknown = null;
+  try {
+    corpo = await res.json();
+  } catch {
+    corpo = null;
+  }
+  if (typeof corpo !== "object" || corpo === null || Array.isArray(corpo)) {
+    return { code: null, detail: null };
+  }
+  const { error, detail } = corpo as { error?: unknown; detail?: unknown };
+  return { code: typeof error === "string" ? error : null, detail: detail ?? null };
+}
+
+async function checar(res: Response, epochInicial: number, signal?: AbortSignal): Promise<void> {
+  // O 401 sai antes de qualquer await: não espera o corpo de uma sessão que já expirou.
   if (res.status === 401) {
     if (!signal?.aborted && epochInicial === sessionEpoch) onUnauthorized();
     throw new UnauthorizedError();
   }
-  if (!res.ok) throw new ApiError(res.status);
+  if (!res.ok) {
+    const { code, detail } = await lerErro(res);
+    throw new ApiError(res.status, code, detail);
+  }
 }
 
 export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -41,7 +66,7 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
     headers: { Accept: "application/json" },
     signal,
   });
-  checar(res, epoch, signal);
+  await checar(res, epoch, signal);
   return (await res.json()) as T;
 }
 
@@ -63,7 +88,7 @@ export async function apiSend<T>(
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  checar(res, epoch);
+  await checar(res, epoch);
   if (res.status === 204) return null;
   return (await res.json()) as T;
 }
