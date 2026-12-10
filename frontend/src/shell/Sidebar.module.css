@@ -15,10 +15,10 @@
   border-right: 1px solid var(--color-border-default);
 }
 
-/* 119:530 / 119:531. O Figma usa Inter Bold 25 px sem estilo; fica no token de 24 semibold. */
+/* 119:530 / 119:531. O Figma usa Inter Bold 25 px sem estilo; fica no token de 24 semi-bold. */
 .brand {
   padding: 0 0 var(--space-20) var(--space-12);
-  font: var(--font-ui-24-semibold);
+  font: var(--font-ui-24-semi-bold);
   letter-spacing: 0;
   color: var(--color-brand-accent);
   white-space: nowrap;

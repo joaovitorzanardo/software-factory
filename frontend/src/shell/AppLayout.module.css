@@ -22,7 +22,7 @@
 
 .title {
   margin: 0;
-  font: var(--font-ui-24-semibold);
+  font: var(--font-ui-24-semi-bold);
   letter-spacing: 0;
   color: var(--color-text-primary);
 }

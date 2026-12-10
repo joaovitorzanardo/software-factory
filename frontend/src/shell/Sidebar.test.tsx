@@ -68,16 +68,16 @@ describe("Sidebar", () => {
 
   it("shows the needs-you badge", () => {
     renderSidebar("/", { ...header, needs_you_count: 3 });
-    const badge = within(link("Executions")).getByLabelText("3 questions need you");
+    const badge = within(link("Executions")).getByRole("img", { name: "3 questions need you" });
     expect(badge).toHaveTextContent("3");
   });
 
   it("hides the badge with zero or no header", () => {
     const { unmount } = renderSidebar("/", { ...header, needs_you_count: 0 });
-    expect(screen.queryByLabelText(/questions need you/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /questions need you/ })).not.toBeInTheDocument();
     unmount();
     renderSidebar("/", null);
-    expect(screen.queryByLabelText(/questions need you/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /questions need you/ })).not.toBeInTheDocument();
   });
 
   it("Linear link opens the workspace", () => {
@@ -95,13 +95,13 @@ describe("Sidebar", () => {
 
   it("connection dot", () => {
     const { unmount } = renderSidebar("/", header, health("ok"));
-    expect(screen.getByTitle("Connected")).toHaveClass(styles.dotSuccess);
+    expect(screen.getByRole("img", { name: "Connected" })).toHaveClass(styles.dotSuccess);
     unmount();
     const r2 = renderSidebar("/", header, health("unreachable"));
-    expect(screen.getByTitle("Temporal unreachable")).toHaveClass(styles.dotDanger);
+    expect(screen.getByRole("img", { name: "Temporal unreachable" })).toHaveClass(styles.dotDanger);
     r2.unmount();
     renderSidebar("/", header, null);
-    expect(screen.getByTitle("Status unknown")).toHaveClass(styles.dotPending);
+    expect(screen.getByRole("img", { name: "Status unknown" })).toHaveClass(styles.dotPending);
   });
 
   it("dot classes use the status tokens", () => {

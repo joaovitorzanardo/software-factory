@@ -41,10 +41,10 @@
   --font-ui-13-regular: 400 13px/18px var(--font-family-ui);
   --font-ui-13-medium: 500 13px/18px var(--font-family-ui);
   --font-ui-14-medium: 500 14px/20px var(--font-family-ui);
-  --font-ui-16-semibold: 600 16px/22px var(--font-family-ui);
-  --font-ui-24-semibold: 600 24px/32px var(--font-family-ui);
+  --font-ui-16-semi-bold: 600 16px/22px var(--font-family-ui);
+  --font-ui-24-semi-bold: 600 24px/32px var(--font-family-ui);
   --font-numeric-13-medium: 500 13px/18px var(--font-family-ui);
-  --font-numeric-24-semibold: 600 24px/32px var(--font-family-ui);
+  --font-numeric-24-semi-bold: 600 24px/32px var(--font-family-ui);
   --font-mono-12-regular: 400 12px/16px var(--font-family-mono);
   --font-mono-13-regular: 400 13px/18px var(--font-family-mono);
 

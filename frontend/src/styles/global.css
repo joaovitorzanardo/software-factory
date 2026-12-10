@@ -15,9 +15,9 @@ body {
 .t-ui-13-regular { font: var(--font-ui-13-regular); letter-spacing: 0; }
 .t-ui-13-medium { font: var(--font-ui-13-medium); letter-spacing: 0; }
 .t-ui-14-medium { font: var(--font-ui-14-medium); letter-spacing: 0; }
-.t-ui-16-semibold { font: var(--font-ui-16-semibold); letter-spacing: 0; }
-.t-ui-24-semibold { font: var(--font-ui-24-semibold); letter-spacing: 0; }
+.t-ui-16-semi-bold { font: var(--font-ui-16-semi-bold); letter-spacing: 0; }
+.t-ui-24-semi-bold { font: var(--font-ui-24-semi-bold); letter-spacing: 0; }
 .t-numeric-13-medium { font: var(--font-numeric-13-medium); font-variant-numeric: tabular-nums; letter-spacing: 0; }
-.t-numeric-24-semibold { font: var(--font-numeric-24-semibold); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.t-numeric-24-semi-bold { font: var(--font-numeric-24-semi-bold); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .t-mono-12-regular { font: var(--font-mono-12-regular); letter-spacing: 0; }
 .t-mono-13-regular { font: var(--font-mono-13-regular); letter-spacing: 0; }

@@ -56,7 +56,7 @@ export function Sidebar({ header, health }: Props) {
       <ItemNav page="overview" />
       <ItemNav page="executions">
         {pendentes > 0 && (
-          <span className={styles.badge} aria-label={`${pendentes} questions need you`}>
+          <span className={styles.badge} role="img" aria-label={`${pendentes} questions need you`}>
             {pendentes}
           </span>
         )}
@@ -76,7 +76,7 @@ export function Sidebar({ header, health }: Props) {
       <ItemNav page="settings" />
       <div className={styles.status}>
         <span className={styles.statusLabel}>Factory workspace</span>
-        <span className={`${styles.dot} ${status.className}`} title={status.title} />
+        <span className={`${styles.dot} ${status.className}`} role="img" aria-label={status.title} title={status.title} />
       </div>
     </nav>
   );
