@@ -289,6 +289,7 @@ temporal workflow list --query 'FactoryWaiting = true'
 | `ANTHROPIC_API_KEY` | worker | opcional: auth do Claude Code via API (cobrança por token). Vence a credencial do banco; veja "Provedores de IA" |
 | `CLAUDE_CODE_OAUTH_TOKEN` | worker | opcional: alternativa, token da assinatura Claude (`claude setup-token`); defina só uma das duas |
 | `FACTORY_CREDENTIALS_KEY` | worker, CLI, webhook | opcional: chave mestra Fernet que cifra as credenciais guardadas no banco (gere com `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Sem ela só valem as credenciais do ambiente; chave inválida impede o worker de subir |
+| `UI_DIST_DIR` | webhook | diretório do `vite build` da UI, servido pelo app privado com fallback para `index.html` (default `frontend/dist`; no Docker, `/app/frontend/dist`). Sem o build, o app privado serve só `/api/*` e `/` dá 404 |
 | `FACTORY_API_TOKEN` | webhook | opcional: liga o app privado na `UI_PORT` (`/api/providers`, ver "Provedores de IA", a API de leitura da UI, PER-29, e o login `/api/session`); é o token Bearer e a senha do login da UI; 32+ caracteres (gere com `python -c "import secrets; print(secrets.token_urlsafe(32))"`). Sem ela a `UI_PORT` não sobe (só o app público); token curto impede o servidor de subir |
 | `TEMPORAL_UI_URL` | webhook | opcional: base dos links para o Temporal UI na API de leitura da UI; default `http://localhost:8233` |
 | `FACTORY_PROVIDER` | worker | **removida**: se ainda estiver definida, o worker não sobe. Escolha o provedor com `software-factory-providers set-config --primary ...` |
@@ -534,6 +535,8 @@ O túnel ngrok só encaminha a porta `8000` (`/webhooks/linear` e `/health`). To
 privado da `UI_PORT` (default `127.0.0.1:8001`), que o túnel não alcança; no app público essas rotas dão 404 (PER-30).
 
 ### Login da UI
+
+A UI abre em `http://127.0.0.1:${UI_PORT}/` (default `http://127.0.0.1:8001/`), servida pelo app privado a partir do build em `UI_DIST_DIR`.
 
 A UI autentica pelo app privado. `POST /api/session` com `{"token": "<FACTORY_API_TOKEN>"}` grava o cookie
 `factory_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, 30 dias; sem `Secure`, porque o app privado é

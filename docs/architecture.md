@@ -1268,6 +1268,12 @@ encerra. Método inseguro (`POST`, `PUT`, `PATCH`, `DELETE`) autenticado por coo
 `X-Factory-UI: 1` (anti-CSRF); com Bearer não. Corpo inválido no login dá 400 com mensagem fixa e o
 token nunca é ecoado. Sem credencial válida: 401 com `WWW-Authenticate: Bearer`.
 
+**Estáticos da UI (PER-55)**: `ui/spa.py::mount_spa(app, settings.ui_dist_dir)` roda por último em
+`create_private_app`, depois de todos os `include_router`. Monta `/assets` (`StaticFiles`) e registra
+`GET /{path:path}` sem auth: serve o arquivo do `dist` se existir e estiver dentro dele (`is_relative_to`,
+contra path traversal) e, senão, o `index.html`, para a SPA abrir rotas profundas ao recarregar.
+`/api/*` fica fora do fallback (404 JSON, não HTML 200). Só o app privado serve a UI; o público não. Sem
+`<UI_DIST_DIR>/index.html` (default `frontend/dist`) nada é montado, o app sobe e só `/api/*` responde.
 Não muda workflow nem activity: sem restrição de deploy.
 
 ### Contrato para a PER-53 (router de ações)
