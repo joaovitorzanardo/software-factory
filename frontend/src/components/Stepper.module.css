@@ -1,0 +1,42 @@
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  margin: 0;
+  padding: var(--space-4) 0;
+  list-style: none;
+  overflow-x: auto;
+}
+
+.step {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-8);
+  white-space: nowrap;
+}
+
+.label {
+  color: var(--color-text-primary);
+  font: var(--font-ui-13-medium);
+}
+
+.label[data-pending] { color: var(--color-text-secondary); }
+
+.detail {
+  composes: tone from "./tone.module.css";
+  color: var(--color-text-muted);
+  font: var(--font-ui-12-regular);
+}
+
+/* O detalhe só usa o tom nas etapas ativas ou com problema. */
+.detail[data-tone] { color: var(--tone); }
+
+.connector {
+  flex: 1;
+  min-width: var(--space-16);
+  height: 1px;
+  background: var(--color-border-default);
+}
+
+.connector[data-connector="done"] { background: var(--color-status-success); }

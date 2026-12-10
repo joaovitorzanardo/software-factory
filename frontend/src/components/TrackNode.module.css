@@ -1,0 +1,24 @@
+.node {
+  composes: tone from "./tone.module.css";
+  display: block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: var(--tone);
+  mask: center / 18px 18px no-repeat;
+}
+
+.node[data-node="done"] { mask-image: url("./icons/node-completed.svg"); }
+.node[data-node="running"] { mask-image: url("./icons/node-running.svg"); }
+.node[data-node="waiting"] { mask-image: url("./icons/node-waiting.svg"); }
+.node[data-node="failed"] { mask-image: url("./icons/node-failed.svg"); }
+.node[data-node="stopped"] { mask-image: url("./icons/node-stopped.svg"); }
+
+/* Sem máscara: círculo tracejado. */
+.node[data-node="not_started"] {
+  box-sizing: border-box;
+  background: none;
+  mask: none;
+  border: 1px dashed var(--color-border-divider);
+  border-radius: 50%;
+}
