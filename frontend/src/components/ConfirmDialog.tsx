@@ -70,9 +70,10 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
       const primeiro = focaveis[0];
       const ultimoEl = focaveis[focaveis.length - 1];
       const ativo = document.activeElement;
-      const dentro = ativo instanceof Node && dialogo.contains(ativo) && ativo !== dialogo;
-      if (ev.shiftKey) (!dentro || ativo === primeiro ? ultimoEl : focaveis[focaveis.indexOf(ativo as HTMLElement) - 1]).focus();
-      else (!dentro || ativo === ultimoEl ? primeiro : focaveis[focaveis.indexOf(ativo as HTMLElement) + 1]).focus();
+      const indice = ativo instanceof HTMLElement ? focaveis.indexOf(ativo) : -1;
+      // Fora da lista (body, o próprio diálogo ou elemento não focável por Tab): entra pela ponta.
+      if (ev.shiftKey) (indice <= 0 ? ultimoEl : focaveis[indice - 1]).focus();
+      else (indice === -1 || indice === focaveis.length - 1 ? primeiro : focaveis[indice + 1]).focus();
     }
     document.addEventListener("keydown", aoTeclar);
     return () => document.removeEventListener("keydown", aoTeclar);
@@ -80,8 +81,10 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
 
   if (!open) return null;
   return createPortal(
-    // mousedown prevenido: clicar no overlay não tira o foco do diálogo.
-    <div className={styles.overlay} data-testid="dialog-overlay" onMouseDown={(ev) => ev.preventDefault()}>
+    // mousedown prevenido só no overlay nu: não tira o foco do diálogo, e o conteúdo segue selecionável.
+    <div className={styles.overlay} data-testid="dialog-overlay" onMouseDown={(ev) => {
+        if (ev.target === ev.currentTarget) ev.preventDefault();
+      }}>
       <div
         ref={dialogoRef}
         className={styles.dialog}

@@ -161,4 +161,30 @@ describe("ConfirmDialog", () => {
     expect(screen.getByText("CLAUDE.md")).toBeInTheDocument();
     expect(screen.getByText(".factory.toml")).toBeInTheDocument();
   });
+
+  it("mouse focuses an input child and the bare overlay keeps focus", async () => {
+    render(
+      <ConfirmDialog open title="T" description="D" confirmLabel="Stop" tone="primary" onConfirm={() => {}} onCancel={() => {}}>
+        <input aria-label="Reason" />
+      </ConfirmDialog>,
+    );
+    await userEvent.click(screen.getByLabelText("Reason"));
+    expect(screen.getByLabelText("Reason")).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveFocus();
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    await userEvent.click(screen.getByTestId("dialog-overlay"));
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("Shift+Tab from an element outside the focusable list does not throw", async () => {
+    render(
+      <ConfirmDialog open title="T" description="D" confirmLabel="Stop" tone="primary" onConfirm={() => {}} onCancel={() => {}}>
+        <p tabIndex={-1}>Note</p>
+      </ConfirmDialog>,
+    );
+    screen.getByText("Note").focus();
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveFocus();
+  });
 });
