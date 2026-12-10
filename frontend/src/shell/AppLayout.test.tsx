@@ -47,6 +47,8 @@ describe("AppLayout", () => {
     ["/executions", "Executions"],
     ["/executions/PER-12", "PER-12"],
     ["/projects", "Projects"],
+    ["/projects/atlas", "atlas"],
+    ["/projects/a%20b", "a b"],
     ["/usage", "Usage"],
     ["/settings", "Settings"],
     ["/nao-existe", "Not found"],
@@ -60,6 +62,13 @@ describe("AppLayout", () => {
     // Espera os dados da casca chegarem para não deixar atualização pendente.
     expect(await screen.findByTitle("Connected")).toBeInTheDocument();
     expect(screen.getByLabelText("2 questions need you")).toBeInTheDocument();
+  });
+
+  it("keeps Projects active on the project detail", async () => {
+    fetchMock.mockImplementation(fixture);
+    renderEm("/projects/atlas");
+    expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByTitle("Connected")).toBeInTheDocument();
   });
 
   it("keeps shell on 401", async () => {
