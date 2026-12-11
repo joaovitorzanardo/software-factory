@@ -77,4 +77,28 @@ describe("ProviderCard", () => {
     expect(screen.getByText("Usage unavailable")).toBeInTheDocument();
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
   });
+  describe("sign-in", () => {
+    const desconectado = (id: "claude" | "codex") =>
+      provider(id, { status: "disconnected", role: null, auth_method: null, account_display: null, window: null, last_test: null });
+
+    it("codex calls onSignIn", async () => {
+      const onSignIn = vi.fn();
+      const p = desconectado("codex");
+      render(<ProviderCard provider={p} now={now} onDisconnect={vi.fn()} onSignIn={onSignIn} />);
+      const botao = screen.getByRole("button", { name: "Sign in with ChatGPT" });
+      expect(botao).toBeEnabled();
+      await userEvent.click(botao);
+      expect(onSignIn).toHaveBeenCalledWith(p);
+    });
+
+    it("codex without onSignIn stays disabled", () => {
+      renderCard(desconectado("codex"));
+      expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeDisabled();
+    });
+
+    it("claude stays disabled even with onSignIn", () => {
+      render(<ProviderCard provider={desconectado("claude")} now={now} onDisconnect={vi.fn()} onSignIn={vi.fn()} />);
+      expect(screen.getByRole("button", { name: "Sign in with Claude" })).toBeDisabled();
+    });
+  });
 });

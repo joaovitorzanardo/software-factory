@@ -13,11 +13,11 @@ const STATUS_LABEL = { connected: "Connected", disconnected: "Not connected", ex
 const ROLE_LABEL = { primary: "Primary", fallback: "Fallback" };
 const UNREADABLE = "The saved credential can't be read. Check FACTORY_CREDENTIALS_KEY on the server.";
 
-type Props = { provider: Provider; now: Date; onDisconnect: (p: Provider) => void; ref?: Ref<HTMLElement> };
+type Props = { provider: Provider; now: Date; onDisconnect: (p: Provider) => void; onSignIn?: (p: Provider) => void; ref?: Ref<HTMLElement> };
 
 // Card de provedor de IA (Figma 117:863). Só mostra máscara, conta exibível e nome da variável de ambiente.
 // O `ref` vai na section, que aceita foco por script (o foco vai para ela depois de desconectar).
-export function ProviderCard({ provider: p, now, onDisconnect, ref }: Props) {
+export function ProviderCard({ provider: p, now, onDisconnect, onSignIn, ref }: Props) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const disconnected = p.status === "disconnected";
@@ -43,7 +43,7 @@ export function ProviderCard({ provider: p, now, onDisconnect, ref }: Props) {
             <>
               <p className={`${styles.line} ${styles.intro}`}>{p.error ? UNREADABLE : `Connect your account to use ${p.label} for tasks.`}</p>
               <div className={styles.login}>
-                <Button variant="primary" disabled>
+                <Button variant="primary" disabled={!(p.id === "codex" && onSignIn)} onClick={() => onSignIn?.(p)}>
                   {LOGIN_LABEL[p.id]}
                 </Button>
               </div>
