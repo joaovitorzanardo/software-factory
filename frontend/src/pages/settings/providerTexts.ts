@@ -89,20 +89,23 @@ export function connectionAlert(p: Provider, now: Date): ConnectionNotice | null
   const test = p.last_test;
   const status = test ? (test.http_status !== null ? ` (${test.http_status})` : "") : "";
   const tested = test ? testedLine(test.tested_at, now) : null;
+  // Credencial do ambiente: não há login nem troca de chave por aqui; só editar o .env.
+  const env = p.managed_by_env;
+  const atualizar = p.env_var ? `Update ${p.env_var} in .env` : "Update the environment variable in .env";
   if (p.status === "expired" && p.status_reason === "credential_expired") {
     const quando = p.expired_at ? ` on ${dataLonga(p.expired_at)}` : "";
     return {
       tone: "attention", title: "Sign-in expired",
-      description: `Your ${SIGN_IN_NAME[p.id]} sign-in expired${quando}. Sign in again.`,
-      signIn: p.auth_method === "account", replaceKey: false, retry: false,
+      description: `Your ${SIGN_IN_NAME[p.id]} sign-in expired${quando}. ${env ? `${atualizar}.` : "Sign in again."}`,
+      signIn: !env && p.auth_method === "account", replaceKey: false, retry: false,
     };
   }
   if (p.status === "expired" && p.status_reason === "test_rejected") {
     const key = p.auth_method === "api_key";
     return {
       tone: "danger",
-      title: `${p.label} rejected the credential${status}. ${key ? "Replace the key" : "Sign in again"} to reconnect.`,
-      description: tested, signIn: p.auth_method === "account", replaceKey: key, retry: true,
+      title: `${p.label} rejected the credential${status}. ${env ? `${atualizar} to reconnect.` : `${key ? "Replace the key" : "Sign in again"} to reconnect.`}`,
+      description: tested, signIn: !env && p.auth_method === "account", replaceKey: !env && key, retry: true,
     };
   }
   if (p.status === "test_failed") {

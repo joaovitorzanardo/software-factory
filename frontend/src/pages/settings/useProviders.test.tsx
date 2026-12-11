@@ -637,7 +637,7 @@ describe("useProviders: save API key", () => {
 
   it("saves the key, then tests", async () => {
     const hook = await montar();
-    desviar("PUT", CREDENCIAL, resposta(200, lista(ORIGINAL)));
+    desviar("PUT", CREDENCIAL, resposta(200, provider("claude", { auth_method: "api_key", mask: "••••a9F3" })));
     desviar("POST", TESTE, resposta(200, OK));
     let r: unknown;
     await act(async () => {
@@ -650,6 +650,20 @@ describe("useProviders: save API key", () => {
     expect(screen.getByText("API key saved")).toBeInTheDocument();
     expect(chamadas("POST", TESTE)).toHaveLength(1);
     semChave();
+  });
+
+  it("reloads right after the PUT, before the test answers", async () => {
+    const hook = await montar();
+    const antes = chamadas("GET", LISTA).length;
+    const teste = pendente();
+    desviar("PUT", CREDENCIAL, resposta(200, provider("claude", { auth_method: "api_key", mask: "••••a9F3" })));
+    desviar("POST", TESTE, teste.promessa);
+    await act(async () => void (await hook.result.current.saveApiKey(claude, CHAVE)));
+    await assentar();
+    expect(chamadas("POST", TESTE)).toHaveLength(1);
+    expect(chamadas("GET", LISTA).length).toBeGreaterThan(antes);
+    await teste.resolver(resposta(200, OK));
+    await assentar();
   });
 
   it.each([

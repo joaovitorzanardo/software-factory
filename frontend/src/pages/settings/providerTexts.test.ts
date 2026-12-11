@@ -92,6 +92,21 @@ describe("connectionAlert", () => {
       last_test: { tested_at: "2026-12-11T14:28:00Z", ok: false, error_code, http_status } });
     expect(connectionAlert(p, cn)).toMatchObject({ tone: "danger", title, description: "Tested today at 14:28 · 2 min ago", retry: true, signIn: false, replaceKey: false });
   });
+  it("env credential rejected: no sign-in or replace actions", () => {
+    const p = provider("claude", { status: "expired", status_reason: "test_rejected", auth_method: "api_key", managed_by_env: true, env_var: "ANTHROPIC_API_KEY", last_test: rejeitado });
+    expect(connectionAlert(p, cn)).toMatchObject({ tone: "danger",
+      title: "Claude Code rejected the credential (401). Update ANTHROPIC_API_KEY in .env to reconnect.",
+      signIn: false, replaceKey: false, retry: true });
+    const sem = provider("claude", { status: "expired", status_reason: "test_rejected", managed_by_env: true, env_var: null, last_test: { ...rejeitado, http_status: null } });
+    expect(connectionAlert(sem, cn)?.title).toBe("Claude Code rejected the credential. Update the environment variable in .env to reconnect.");
+  });
+  it("env credential expired: points to the variable", () => {
+    const p = provider("claude", { status: "expired", status_reason: "credential_expired", expired_at: "2026-11-28T14:28:00Z", managed_by_env: true, env_var: "CLAUDE_CODE_OAUTH_TOKEN" });
+    expect(connectionAlert(p, cn)).toMatchObject({ signIn: false, replaceKey: false,
+      description: "Your Claude sign-in expired on Nov 28, 2026 at 14:28. Update CLAUDE_CODE_OAUTH_TOKEN in .env." });
+    const sem = provider("codex", { status: "expired", status_reason: "credential_expired", expired_at: null, managed_by_env: true, env_var: null });
+    expect(connectionAlert(sem, cn)?.description).toBe("Your ChatGPT sign-in expired. Update the environment variable in .env.");
+  });
   it("no notice when connected or disconnected", () => {
     expect(connectionAlert(provider("claude"), cn)).toBeNull();
     expect(connectionAlert(provider("claude", { status: "disconnected", auth_method: null, last_test: null }), cn)).toBeNull();

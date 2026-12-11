@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Button } from "../../components/Button";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Select } from "../../components/Select";
@@ -33,13 +33,16 @@ const NOTES = {
 const ENV_NOTE = "Reconnect and disconnect are unavailable while this credential is managed by the environment.";
 
 // Campo da chave: o valor digitado só vive aqui (e no onSaveKey). Desmontar o campo descarta tudo.
-function KeyField({ onSaveKey, onClose }: { onSaveKey: ManagePanelProps["onSaveKey"]; onClose: () => void }) {
+function KeyField({ testing, onSaveKey, onClose }: { testing: boolean; onSaveKey: ManagePanelProps["onSaveKey"]; onClose: () => void }) {
   const id = useId();
+  const erroId = useId();
   const [valor, setValor] = useState("");
   const [erro, setErro] = useState<SaveKeyError | null>(null);
   const [salvando, setSalvando] = useState(false);
 
-  async function salvar() {
+  async function salvar(ev?: FormEvent) {
+    ev?.preventDefault();
+    if (valor === "" || salvando || testing) return;
     setSalvando(true);
     setErro(null);
     let resultado: SaveKeyError | null;
@@ -58,7 +61,7 @@ function KeyField({ onSaveKey, onClose }: { onSaveKey: ManagePanelProps["onSaveK
   }
 
   return (
-    <div className={styles.column}>
+    <form className={styles.column} onSubmit={salvar}>
       <label className={styles.label} htmlFor={id}>
         API key
       </label>
@@ -69,24 +72,25 @@ function KeyField({ onSaveKey, onClose }: { onSaveKey: ManagePanelProps["onSaveK
         autoComplete="off"
         placeholder="Paste your API key"
         value={valor}
-        disabled={salvando}
+        disabled={salvando || testing}
         aria-invalid={erro ? true : undefined}
+        aria-describedby={erro ? erroId : undefined}
         onChange={(ev) => setValor(ev.target.value)}
       />
       {erro && (
-        <p className={styles.error} role="alert">
+        <p id={erroId} className={styles.error} role="alert">
           {SAVE_ERRORS[erro]}
         </p>
       )}
       <div className={styles.keyActions}>
-        <Button variant="primary" disabled={valor === "" || salvando} onClick={salvar}>
+        <Button type="submit" variant="primary" disabled={valor === "" || salvando || testing}>
           Save key
         </Button>
-        <Button disabled={salvando} onClick={() => onClose()}>
+        <Button type="button" disabled={salvando} onClick={() => onClose()}>
           Cancel
         </Button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -135,7 +139,11 @@ export function ManagePanel({ provider: p, testing, editingKey, onEditKey, onTes
     if (valor === "api_key") {
       if (p.auth_method === "api_key") onEditKey(true);
       else setPedindoTroca(true);
-    } else if (valor === "account" && p.auth_method !== "account") onSignIn?.();
+    } else if (valor === "account") {
+      if (p.auth_method !== "account") onSignIn?.();
+      // Já é conta: voltar para ela descarta a troca em andamento (o login de uma API key segue pelo onSignIn).
+      else if (editingKey) onEditKey(false);
+    }
   };
 
   return (
@@ -157,7 +165,7 @@ export function ManagePanel({ provider: p, testing, editingKey, onEditKey, onTes
           </div>
         </div>
         {editingKey ? (
-          <KeyField onSaveKey={onSaveKey} onClose={() => onEditKey(false)} />
+          <KeyField testing={testing} onSaveKey={onSaveKey} onClose={() => onEditKey(false)} />
         ) : (
           <div className={styles.column}>
             <span className={styles.label}>{p.auth_method === "api_key" ? "API key" : "Account"}</span>

@@ -260,10 +260,12 @@ export function useProviders(): {
       }
       versao.current += 1;
       show({ kind: "saved", message: "API key saved" });
+      // O card já mostra o novo método enquanto o teste roda.
+      if (montado.current) reload();
       void testConnection(p);
       return null;
     },
-    [show, testConnection],
+    [reload, show, testConnection],
   );
 
   const data = useMemo(

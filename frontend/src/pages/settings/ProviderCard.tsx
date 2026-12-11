@@ -83,7 +83,10 @@ export function ProviderCard({ provider: p, now, testing, onTest, onSaveKey, onD
           )}
         </div>
         {!disconnected && (
-          <Button className={styles.manage} disabled={testing} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
+          <Button className={styles.manage} disabled={testing} aria-expanded={open} aria-controls={panelId} onClick={() => {
+            setOpen(!open);
+            if (open) setEditandoChave(false);
+          }}>
             Manage{open && <span aria-hidden="true"> ^</span>}
           </Button>
         )}

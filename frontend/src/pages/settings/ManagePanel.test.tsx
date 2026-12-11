@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { provider } from "./fixtures";
 import { ManagePanel } from "./ManagePanel";
@@ -148,6 +148,56 @@ describe("ManagePanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(texto);
     expect(p.onEditKey).not.toHaveBeenCalled();
     expect(screen.getByPlaceholderText("Paste your API key")).toHaveValue("sk-bad");
+  });
+
+  it("testing disables the key field", () => {
+    setup({ editingKey: true, testing: true });
+    expect(screen.getByPlaceholderText("Paste your API key")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save key" })).toBeDisabled();
+  });
+
+  it("choosing Account while switching from an account closes the editor", async () => {
+    const p = setup({ editingKey: true });
+    await userEvent.click(screen.getByRole("combobox", { name: /Authentication method/ }));
+    await userEvent.click(screen.getByRole("option", { name: "Account (subscription)" }));
+    expect(p.onEditKey).toHaveBeenCalledWith(false);
+    expect(p.onSignIn).not.toHaveBeenCalled();
+  });
+
+  it("Enter in the field saves the key", async () => {
+    const p = setup({ editingKey: true });
+    await userEvent.type(screen.getByPlaceholderText("Paste your API key"), "sk-test-123456789{Enter}");
+    expect(p.onSaveKey).toHaveBeenCalledWith("sk-test-123456789");
+  });
+
+  it("Enter with an empty field does not save", async () => {
+    const p = setup({ editingKey: true });
+    await userEvent.type(screen.getByPlaceholderText("Paste your API key"), "{Enter}");
+    expect(p.onSaveKey).not.toHaveBeenCalled();
+  });
+
+  it("Enter while testing does not save", async () => {
+    const p = setup({ editingKey: true, testing: true });
+    fireEvent.submit(screen.getByPlaceholderText("Paste your API key").closest("form")!);
+    expect(p.onSaveKey).not.toHaveBeenCalled();
+  });
+
+  it("Cancel does not submit the form", async () => {
+    const p = setup({ editingKey: true });
+    await userEvent.type(screen.getByPlaceholderText("Paste your API key"), "sk-x");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(p.onSaveKey).not.toHaveBeenCalled();
+  });
+
+  it("links the save error to the field", async () => {
+    setup({ editingKey: true, onSaveKey: vi.fn().mockResolvedValue("invalid") });
+    const input = screen.getByPlaceholderText("Paste your API key");
+    await userEvent.type(input, "bad");
+    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    const erro = await screen.findByRole("alert");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input.getAttribute("aria-describedby")).toBe(erro.id);
+    expect(erro.id).not.toBe("");
   });
 
   it("testing disables everything", () => {

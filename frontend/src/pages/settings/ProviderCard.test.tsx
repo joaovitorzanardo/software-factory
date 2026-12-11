@@ -136,6 +136,31 @@ describe("ProviderCard", () => {
     expect(screen.getByRole("button", { name: "Save key" })).toBeInTheDocument();
   });
 
+  it("env credential rejected offers only Retry", () => {
+    const p = provider("claude", {
+      status: "expired", status_reason: "test_rejected", auth_method: "api_key", mask: "••••a9F3", managed_by_env: true, env_var: "ANTHROPIC_API_KEY",
+      last_test: { tested_at: "2026-12-11T11:58:00Z", ok: false, error_code: "rejected", http_status: 401 },
+    });
+    renderCard(p, { onSignIn: vi.fn() });
+    expect(screen.getByText(/Update ANTHROPIC_API_KEY in \.env to reconnect/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign in again" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("collapsing the panel discards the key editor", async () => {
+    const p = provider("claude", { auth_method: "api_key", mask: "••••a9F3", account_display: null, plan_label: null });
+    renderCard(p);
+    const manage = screen.getByRole("button", { name: /Manage/ });
+    await userEvent.click(manage);
+    await userEvent.click(screen.getByRole("button", { name: "Replace key" }));
+    expect(screen.getByPlaceholderText("Paste your API key")).toBeInTheDocument();
+    await userEvent.click(manage);
+    await userEvent.click(manage);
+    expect(screen.queryByPlaceholderText("Paste your API key")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeInTheDocument();
+  });
+
   it("rejected badge says Error", () => {
     renderCard(provider("claude", { status: "expired", status_reason: "test_rejected", last_test: { tested_at: "2026-12-11T11:58:00Z", ok: false, error_code: "rejected", http_status: 401 } }));
     expect(screen.getByText("Error", { selector: "[class*=status]" })).toBeInTheDocument();
