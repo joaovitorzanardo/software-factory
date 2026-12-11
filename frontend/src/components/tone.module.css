@@ -1,0 +1,7 @@
+/* Cor de cada tom do pipeline; quem compõe usa var(--tone). */
+.tone { --tone: var(--color-border-default); }
+.tone[data-tone="running"] { --tone: var(--color-status-running); }
+.tone[data-tone="attention"] { --tone: var(--color-status-attention); }
+.tone[data-tone="danger"] { --tone: var(--color-status-danger); }
+.tone[data-tone="success"] { --tone: var(--color-status-success); }
+.tone[data-tone="neutral"] { --tone: var(--color-text-muted); }

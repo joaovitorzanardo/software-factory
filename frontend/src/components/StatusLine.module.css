@@ -1,0 +1,50 @@
+.line {
+  composes: tone from "./tone.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--tone);
+  font: var(--font-ui-12-regular);
+}
+
+.line[data-tone="running"] {
+  color: var(--color-text-secondary);
+}
+
+/* Glifo 10x10; o ponto e o check herdam o tom. */
+.glyph {
+  position: relative;
+  flex: none;
+  width: 10px;
+  height: 10px;
+}
+
+.glyph[data-glyph="attention"]::after,
+.glyph[data-glyph="danger"]::after {
+  position: absolute;
+  inset: 2px;
+  content: "";
+  background: var(--tone);
+  border-radius: 50%;
+}
+
+.glyph[data-glyph="success"] {
+  background: var(--tone);
+  mask: url("./icons/status-check.svg") center / 10px 10px no-repeat;
+}
+
+.glyph[data-glyph="running"] {
+  box-sizing: border-box;
+  border: 1.5px solid var(--color-border-default);
+  border-top-color: var(--tone);
+  border-radius: 50%;
+  animation: girar 1s linear infinite;
+}
+
+@keyframes girar {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glyph[data-glyph="running"] { animation: none; }
+}

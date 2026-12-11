@@ -34,3 +34,12 @@ export function formatRelative(iso: string | null, now: Date): string {
 export function formatAttempt(n: number | null, limit: number | null): string {
   return n == null || limit == null ? TRACO : `${n}/${limit}`;
 }
+
+// Trunca para segundos: 38s, 1m 48s, 2h 06m.
+export function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) return `${total}s`;
+  const dois = (n: number) => String(n).padStart(2, "0");
+  if (total < 3600) return `${Math.floor(total / 60)}m ${dois(total % 60)}s`;
+  return `${Math.floor(total / 3600)}h ${dois(Math.floor((total % 3600) / 60))}m`;
+}

@@ -62,6 +62,19 @@ describe("ComponentGallery", () => {
     expect(within(screen.getByRole("navigation", { name: "Main" })).queryByText("Components")).not.toBeInTheDocument();
   });
 
+  it("pipeline components in the six states", async () => {
+    await abrirGaleria();
+    const s = secao("Pipeline");
+    for (const id of ["COM-89", "ATL-157", "ATL-140", "COM-87", "INF-54", "ATL-138"]) expect(s.getByText(id)).toBeInTheDocument();
+    for (const t of ["The analysis needs a decision", "Working now", "The execution failed", "Blocked"]) expect(s.getByText(t)).toBeInTheDocument();
+    expect(s.getAllByRole("img")).toHaveLength(6);
+  });
+
+  it("issue table shows the stage progress", async () => {
+    await abrirGaleria();
+    expect(secao("Issue table").getAllByRole("img")).toHaveLength(4);
+  });
+
   it("buttons", async () => {
     await abrirGaleria();
     const s = secao("Buttons");

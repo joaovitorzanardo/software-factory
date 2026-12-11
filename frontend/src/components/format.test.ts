@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAttempt, formatCost, formatRelative, formatTokens } from "./format";
+import { formatAttempt, formatDuration, formatCost, formatRelative, formatTokens } from "./format";
 
 const now = new Date("2026-12-10T12:00:00Z");
 const antes = (ms: number) => new Date(now.getTime() - ms).toISOString();
@@ -45,4 +45,9 @@ describe("format", () => {
     expect(formatAttempt(null, 5)).toBe("—");
     expect(formatAttempt(3, null)).toBe("—");
   });
+});
+
+describe("formatDuration", () => {
+  it.each([[0, "0s"], [38, "38s"], [59.9, "59s"], [60, "1m 00s"], [108, "1m 48s"], [3599.6, "59m 59s"], [3600, "1h 00m"], [7560, "2h 06m"], [-3, "0s"]])(
+    "formatDuration %s -> %s", (s, texto) => expect(formatDuration(s)).toBe(texto));
 });

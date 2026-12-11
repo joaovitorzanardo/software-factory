@@ -1,0 +1,39 @@
+.block {
+  composes: tone from "./tone.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--tone);
+}
+
+.block p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.title {
+  color: var(--tone);
+  font: var(--font-ui-12-medium);
+}
+
+.message {
+  color: var(--color-text-primary);
+  font: var(--font-ui-14-medium);
+}
+
+.hint {
+  color: var(--color-text-muted);
+  font: var(--font-ui-12-regular);
+}
+
+/* Neutro: borda discreta e título em text-secondary. */
+.block[data-tone="neutral"] {
+  border-left-color: var(--color-border-default);
+}
+
+.block[data-tone="neutral"] .title {
+  color: var(--color-text-secondary);
+}

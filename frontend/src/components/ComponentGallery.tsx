@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
-import type { IssueRowData } from "../api/types";
+import type { IssueRowData, PipelineStep, StepStatus } from "../api/types";
 import { PAGES } from "../shell/pages";
 import { Alert } from "./Alert";
 import { Button, ExternalLinkButton } from "./Button";
@@ -12,10 +12,16 @@ import { FilterBar } from "./FilterBar";
 import { IssueTable } from "./IssueTable";
 import { KpiCard } from "./KpiCard";
 import { LiveTimer } from "./LiveTimer";
+import { MetaLine } from "./MetaLine";
 import { Pagination } from "./Pagination";
 import { PeriodPicker } from "./PeriodPicker";
+import { PIPELINE_EXAMPLES, PIPELINE_NOW } from "./pipelineExamples";
 import { Select } from "./Select";
 import { StageLabel, STAGE_LABELS } from "./StageLabel";
+import { StageProgress } from "./StageProgress";
+import { StateBlock } from "./StateBlock";
+import { StatusLine } from "./StatusLine";
+import { Stepper } from "./Stepper";
 import { PILL_LABELS, StatusPill, type PillState } from "./StatusPill";
 import { useToast } from "./Toast";
 import { useFilterParams, type PresetPeriod } from "./useFilterParams";
@@ -27,6 +33,9 @@ const GITHUB = "https://github.com";
 
 // Dados de exemplo, com um "agora" fixo para o tempo relativo não mudar.
 const AGORA = new Date("2026-12-10T12:00:00Z");
+// Antes de LINHAS: etapas() roda na carga do módulo.
+const ETAPAS: PipelineStep["stage"][] = ["plan", "implement", "review", "done"];
+
 const LINHAS: IssueRowData[] = [
   linha("ATL-157", "Bulk invite members from CSV", "implement", "running", [2, 5], 82410, 3.12, "2026-12-10T11:58:00Z"),
   linha("COM-89", "Fix checkout timeout", "implement", "waiting", [3, 5], 124602, 8.4, "2026-12-08T12:00:00Z"),
@@ -45,7 +54,22 @@ function linha(
   updated_at: string,
 ): IssueRowData {
   const [attempt, attempt_limit] = tentativa ?? [null, null];
-  return { identifier, title, url: null, stage, state, attempt, attempt_limit, tokens: { total, cost_usd }, updated_at };
+  return { identifier, title, url: null, stage, state, attempt, attempt_limit, tokens: { total, cost_usd }, updated_at, steps: etapas(stage, state) };
+}
+
+// Quatro etapas coerentes com a linha: anteriores done, atual com o status do estado, futuras not_started.
+function etapas(stage: string, state: string): PipelineStep[] {
+  const atual = ETAPAS.indexOf(stage as PipelineStep["stage"]);
+  const statusAtual: StepStatus = state === "merged" ? "done" : state === "running" || state === "waiting" || state === "failed" || state === "stopped" ? state : "not_started";
+  return ETAPAS.map((etapa, i) => ({
+    stage: etapa,
+    status: i < atual ? "done" : i === atual ? statusAtual : "not_started",
+    duration_s: null,
+    attempt: null,
+    attempt_limit: null,
+    started_at: null,
+    finished_at: null,
+  }));
 }
 
 function Secao({ titulo, children }: { titulo: string; children: ReactNode }) {
@@ -80,6 +104,7 @@ export function ComponentGallery() {
           ))}
         </div>
       </Secao>
+      <Pipeline />
       <Secao titulo="Live timer">
         <LiveTimer seconds={272} />
       </Secao>
@@ -133,6 +158,28 @@ function Botoes() {
   );
 }
 
+function Pipeline() {
+  return (
+    <Secao titulo="Pipeline">
+      {Object.values(PIPELINE_EXAMPLES).map((issue) => (
+        <div key={issue.identifier} className={styles.pipelinePanel}>
+          <div className={styles.pipelineHeader}>
+            <span className={styles.identifier}>{issue.identifier}</span>
+            <StageProgress steps={issue.steps} state={issue.state} />
+            <span className={styles.pipelineStatus}>
+              <StageLabel stage={issue.stage} />
+              <StatusLine state={issue.state} />
+            </span>
+          </div>
+          <Stepper issue={issue} now={PIPELINE_NOW} />
+          <StateBlock issue={issue} />
+          <MetaLine issue={issue} />
+        </div>
+      ))}
+    </Secao>
+  );
+}
+
 function Cards() {
   return (
     <Secao titulo="KPI cards">
@@ -161,6 +208,7 @@ function Tabela() {
         <IssueTable
           rows={LINHAS}
           now={AGORA}
+          renderProgress={(row) => <StageProgress steps={row.steps} state={row.state} />}
           onOpen={(ref) => navigate(`${PAGES.executions.path}/${ref}`)}
           renderActions={(row) =>
             row.state === "waiting" && (
