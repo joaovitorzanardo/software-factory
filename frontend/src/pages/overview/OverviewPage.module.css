@@ -18,5 +18,4 @@
 .centered {
   display: flex;
   justify-content: center;
-  padding: var(--space-40) 0;
 }

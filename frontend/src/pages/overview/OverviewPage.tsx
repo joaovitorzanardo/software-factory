@@ -135,7 +135,9 @@ export function OverviewPage() {
           link={{ to: "/executions", label: "View all issues →" }}
         >
           {down ? (
-            <EmptyState title="Active issues unavailable" description="Active issues are unavailable while Temporal is unreachable." />
+            <Centered>
+              <EmptyState title="Active issues unavailable" description="Active issues are unavailable while Temporal is unreachable." />
+            </Centered>
           ) : (
             <IssueTable
               rows={data.active}
