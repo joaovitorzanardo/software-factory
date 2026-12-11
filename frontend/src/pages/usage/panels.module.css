@@ -1,0 +1,190 @@
+/* Linhas dos três painéis da tela Usage. */
+.rows,
+.groups,
+.mixRows {
+  display: flex;
+  flex-direction: column;
+}
+
+.rows {
+  gap: var(--space-12);
+}
+
+.groups {
+  gap: 14px;
+}
+
+.mixRows {
+  gap: var(--space-10);
+}
+
+.barCell {
+  flex: 1;
+  min-width: 0;
+}
+
+.amount {
+  font: var(--font-numeric-13-medium);
+  color: var(--color-text-primary);
+}
+
+.count {
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-muted);
+}
+
+/* Projetos */
+.projectRow {
+  display: flex;
+  gap: var(--space-16);
+  align-items: center;
+}
+
+.projectName {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 170px;
+  min-width: 0;
+}
+
+.nameButton,
+.nameText {
+  padding: 0;
+  overflow: hidden;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nameButton {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+
+.nameButton:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.projectValue {
+  display: flex;
+  flex: none;
+  gap: var(--space-8);
+  align-items: baseline;
+  justify-content: flex-end;
+  width: 150px;
+}
+
+.share {
+  width: 32px;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-muted);
+  text-align: right;
+}
+
+/* Pipeline */
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.groupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rawStage {
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+}
+
+.groupTotal {
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-secondary);
+}
+
+.kindRow {
+  display: flex;
+  gap: var(--space-12);
+  align-items: center;
+}
+
+.kindLabel {
+  flex: none;
+  width: 150px;
+  overflow: hidden;
+  font: var(--font-mono-12-regular);
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kindValue {
+  display: flex;
+  flex: none;
+  gap: var(--space-4);
+  align-items: baseline;
+  justify-content: flex-end;
+  width: 118px;
+}
+
+/* Mix de tokens */
+.mixRow {
+  display: flex;
+  gap: var(--space-12);
+  align-items: center;
+}
+
+.mixLabel {
+  flex: none;
+  width: 110px;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-primary);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th {
+  padding: var(--space-8) 0;
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-muted);
+  text-align: right;
+}
+
+.table td {
+  padding: var(--space-8) 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-primary);
+  text-align: right;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.table th:first-child,
+.table td:first-child {
+  text-align: left;
+}
+
+.table th:nth-child(2),
+.table td:nth-child(2) {
+  width: 90px;
+}
+
+.table th:nth-child(3),
+.table td:nth-child(3) {
+  width: 80px;
+}
+
+.table th:nth-child(4),
+.table td:nth-child(4) {
+  width: 90px;
+}

@@ -1,0 +1,92 @@
+/* Barra empilhada: sem overflow hidden, para o tooltip sair da barra. */
+.bar {
+  display: flex;
+  max-width: 100%;
+}
+
+.bar[data-size="issue"] {
+  gap: 2px;
+  height: 8px;
+}
+
+.bar[data-size="kind"] {
+  height: 12px;
+}
+
+.bar[data-size="project"] {
+  gap: 2px;
+  height: 20px;
+}
+
+.bar[data-size="mix"] {
+  height: 22px;
+}
+
+.segment {
+  position: relative;
+  display: flex;
+  flex: 1 1 0; /* o flex-grow vem do valor, inline */
+  align-items: center;
+  justify-content: center;
+  min-width: 1px;
+  background: var(--color-text-muted);
+}
+
+.bar[data-size="issue"] .segment,
+.bar[data-size="kind"] .segment {
+  border-radius: var(--radius-xs);
+}
+
+.bar[data-size="project"] .segment {
+  border-radius: 3px;
+}
+
+.bar[data-size="mix"] .segment {
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-primary);
+}
+
+.segment[data-tone="plan"] {
+  background: var(--color-chart-planning);
+}
+
+.segment[data-tone="implement"] {
+  background: var(--color-chart-implementation);
+}
+
+.segment[data-tone="review"] {
+  background: var(--color-chart-review);
+}
+
+.segment[data-tone="input"] {
+  background: var(--color-chart-input);
+}
+
+.segment[data-tone="cache_write"] {
+  background: var(--color-chart-cache-write);
+}
+
+.segment[data-tone="cache_read"] {
+  background: var(--color-chart-cache);
+}
+
+.segment[data-tone="output"] {
+  background: var(--color-chart-output);
+}
+
+.tooltip {
+  position: absolute;
+  bottom: calc(100% + var(--space-4));
+  left: 50%;
+  z-index: 10;
+  padding: var(--space-4) var(--space-8);
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--color-bg-control);
+  border: 1px solid var(--color-border-divider);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+  transform: translateX(-50%);
+}

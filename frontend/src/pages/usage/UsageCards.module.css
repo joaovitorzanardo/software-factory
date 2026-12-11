@@ -1,0 +1,23 @@
+.row {
+  display: flex;
+  gap: var(--space-16);
+  align-items: flex-start;
+}
+
+/* Barra da janela de 5 h: sem tooltip, o valor já está no card. */
+.track {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  background: var(--color-border-default);
+  border-radius: 3px;
+}
+
+.fill {
+  height: 100%;
+  background: var(--color-text-secondary);
+}
+
+.fill[data-alert="true"] {
+  background: var(--color-status-attention);
+}
