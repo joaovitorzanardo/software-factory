@@ -23,7 +23,16 @@ export function ProjectHeaderView({ header }: { header: ProjectHeader }) {
           <ExternalLinkButton href={header.repo_url}>{`${header.repo} on GitHub`}</ExternalLinkButton>
         )}
       </div>
-      {meta.length > 0 && <p className={styles.meta}>{meta.join(" · ")}</p>}
+      {meta.length > 0 && (
+        <p className={styles.meta}>
+          {meta.map((item, i) => (
+            <span key={item} className={styles.item}>
+              {i > 0 && <span aria-hidden="true">·</span>}
+              {item}
+            </span>
+          ))}
+        </p>
+      )}
     </header>
   );
 }

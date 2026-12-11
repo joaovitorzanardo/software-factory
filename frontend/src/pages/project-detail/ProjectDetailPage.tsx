@@ -35,9 +35,8 @@ class LoadError {
 function Placeholders({ id }: { id: string }) {
   return (
     <div role="status" aria-label="Loading project" className={styles.carregando}>
-      <div className={styles.phCabecalho}>
-        <h1 className={styles.phTitulo}>{id}</h1>
-      </div>
+      <h1 className={styles.phTitulo}>{id}</h1>
+      <div className={styles.phCabecalho} />
       <div className={styles.phCards}>
         {[0, 1, 2, 3, 4].map((i) => (
           <div key={i} className={styles.phCard} />
@@ -158,12 +157,14 @@ export function ProjectDetailPage() {
         </>
       )}
 
-      <footer className={styles.rodape}>
-        <span>Stats cover issues merged by the factory in the selected period.</span>
-        <a href="https://linear.app" target="_blank" rel="noopener noreferrer">
-          Issue tracking powered by Linear ↗
-        </a>
-      </footer>
+      {dados && !dados.empty && (
+        <footer className={styles.rodape}>
+          <span>Stats cover issues merged by the factory in the selected period.</span>
+          <a href="https://linear.app" target="_blank" rel="noopener noreferrer">
+            Issue tracking powered by Linear ↗
+          </a>
+        </footer>
+      )}
     </>
   );
 }
