@@ -1,0 +1,130 @@
+/* Tabela de execuções (Figma 196:4929): linhas de 52, padding-x 20 (16 à esquerda), gap de 16 entre colunas
+   (vira padding-left das células; as larguras das <col> incluem esse padding). */
+.wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  /* Colunas fixas somam 732: abaixo disto a tabela rola em vez de sumir com a coluna Issue. */
+  min-width: 960px;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.th,
+.td {
+  padding: 0 0 0 var(--space-16);
+}
+
+.th:first-child,
+.td:first-child {
+  padding-left: var(--space-16);
+}
+
+.th:last-child,
+.td:last-child {
+  padding-right: var(--space-20);
+}
+
+.thead {
+  height: 52px;
+}
+
+.th {
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-muted);
+  text-align: left;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.th[data-align="right"],
+.td[data-align="right"] {
+  text-align: right;
+}
+
+.row {
+  height: 52px;
+  cursor: pointer;
+}
+
+.row:hover,
+.row:focus-within {
+  background: var(--color-bg-raised);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+.td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.issue {
+  display: flex;
+  gap: var(--space-10);
+  align-items: center;
+  min-width: 0;
+}
+
+.id {
+  flex: none;
+  font: var(--font-mono-12-regular);
+  color: var(--color-text-muted);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress {
+  display: flex;
+  gap: var(--space-12);
+  align-items: center;
+  height: 36px;
+}
+
+.stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+.stageName {
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-primary);
+}
+
+.num {
+  font: var(--font-numeric-13-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.updated {
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-muted);
+}
+
+/* Linha aberta: a borda inferior fecha a linha calma e a aberta (Figma 214:5153). */
+.expandedCell {
+  padding: 0;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.row[data-open="true"] {
+  background: transparent;
+}
