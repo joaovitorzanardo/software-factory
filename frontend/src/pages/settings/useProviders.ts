@@ -8,8 +8,14 @@ import type { Provider, ProviderConfig, ProviderId, ProvidersResponse } from "./
 export const PROVIDERS_POLL_MS = 30_000;
 
 type Mudanca = (c: ProviderConfig) => ProviderConfig;
-// Toast de sucesso e como desfazer, dada a config de antes. Sem ele, o sucesso é silencioso.
-type Sucesso = { message: string; desfazer: (prev: ProviderConfig) => Mudanca };
+// Campo que cada ação muda e que o Undo dela confere no servidor.
+type Campo = "failover" | "primary";
+// Toast de sucesso e o campo que o Undo volta. Sem ele, o sucesso é silencioso.
+type Sucesso = { message: string; campo: Campo };
+// Undo: config de antes da ação e a que o servidor gravou por ela.
+type Desfazer = { campo: Campo; prev: ProviderConfig; gravada: ProviderConfig };
+
+const UNDO_STALE = "Couldn't undo: settings changed since.";
 
 const outro = (id: ProviderId): ProviderId => (id === "claude" ? "codex" : "claude");
 
@@ -19,23 +25,14 @@ const mudarFailover =
   (on: boolean): Mudanca =>
   (c) => ({ ...c, fallback: c.fallback ?? outro(c.primary), failover: on });
 
-// Volta a ordem e mantém o failover atual; com ele ligado, o fallback é o outro provedor.
-const desfazerOrdem =
-  (prev: ProviderConfig): Mudanca =>
-  (c) => ({
-    primary: prev.primary,
-    fallback: c.failover ? outro(prev.primary) : prev.fallback,
-    failover: c.failover,
-  });
-
-// Volta o failover; o fallback só volta se a ordem não mudou no meio.
-const desfazerFailover =
-  (prev: ProviderConfig): Mudanca =>
-  (c) => ({
-    ...c,
-    failover: prev.failover,
-    fallback: c.primary === prev.primary ? prev.fallback : c.fallback,
-  });
+// Volta só o campo da ação sobre a config atual do servidor.
+function desfeita({ campo, prev }: Desfazer, atual: ProviderConfig): ProviderConfig {
+  if (campo === "failover") {
+    return { ...atual, failover: prev.failover, fallback: prev.failover ? (atual.fallback ?? outro(atual.primary)) : atual.fallback };
+  }
+  // Mantém o failover atual; com ele ligado, o fallback é o outro provedor.
+  return { primary: prev.primary, fallback: atual.failover ? outro(prev.primary) : prev.fallback, failover: atual.failover };
+}
 
 // Só config e papéis: os textos são da API e esperam a resposta do PUT.
 function comConfig(resposta: ProvidersResponse, config: ProviderConfig): ProvidersResponse {
@@ -97,31 +94,17 @@ export function useProviders(): {
     [authEpoch],
   );
 
-  const gravar = useCallback(
-    (mudanca: Mudanca, sucesso?: Sucesso) => {
-      const executar = async () => {
-        // `gravar` só enfileira com algo carregado, e o confirmado nunca volta a null.
-        const prev = confirmadoRef.current!.config;
-        const nova = mudanca(prev);
-        if (montado.current) setOtimista(nova);
+  // Põe um trabalho de gravação na fila; ao fim, libera a tela e recarrega.
+  // Também roda com a tela desmontada (o Undo vem de um toast que sobrevive a ela): sem setState aí.
+  const enfileirar = useCallback(
+    (trabalho: () => Promise<void>) => {
+      // Só enfileira com algo carregado, e o confirmado nunca volta a null.
+      if (confirmadoRef.current === null) return;
+      pendentes.current += 1;
+      if (montado.current) setSaving(true);
+      fila.current = fila.current.then(async () => {
         try {
-          const r = await apiSend<ProvidersResponse>("PUT", "/api/providers/config", nova);
-          confirmar(r!);
-          if (sucesso) {
-            show({
-              kind: "saved",
-              message: sucesso.message,
-              action: { label: "Undo", onClick: () => gravar(sucesso.desfazer(prev)) },
-            });
-          }
-        } catch (e) {
-          if (!(e instanceof UnauthorizedError)) {
-            show({
-              kind: "error",
-              message: "Couldn't save changes",
-              action: { label: "Retry", onClick: () => gravar(mudanca, sucesso) },
-            });
-          }
+          await trabalho();
         } finally {
           versao.current += 1;
           pendentes.current -= 1;
@@ -132,27 +115,70 @@ export function useProviders(): {
             reload();
           }
         }
-      };
-
-      if (confirmadoRef.current === null) return;
-      pendentes.current += 1;
-      if (montado.current) setSaving(true);
-      fila.current = fila.current.then(executar);
+      });
     },
-    [confirmar, reload, show],
+    [reload],
   );
 
-  const swapOrder = useCallback(
-    () => gravar(trocarOrdem, { message: "Fallback order changed", desfazer: desfazerOrdem }),
-    [gravar],
+  const salvar = useCallback(
+    async (nova: ProviderConfig): Promise<ProvidersResponse> => {
+      if (montado.current) setOtimista(nova);
+      const r = (await apiSend<ProvidersResponse>("PUT", "/api/providers/config", nova))!;
+      confirmar(r);
+      return r;
+    },
+    [confirmar],
   );
+
+  const falhou = useCallback(
+    (e: unknown, repetir: () => void) => {
+      if (e instanceof UnauthorizedError) return;
+      show({ kind: "error", message: "Couldn't save changes", action: { label: "Retry", onClick: repetir } });
+    },
+    [show],
+  );
+
+  // O Undo lê a config do servidor na vez dele e não usa nada guardado nesta instância.
+  const desfazer = useCallback(
+    function desfazerAgora(d: Desfazer) {
+      enfileirar(async () => {
+        try {
+          const atual = (await apiGet<ProvidersResponse>("/api/providers")).config;
+          if (atual[d.campo] !== d.gravada[d.campo]) {
+            show({ kind: "error", message: UNDO_STALE });
+            return;
+          }
+          await salvar(desfeita(d, atual));
+        } catch (e) {
+          falhou(e, () => desfazerAgora(d));
+        }
+      });
+    },
+    [enfileirar, falhou, salvar, show],
+  );
+
+  const gravar = useCallback(
+    function gravarAgora(mudanca: Mudanca, sucesso?: Sucesso) {
+      enfileirar(async () => {
+        const prev = confirmadoRef.current!.config;
+        try {
+          const r = await salvar(mudanca(prev));
+          if (sucesso) {
+            const d: Desfazer = { campo: sucesso.campo, prev, gravada: r.config };
+            show({ kind: "saved", message: sucesso.message, action: { label: "Undo", onClick: () => desfazer(d) } });
+          }
+        } catch (e) {
+          falhou(e, () => gravarAgora(mudanca, sucesso));
+        }
+      });
+    },
+    [desfazer, enfileirar, falhou, salvar, show],
+  );
+
+  const swapOrder = useCallback(() => gravar(trocarOrdem, { message: "Fallback order changed", campo: "primary" }), [gravar]);
 
   const setFailover = useCallback(
-    (on: boolean) =>
-      gravar(mudarFailover(on), {
-        message: on ? "Failover turned on" : "Failover turned off",
-        desfazer: desfazerFailover,
-      }),
+    (on: boolean) => gravar(mudarFailover(on), { message: on ? "Failover turned on" : "Failover turned off", campo: "failover" }),
     [gravar],
   );
 

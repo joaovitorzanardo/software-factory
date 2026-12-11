@@ -1,4 +1,4 @@
-import { act, fireEvent, renderHook, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { AuthProvider } from "../../auth/AuthContext";
 import { ToastProvider } from "../../components/Toast";
@@ -406,6 +406,81 @@ describe("useProviders: config", () => {
     await avancar(PROVIDERS_POLL_MS);
     await assentar();
     expect(hook.result.current.error).toBeNull();
+  });
+});
+
+describe("useProviders: undo reads the server", () => {
+  let atual: ReturnType<typeof useProviders>;
+  function Tela() {
+    atual = useProviders();
+    return null;
+  }
+
+  // O toast fica acima da tela, como no app: sai da tela e o toast continua.
+  async function montarTela(config: ProviderConfig = ORIGINAL) {
+    gravada = config;
+    const pagina = render(<Tela />, { wrapper: Wrapper });
+    await assentar();
+    expect(atual.data).not.toBeNull();
+    return { sair: () => pagina.rerender(<></>) };
+  }
+
+  it("an old Undo applies only its field over a newer config, with the screen gone", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const tela = await montarTela();
+    act(() => atual.setFailover(false));
+    await achar("Failover turned off");
+    tela.sair();
+    gravada = { primary: "codex", fallback: "claude", failover: false }; // gravado por fora
+    await clicar("Failover turned off", "Undo");
+    await assentar();
+    expect(puts().at(-1)).toEqual({ primary: "codex", fallback: "claude", failover: true });
+    expect(toasts()).toHaveLength(0);
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it.each([
+    ["failover", (c: ProviderConfig) => ({ ...c, failover: true })],
+    ["swap", (c: ProviderConfig) => ({ ...c, primary: "claude" as const, fallback: "codex" as const })],
+  ])("refuses when the %s changed since", async (acao, porFora) => {
+    const tela = await montarTela();
+    const mensagem = acao === "failover" ? "Failover turned off" : "Fallback order changed";
+    act(() => (acao === "failover" ? atual.setFailover(false) : atual.swapOrder()));
+    await achar(mensagem);
+    tela.sair();
+    gravada = porFora(gravada);
+    await clicar(mensagem, "Undo");
+    expect(puts()).toHaveLength(1);
+    const toast = (await achar("Couldn't undo: settings changed since.")).parentElement!;
+    expect(toast).toHaveAttribute("data-kind", "error");
+    expect(within(toast).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("a failed read offers Retry, which reads again", async () => {
+    await montarTela();
+    act(() => atual.setFailover(false));
+    await achar("Failover turned off");
+    const lidas = chamadas("GET", LISTA).length;
+    desviar("GET", LISTA, resposta(500));
+    await clicar("Failover turned off", "Undo");
+    expect(puts()).toHaveLength(1);
+    gravada = { ...gravada, primary: "codex", fallback: "claude" };
+    await clicar("Couldn't save changes", "Retry");
+    await assentar();
+    expect(chamadas("GET", LISTA).length).toBeGreaterThan(lidas + 1);
+    expect(puts().at(-1)).toEqual({ primary: "codex", fallback: "claude", failover: true });
+  });
+
+  it("a 401 on the read is silent", async () => {
+    await montarTela();
+    act(() => atual.setFailover(false));
+    await achar("Failover turned off");
+    desviar("GET", LISTA, resposta(401));
+    await clicar("Failover turned off", "Undo");
+    await assentar();
+    expect(puts()).toHaveLength(1);
+    expect(toasts()).toHaveLength(0);
   });
 });
 
