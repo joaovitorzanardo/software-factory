@@ -10,14 +10,14 @@ import { resumesLine } from "./providerTexts";
 import styles from "./SettingsPage.module.css";
 import type { Provider, ProviderId, ProvidersResponse } from "./types";
 import { useCodexSignIn } from "./useCodexSignIn";
-import { useProviders } from "./useProviders";
+import { useProviders, type SaveKeyError } from "./useProviders";
 
 // Cópia do que o diálogo mostra: o polling não troca o texto com ele aberto.
 type Desconexao = Pick<Provider, "id" | "label"> & { texto: string };
 
 // Tela AI providers (Figma 117:791), a única aba de Settings por enquanto.
 export function SettingsPage() {
-  const { data, error, reload, saving, swapOrder, setFailover, disconnect } = useProviders();
+  const { data, error, reload, saving, swapOrder, setFailover, disconnect, testing, testConnection, saveApiKey } = useProviders();
   const signin = useCodexSignIn(reload);
   const [desconexao, setDesconexao] = useState<Desconexao | null>(null);
   const [desconectando, setDesconectando] = useState(false);
@@ -60,6 +60,9 @@ export function SettingsPage() {
           <Providers
             data={data}
             busy={saving}
+            testing={testing}
+            onTest={testConnection}
+            onSaveKey={saveApiKey}
             cardsRef={cardsRef}
             onSwap={swapOrder}
             onToggle={setFailover}
@@ -111,6 +114,9 @@ export function SettingsPage() {
 type ProvidersProps = {
   data: ProvidersResponse;
   busy: boolean;
+  testing: ReadonlySet<ProviderId>;
+  onTest: (p: Provider) => void;
+  onSaveKey: (p: Provider, value: string) => Promise<SaveKeyError | null>;
   cardsRef: RefObject<Partial<Record<ProviderId, HTMLElement | null>>>;
   onSwap: () => void;
   onToggle: (on: boolean) => void;
@@ -119,7 +125,7 @@ type ProvidersProps = {
 };
 
 // Primário, conector e o outro provedor. O outro aparece mesmo sem ser fallback.
-function Providers({ data, busy, cardsRef, onSwap, onToggle, onDisconnect, onSignIn }: ProvidersProps) {
+function Providers({ data, busy, testing, onTest, onSaveKey, cardsRef, onSwap, onToggle, onDisconnect, onSignIn }: ProvidersProps) {
   const { config, tasks, connector, providers } = data;
   const now = new Date();
   const resumes = tasks.state === "paused" ? resumesLine(tasks.resumes_at, now) : null;
@@ -134,8 +140,11 @@ function Providers({ data, busy, cardsRef, onSwap, onToggle, onDisconnect, onSig
       }}
       provider={p}
       now={now}
+      testing={testing.has(p.id)}
+      onTest={onTest}
+      onSaveKey={onSaveKey}
       onDisconnect={onDisconnect}
-      onSignIn={onSignIn}
+      onSignIn={p.id === "codex" ? onSignIn : undefined}
     />
   );
 

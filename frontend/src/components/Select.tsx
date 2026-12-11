@@ -2,11 +2,14 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import styles from "./Select.module.css";
 import { useDismiss } from "./useDismiss";
 
-export type SelectOption = { value: string; label: string };
+export type SelectOption = { value: string; label: string; disabled?: boolean };
 
 type SelectProps = {
   label: string;
-  allLabel: string;
+  // Sem allLabel não há a opção "todas" (null); na variante filter ele é obrigatório por convenção.
+  allLabel?: string;
+  variant?: "filter" | "field";
+  disabled?: boolean;
   options: SelectOption[];
   value: string | null;
   onChange: (value: string | null) => void;
@@ -16,7 +19,7 @@ const TODAS = "__all";
 
 // Select "somente escolha" (APG select-only combobox): o foco fica no botão e a opção
 // ativa é apontada por aria-activedescendant. A primeira opção é sempre `allLabel` (null).
-export function Select({ label, allLabel, options, value, onChange }: SelectProps) {
+export function Select({ label, allLabel, variant = "filter", disabled = false, options, value, onChange }: SelectProps) {
   const base = useId();
   const raiz = useRef<HTMLDivElement>(null);
   const botao = useRef<HTMLButtonElement>(null);
@@ -25,10 +28,12 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
   // com a lista aberta, cai na primeira em vez de apontar para algo que não existe.
   const [chaveAtiva, setChaveAtiva] = useState(TODAS);
 
-  const itens: { value: string | null; label: string }[] = [{ value: null, label: allLabel }, ...options];
-  const selecionado = value === null ? 0 : itens.findIndex((o) => o.value === value);
+  const itens: { value: string | null; label: string; disabled?: boolean }[] =
+    allLabel === undefined ? options : [{ value: null, label: allLabel }, ...options];
+  // Sem opção "todas", value null não seleciona nada.
+  const selecionado = value === null ? (allLabel === undefined ? -1 : 0) : itens.findIndex((o) => o.value === value);
   // Valor fora das opções (ex.: URL compartilhada): mostra o valor cru, sem opção selecionada.
-  const textoValor = value === null ? allLabel : (itens[selecionado]?.label ?? value);
+  const textoValor = value === null ? (allLabel ?? "") : (itens[selecionado]?.label ?? value);
   const chaveDe = (i: number) => itens[i].value ?? TODAS;
   const ativo = Math.max(
     itens.findIndex((o) => (o.value ?? TODAS) === chaveAtiva),
@@ -36,8 +41,17 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
   );
   const idOpcao = (i: number) => `${base}-opcao-${i}`;
 
+  // Próximo índice habilitado na direção dada (-1/+1) a partir de `de`; se não houver, fica em `de`.
+  function vizinho(de: number, passo: 1 | -1) {
+    for (let i = de + passo; i >= 0 && i < itens.length; i += passo) if (!itens[i].disabled) return i;
+    return de;
+  }
+  const primeiro = () => (itens[0]?.disabled ? vizinho(0, 1) : 0);
+  const ultimo = () => (itens[itens.length - 1]?.disabled ? vizinho(itens.length - 1, -1) : itens.length - 1);
+
   function abrir() {
-    setChaveAtiva(chaveDe(Math.max(selecionado, 0)));
+    if (disabled || itens.length === 0) return;
+    setChaveAtiva(chaveDe(selecionado >= 0 && !itens[selecionado].disabled ? selecionado : primeiro()));
     setAberto(true);
   }
 
@@ -47,6 +61,7 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
   }
 
   function escolher(i: number) {
+    if (itens[i].disabled) return;
     onChange(itens[i].value);
     fechar(true);
   }
@@ -71,19 +86,19 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
     switch (ev.key) {
       case "ArrowDown":
         ev.preventDefault();
-        setChaveAtiva(chaveDe(Math.min(ativo + 1, itens.length - 1)));
+        setChaveAtiva(chaveDe(vizinho(ativo, 1)));
         break;
       case "ArrowUp":
         ev.preventDefault();
-        setChaveAtiva(chaveDe(Math.max(ativo - 1, 0)));
+        setChaveAtiva(chaveDe(vizinho(ativo, -1)));
         break;
       case "Home":
         ev.preventDefault();
-        setChaveAtiva(chaveDe(0));
+        setChaveAtiva(chaveDe(primeiro()));
         break;
       case "End":
         ev.preventDefault();
-        setChaveAtiva(chaveDe(itens.length - 1));
+        setChaveAtiva(chaveDe(ultimo()));
         break;
       case "Enter":
       case " ":
@@ -104,13 +119,19 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
   }
 
   return (
-    <div ref={raiz} className={styles.select}>
+    <div ref={raiz} className={styles.select} data-variant={variant}>
+      {variant === "field" && (
+        <span id={`${base}-rotulo`} className={styles.fieldLabel}>
+          {label}
+        </span>
+      )}
       <button
         ref={botao}
         type="button"
         role="combobox"
         className={styles.box}
         aria-haspopup="listbox"
+        disabled={disabled}
         aria-expanded={aberto}
         aria-controls={`${base}-lista`}
         aria-labelledby={`${base}-rotulo ${base}-valor`}
@@ -120,9 +141,11 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
         onKeyUp={aoSoltar}
         onBlur={() => setAberto(false)}
       >
-        <span id={`${base}-rotulo`} className={styles.label}>
-          {label}
-        </span>
+        {variant === "filter" && (
+          <span id={`${base}-rotulo`} className={styles.label}>
+            {label}
+          </span>
+        )}
         <span id={`${base}-valor`} className={styles.value}>
           {textoValor}
         </span>
@@ -139,6 +162,7 @@ export function Select({ label, allLabel, options, value, onChange }: SelectProp
               id={idOpcao(i)}
               role="option"
               aria-selected={i === selecionado}
+              aria-disabled={o.disabled || undefined}
               data-active={i === ativo || undefined}
               className={styles.option}
               onMouseEnter={() => setChaveAtiva(chaveDe(i))}

@@ -104,3 +104,57 @@
   outline: 1px solid var(--color-border-hover);
   outline-offset: -1px;
 }
+
+/* Variante "field" (Figma 117:1182): rótulo acima da caixa, caixa de 36px com fundo de controle
+   e ✓ verde antes da opção escolhida. */
+.select[data-variant="field"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  width: 100%;
+}
+
+.fieldLabel {
+  color: var(--color-text-primary);
+  font: var(--font-ui-12-medium);
+}
+
+.select[data-variant="field"] .box {
+  height: 36px;
+  background: var(--color-bg-control);
+}
+
+.select[data-variant="field"] .option {
+  position: relative;
+  padding-left: calc(var(--space-10) + 16px + var(--space-6));
+}
+
+.select[data-variant="field"] .option[aria-selected="true"] {
+  background: transparent;
+}
+
+.select[data-variant="field"] .option[data-active] {
+  background: var(--color-bg-row);
+}
+
+.select[data-variant="field"] .option[aria-selected="true"]::before {
+  position: absolute;
+  top: 50%;
+  left: var(--space-10);
+  width: 16px;
+  height: 16px;
+  content: "";
+  background: var(--color-status-success);
+  mask: url("./icons/status-check.svg") center / 16px 16px no-repeat;
+  transform: translateY(-50%);
+}
+
+.option[aria-disabled="true"] {
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.box:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

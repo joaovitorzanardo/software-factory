@@ -4,6 +4,7 @@ import { AuthProvider } from "../../auth/AuthContext";
 import { ToastProvider } from "../../components/Toast";
 import { provider, providersResponse } from "./fixtures";
 import type { ProviderConfig, ProvidersResponse } from "./types";
+import { UNREADABLE } from "./texts";
 import { PROVIDERS_POLL_MS, useProviders } from "./useProviders";
 
 const LISTA = "/api/providers";
@@ -533,5 +534,174 @@ describe("useProviders: disconnect", () => {
       await expect(hook.result.current.disconnect(claude)).resolves.toBe(false);
     });
     expect(screen.getByText("Couldn't disconnect Claude Code")).toBeInTheDocument();
+  });
+});
+
+describe("useProviders: test connection", () => {
+  const claude = provider("claude");
+  const TESTE = "/api/providers/claude/test";
+  const OK = { ok: true, auth_error: false, error_code: null, http_status: 200, tested_at: "2026-12-11T10:00:00Z" };
+
+  it("test ok shows a toast and reloads", async () => {
+    const hook = await montar();
+    desviar("POST", TESTE, resposta(200, OK));
+    await act(() => hook.result.current.testConnection(claude));
+    await assentar();
+    expect(chamadas("POST", TESTE)).toHaveLength(1);
+    expect(screen.getByText("Claude Code connection works").parentElement).toHaveAttribute("data-kind", "saved");
+    expect(chamadas("GET", LISTA)).toHaveLength(2);
+  });
+
+  it("test not ok reloads without a toast", async () => {
+    const hook = await montar();
+    desviar("POST", TESTE, resposta(200, { ...OK, ok: false, auth_error: true, http_status: 401 }));
+    await act(() => hook.result.current.testConnection(claude));
+    await assentar();
+    expect(toasts()).toHaveLength(0);
+    expect(chamadas("GET", LISTA)).toHaveLength(2);
+  });
+
+  it("marks the provider as testing until the answer", async () => {
+    const hook = await montar();
+    const p = pendente();
+    desviar("POST", TESTE, p.promessa);
+    let fim!: Promise<void>;
+    act(() => {
+      fim = hook.result.current.testConnection(claude);
+    });
+    expect(hook.result.current.testing.has("claude")).toBe(true);
+    // Segunda chamada em voo é ignorada.
+    await act(() => hook.result.current.testConnection(claude));
+    expect(chamadas("POST", TESTE)).toHaveLength(1);
+    await p.resolver(resposta(200, OK));
+    await act(() => fim);
+    expect(hook.result.current.testing.has("claude")).toBe(false);
+  });
+
+  it("keeps testing while a poll lands", async () => {
+    const hook = await montar();
+    const p = pendente();
+    desviar("POST", TESTE, p.promessa);
+    act(() => void hook.result.current.testConnection(claude));
+    await avancar(PROVIDERS_POLL_MS);
+    expect(chamadas("GET", LISTA).length).toBeGreaterThan(1);
+    expect(hook.result.current.testing.has("claude")).toBe(true);
+    await p.resolver(resposta(200, OK));
+    await assentar();
+    expect(hook.result.current.testing.has("claude")).toBe(false);
+  });
+
+  it("409 no_credential", async () => {
+    const hook = await montar();
+    desviar("POST", TESTE, resposta(409, { error: "no_credential", detail: "x" }));
+    await act(() => hook.result.current.testConnection(claude));
+    const toast = screen.getByText("Connect Claude Code before testing.").parentElement!;
+    expect(toast).toHaveAttribute("data-kind", "error");
+    expect(within(toast).queryByRole("button")).not.toBeInTheDocument();
+    expect(hook.result.current.testing.has("claude")).toBe(false);
+  });
+
+  it.each(["master_key_missing", "undecryptable"])("409 %s shows the unreadable text", async (code) => {
+    const hook = await montar();
+    desviar("POST", TESTE, resposta(409, { error: code, detail: "x" }));
+    await act(() => hook.result.current.testConnection(claude));
+    expect(screen.getByText(UNREADABLE)).toBeInTheDocument();
+  });
+
+  it("network error offers Retry", async () => {
+    const hook = await montar();
+    desviar("POST", TESTE, Promise.reject(new TypeError("rede")));
+    await act(() => hook.result.current.testConnection(claude));
+    await clicar("Couldn't test Claude Code", "Retry");
+    expect(chamadas("POST", TESTE)).toHaveLength(2);
+  });
+
+  it("401 is silent", async () => {
+    const hook = await montar();
+    desviar("POST", TESTE, resposta(401));
+    await act(() => hook.result.current.testConnection(claude));
+    expect(toasts()).toHaveLength(0);
+    expect(hook.result.current.testing.has("claude")).toBe(false);
+  });
+});
+
+describe("useProviders: save API key", () => {
+  const claude = provider("claude");
+  const TESTE = "/api/providers/claude/test";
+  const CHAVE = "sk-test-123456789";
+  const OK = { ok: true, auth_error: false, error_code: null, http_status: 200, tested_at: "2026-12-11T10:00:00Z" };
+  const semChave = () => {
+    for (const t of toasts()) expect(t.textContent).not.toContain(CHAVE);
+    for (const [path] of fetchMock.mock.calls) expect(path).not.toContain(CHAVE);
+  };
+
+  it("saves the key, then tests", async () => {
+    const hook = await montar();
+    desviar("PUT", CREDENCIAL, resposta(200, provider("claude", { auth_method: "api_key", mask: "••••a9F3" })));
+    desviar("POST", TESTE, resposta(200, OK));
+    let r: unknown;
+    await act(async () => {
+      r = await hook.result.current.saveApiKey(claude, CHAVE);
+    });
+    await assentar();
+    expect(r).toBeNull();
+    const [put] = chamadas("PUT", CREDENCIAL);
+    expect(JSON.parse(put.body as string)).toEqual({ kind: "api_key", value: CHAVE });
+    expect(screen.getByText("API key saved")).toBeInTheDocument();
+    expect(chamadas("POST", TESTE)).toHaveLength(1);
+    semChave();
+  });
+
+  it("reloads right after the PUT, before the test answers", async () => {
+    const hook = await montar();
+    const antes = chamadas("GET", LISTA).length;
+    const teste = pendente();
+    desviar("PUT", CREDENCIAL, resposta(200, provider("claude", { auth_method: "api_key", mask: "••••a9F3" })));
+    desviar("POST", TESTE, teste.promessa);
+    await act(async () => void (await hook.result.current.saveApiKey(claude, CHAVE)));
+    await assentar();
+    expect(chamadas("POST", TESTE)).toHaveLength(1);
+    expect(chamadas("GET", LISTA).length).toBeGreaterThan(antes);
+    await teste.resolver(resposta(200, OK));
+    await assentar();
+  });
+
+  it.each([
+    [422, "invalid"],
+    [409, "env_managed"],
+    [503, "no_master_key"],
+    [500, "failed"],
+  ])("save error %s", async (status, esperado) => {
+    const hook = await montar();
+    desviar("PUT", CREDENCIAL, resposta(status, { error: "x", detail: "y" }));
+    let r: unknown;
+    await act(async () => {
+      r = await hook.result.current.saveApiKey(claude, CHAVE);
+    });
+    expect(r).toBe(esperado);
+    expect(chamadas("POST", TESTE)).toHaveLength(0);
+    expect(toasts()).toHaveLength(0);
+    semChave();
+  });
+
+  it("401 returns failed without a toast", async () => {
+    const hook = await montar();
+    desviar("PUT", CREDENCIAL, resposta(401));
+    let r: unknown;
+    await act(async () => {
+      r = await hook.result.current.saveApiKey(claude, CHAVE);
+    });
+    expect(r).toBe("failed");
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("never puts the typed key in a toast when the test fails", async () => {
+    const hook = await montar();
+    desviar("PUT", CREDENCIAL, resposta(200, lista(ORIGINAL)));
+    desviar("POST", TESTE, Promise.reject(new TypeError("rede")));
+    await act(async () => void (await hook.result.current.saveApiKey(claude, CHAVE)));
+    await assentar();
+    expect(screen.getByText("Couldn't test Claude Code")).toBeInTheDocument();
+    semChave();
   });
 });
