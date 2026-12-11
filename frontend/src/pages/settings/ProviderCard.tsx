@@ -1,6 +1,7 @@
 import { useId, useState, type Ref } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
+import { UNREADABLE } from "./texts";
 import claudeIcon from "./icons/claude.svg";
 import codexIcon from "./icons/codex.svg";
 import styles from "./ProviderCard.module.css";
@@ -11,7 +12,6 @@ const ICONS = { claude: claudeIcon, codex: codexIcon };
 const LOGIN_LABEL = { claude: "Sign in with Claude", codex: "Sign in with ChatGPT" };
 const STATUS_LABEL = { connected: "Connected", disconnected: "Not connected", expired: "Sign-in expired", test_failed: "Error" };
 const ROLE_LABEL = { primary: "Primary", fallback: "Fallback" };
-const UNREADABLE = "The saved credential can't be read. Check FACTORY_CREDENTIALS_KEY on the server.";
 
 type Props = { provider: Provider; now: Date; onDisconnect: (p: Provider) => void; ref?: Ref<HTMLElement> };
 
