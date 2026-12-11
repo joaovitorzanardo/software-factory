@@ -320,7 +320,7 @@ describe("SettingsPage", () => {
   it("never shows secrets", async () => {
     rotas[`GET ${LISTA}`] = ok({
       providers: [
-        { ...provider("claude"), account: "joao@gmail.com", last_test: { tested_at: "2026-12-11T11:58:00Z", message: "segredo" } } as ReturnType<typeof provider>,
+        { ...provider("claude"), account: "joao@gmail.com", last_test: { tested_at: "2026-12-11T11:58:00Z", ok: true, error_code: null, http_status: null, message: "segredo" } } as ReturnType<typeof provider>,
         provider("codex"),
       ],
     });

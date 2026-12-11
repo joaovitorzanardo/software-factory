@@ -14,7 +14,10 @@ export type Provider = {
   expires_at: string | null;
   renewal: "auto" | "expires" | null;
   window: { utilization: number; resets_at: string } | null;
-  last_test: { tested_at: string } | null;
+  credential_source: "env" | "store" | null;
+  status_reason: "credential_expired" | "test_rejected" | "test_failed" | null;
+  expired_at: string | null;
+  last_test: { tested_at: string; ok: boolean; error_code: string | null; http_status: number | null } | null;
   error: string | null;
   disconnect_impact: { code: string; text: string } | null;
 };
@@ -24,3 +27,5 @@ export type ProvidersResponse = {
   connector: { title: string; detail: string; can_toggle: boolean };
   providers: Provider[];
 };
+// Resultado de POST /test (sem message, account nem plan: nada livre na tela).
+export type TestResult = { ok: boolean; auth_error: boolean; error_code: string | null; http_status: number | null; tested_at: string };
