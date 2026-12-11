@@ -1,0 +1,107 @@
+/* Frame "Project detail" (117:5210). O padding 28/32 e o gap de 20 entre seções vêm do main do AppLayout. */
+.corpo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 392px;
+  gap: var(--space-16);
+  align-items: start;
+}
+
+.lateral {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  min-width: 0;
+}
+
+.recentes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.titulo {
+  margin: 0;
+  font: var(--font-ui-16-semi-bold);
+  color: var(--color-text-primary);
+}
+
+.vazio {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-48) 0;
+}
+
+.botao {
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  padding: calc(var(--space-8) - 1px) calc(14px - 1px);
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  text-decoration: none;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+}
+
+.botao:hover {
+  background: var(--color-bg-raised);
+  border-color: var(--color-border-hover);
+}
+
+.botao:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.carregando {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-20);
+}
+
+.phTitulo {
+  margin: 0;
+  font: var(--font-ui-24-semi-bold);
+  color: var(--color-text-primary);
+}
+
+.phCabecalho {
+  height: 84px;
+  background: var(--color-bg-surface);
+  border-radius: var(--radius-lg);
+}
+
+.phCards {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-12);
+}
+
+.phCard {
+  height: 96px;
+  background: var(--color-bg-surface);
+  border-radius: var(--radius-lg);
+}
+
+.phPainel {
+  height: 200px;
+  background: var(--color-bg-surface);
+  border-radius: var(--radius-lg);
+}
+
+.rodape {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-16);
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.rodape a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.rodape a:hover {
+  color: var(--color-text-primary);
+}
