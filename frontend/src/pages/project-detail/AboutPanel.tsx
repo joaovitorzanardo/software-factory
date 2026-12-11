@@ -35,7 +35,7 @@ export function AboutPanel({ about, name, prefix }: { about: About; name: string
           </Fato>
           <Fato rotulo="Repository">{repo ? <Link href={repo}>{linkText(repo)}</Link> : "—"}</Fato>
           <Fato rotulo="Test command">
-            {about.test_command ? <span className={styles.mono}>{about.test_command}</span> : "—"}
+            {about.test_command ?? "—"}
           </Fato>
           <Fato rotulo="Labels that trigger">{about.labels.length > 0 ? about.labels.join(", ") : "—"}</Fato>
         </dl>

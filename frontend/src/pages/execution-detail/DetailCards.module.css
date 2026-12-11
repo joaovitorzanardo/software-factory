@@ -1,0 +1,7 @@
+/* Cinco colunas iguais (Figma 117:4563). */
+.row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-16);
+  align-items: start;
+}
