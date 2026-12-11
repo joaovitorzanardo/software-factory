@@ -6,6 +6,7 @@ import type { FlatSession } from "./detail";
 import { ProviderLabel } from "./ProviderLabel";
 import styles from "./SessionHeader.module.css";
 import type { SessionDetail, TreeSession } from "./types";
+import { useElapsed } from "./useExecutionDetail";
 
 const TRACO = "—";
 
@@ -67,9 +68,12 @@ function janela(s: TreeSession): string {
 export function SessionHeader({ entry, detail }: { entry: FlatSession; detail: SessionDetail | null }) {
   const s = entry.session;
   const doDetalhe = detail != null && detail.key === s.key ? detail : null;
-  const rodando = s.status === "running";
+  // `stale` só vem do detalhe da sessão; ele vale mais que o status da árvore.
+  const status = doDetalhe?.status ?? s.status;
+  const rodando = status === "running";
   const teste = s.kind === "run_tests";
-  const tag = tagDoStatus(s.status);
+  const tag = tagDoStatus(status);
+  const decorrido = useElapsed(s.duration_s, rodando);
 
   const linha1 = [
     STAGE_LABELS[entry.stage.stage],
@@ -79,7 +83,7 @@ export function SessionHeader({ entry, detail }: { entry: FlatSession; detail: S
     .filter(Boolean)
     .join(" · ");
 
-  const duracao = s.duration_s == null ? TRACO : formatDuration(s.duration_s);
+  const duracao = decorrido == null ? TRACO : formatDuration(decorrido);
   const modelo = doDetalhe?.model ?? s.model;
   const skills = doDetalhe?.skills ?? [];
   const modeloSkill = [modelo, ...skills].filter((x): x is string => !!x).join(" · ") || TRACO;
@@ -125,7 +129,7 @@ export function SessionHeader({ entry, detail }: { entry: FlatSession; detail: S
                 )}
               </span>
             </Campo>
-            <Campo rotulo="Model · skill">
+            <Campo rotulo={skills.length > 0 ? "Model · skill" : "Model"}>
               <span className={styles.mono}>{modeloSkill}</span>
             </Campo>
           </>
@@ -135,7 +139,7 @@ export function SessionHeader({ entry, detail }: { entry: FlatSession; detail: S
         </Campo>
         <Campo rotulo="Duration">
           {teste && rodando ? (
-            <span className={styles.runningText}>{formatElapsed(s.duration_s ?? 0)} · running</span>
+            <span className={`${styles.runningText} ${styles.mono}`}>{formatElapsed(decorrido ?? 0)} · running</span>
           ) : (
             duracao
           )}

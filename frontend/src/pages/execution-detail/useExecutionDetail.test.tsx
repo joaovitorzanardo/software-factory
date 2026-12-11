@@ -168,6 +168,33 @@ describe("useSessionDetail", () => {
   });
 });
 
+describe("useSessionDetail com erro", () => {
+  it("mantém o último dado da mesma key quando o polling falha", async () => {
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => (n++ === 0 ? resposta(SESSION_AI) : resposta({}, 500))));
+    const { result } = renderHook(() => useSessionDetail("k1", LIVE_POLL_MS), { wrapper });
+    await act(async () => {});
+    expect(result.current).toEqual(SESSION_AI);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+    });
+    expect(result.current).toEqual(SESSION_AI);
+  });
+
+  it("nunca mostra o dado de outra key após erro", async () => {
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => (n++ === 0 ? resposta(SESSION_AI) : resposta({}, 500))));
+    const { result, rerender } = renderHook(({ key }) => useSessionDetail(key, LIVE_POLL_MS), {
+      wrapper,
+      initialProps: { key: "k1" },
+    });
+    await act(async () => {});
+    rerender({ key: "k2" });
+    await act(async () => {});
+    expect(result.current).toBeNull();
+  });
+});
+
 describe("useElapsed", () => {
   it("adds the elapsed time while running and resets when seconds changes", async () => {
     const { result, rerender } = renderHook(({ s, r }) => useElapsed(s, r), {

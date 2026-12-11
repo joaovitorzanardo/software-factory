@@ -80,7 +80,9 @@
 
 .attempt:hover,
 .session:hover { background: var(--color-bg-row); }
-.session[aria-current="true"] { background: var(--color-bg-row); }
+/* Borda transparente reserva o espaço da borda da sessão selecionada. */
+.session { border: 1px solid transparent; }
+.session[aria-current="true"] { background: var(--color-bg-row); border: 1px solid var(--color-border-divider); }
 
 .chevron { flex: none; width: 10px; color: var(--color-text-muted); font: var(--font-ui-12-regular); }
 .attemptName { font: var(--font-ui-12-regular); color: var(--color-text-secondary); }

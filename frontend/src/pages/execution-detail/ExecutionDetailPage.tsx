@@ -13,11 +13,11 @@ import { SessionHeader } from "./SessionHeader";
 import { IDLE_POLL_MS, LIVE_POLL_MS, useExecutionDetail, useSessionDetail } from "./useExecutionDetail";
 
 // Esqueleto com a forma da tela: cabeçalho, cinco cards, stepper e a grade.
-function Skeleton({ ref }: { ref: string }) {
+function Skeleton({ issueRef }: { issueRef: string }) {
   const b = styles.block;
   return (
     <div className={styles.page} aria-busy="true" role="status" aria-label="Loading execution">
-      <h1 className={styles.srOnly}>{ref}</h1>
+      <h1 className={styles.srOnly}>{issueRef}</h1>
       <div className={`${b} ${styles.skHeader}`} />
       <div className={styles.skCards}>
         {[0, 1, 2, 3, 4].map((i) => (
@@ -75,7 +75,7 @@ export function ExecutionDetailPage() {
     return (
       <div className={styles.page}>
         {falha}
-        {!failed && <Skeleton ref={ref} />}
+        {!failed && <Skeleton issueRef={ref} />}
       </div>
     );
   }
@@ -84,7 +84,7 @@ export function ExecutionDetailPage() {
   const onSelect = (key: string) => {
     const next = new URLSearchParams(params);
     next.set("session", key);
-    setParams(next);
+    setParams(next, { state: location.state });
   };
 
   return (

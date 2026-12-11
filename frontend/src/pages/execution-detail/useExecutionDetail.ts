@@ -66,8 +66,8 @@ export function useSessionDetail(key: string | null, intervalMs: number): Sessio
     intervalMs,
     [key, authEpoch],
   );
-  // Com erro da carga atual não dá para saber se `data` ainda vale: mostra null.
-  if (key == null || error != null) return null;
+  // Em erro transitório mantém o último dado da MESMA key; nunca o de outra.
+  if (key == null) return null;
   return data?.key === key ? data.session : null;
 }
 

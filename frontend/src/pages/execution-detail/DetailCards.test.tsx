@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DetailCards } from "./DetailCards";
 import { DETAIL } from "./fixtures";
@@ -23,6 +23,19 @@ describe("DetailCards", () => {
     expect(within(card("5-hour window")).getByText("1%")).toBeInTheDocument();
     expect(within(card("Fix attempts")).getByText("3 of 5")).toBeInTheDocument();
     expect(within(card("Fix attempts")).getByText("Asks you in Linear after 5")).toBeInTheDocument();
+  });
+
+  it("Total time não anda enquanto a issue só está na fila", () => {
+    const data: ExecutionDetailResponse = structuredClone(DETAIL);
+    data.header.state = "queued";
+    data.header.steps = data.header.steps.map((s) => ({ ...s, status: "not_started" }));
+    data.runs = [];
+    render(<DetailCards data={data} selectedKey={null} />);
+    const antes = within(card("Total time")).getByText(/^\d+m \d+s$/).textContent;
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(within(card("Total time")).getByText(antes!)).toBeInTheDocument();
   });
 
   it("troca o card da janela por API key quando a sessão paga por token", () => {

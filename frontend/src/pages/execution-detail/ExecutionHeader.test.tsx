@@ -44,6 +44,13 @@ describe("ExecutionHeader", () => {
     expect(temporal).toHaveAttribute("target", "_blank");
   });
 
+  it("omite Started quando started_at é null", () => {
+    renderiza({ ...base, started_at: null });
+    const meta = screen.getByTestId("header-meta");
+    expect(meta).not.toHaveTextContent("Started");
+    expect(meta).toHaveTextContent("Commerce · Bug · Running for");
+  });
+
   it("mostra a linha de meta", () => {
     renderiza(base);
     const meta = screen.getByTestId("header-meta");

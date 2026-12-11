@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flattenSessions } from "./detail";
 import { DETAIL, SESSION_AI, SESSION_TESTS } from "./fixtures";
 import { SessionHeader } from "./SessionHeader";
@@ -53,14 +53,14 @@ describe("SessionHeader", () => {
 
   it("ignora o detalhe de outra sessão", () => {
     render(<SessionHeader entry={entrada("s-impl-3b")} detail={SESSION_AI} />);
-    expect(valor("Model · skill")).toHaveTextContent(/^claude-opus-5-5$/);
+    expect(valor("Model")).toHaveTextContent(/^claude-opus-5-5$/);
     expect(valor("Result")).toHaveTextContent(/^—$/);
   });
 
   it("sem model nem skills mostra traço", () => {
     const sem = { ...entrada("s-impl-3b"), session: { ...entrada("s-impl-3b").session, model: null } };
     render(<SessionHeader entry={sem} detail={null} />);
-    expect(valor("Model · skill")).toHaveTextContent(/^—$/);
+    expect(valor("Model")).toHaveTextContent(/^—$/);
   });
 
   it("mostra a sessão de testes rodando com o timer ao vivo", () => {
@@ -74,6 +74,45 @@ describe("SessionHeader", () => {
     expect(valor("Result")).toHaveTextContent("Running");
     expect(valor("Duration")).toHaveTextContent("0:31 · running");
     expect(screen.getAllByText("0:31").length).toBeGreaterThan(0);
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it("o Duration de testes rodando acompanha o relógio", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    render(<SessionHeader entry={entrada("s-impl-3c")} detail={SESSION_TESTS} />);
+    expect(valor("Duration")).toHaveTextContent("0:31 · running");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(valor("Duration")).toHaveTextContent("0:34 · running");
+  });
+
+  it("o Duration de IA rodando acompanha o relógio", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const base = entrada("s-impl-3a");
+    const entry = { ...base, session: { ...base.session, status: "running", duration_s: 41 } };
+    render(<SessionHeader entry={entry} detail={null} />);
+    expect(valor("Duration")).toHaveTextContent("41s");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(valor("Duration")).toHaveTextContent("44s");
+  });
+
+  it("status stale do detalhe troca o timer pela tag", () => {
+    const base = entrada("s-impl-3c");
+    const detail: SessionDetail = { ...SESSION_TESTS, status: "stale" };
+    render(<SessionHeader entry={base} detail={detail} />);
+    expect(screen.getByText("No recent output")).toBeInTheDocument();
+    expect(screen.queryByText("0:31", { selector: "span" })).toBeNull();
+    expect(screen.queryByText(/· running$/)).toBeNull();
+  });
+
+  it("sem model nem skills o rótulo é só Model quando não há skills", () => {
+    render(<SessionHeader entry={entrada("s-impl-3b")} detail={null} />);
+    expect(screen.getByText("Model")).toBeInTheDocument();
+    expect(screen.queryByText("Model · skill")).toBeNull();
   });
 
   function testes(over: Partial<TreeSession>) {

@@ -128,6 +128,14 @@ describe("ExecutionDetailPage", () => {
     expect(await screen.findByRole("link", { name: /All issues/ })).toHaveAttribute("href", "/executions");
   });
 
+  it("selecionar uma sessão preserva o state.from do link de volta", async () => {
+    montar({ pathname: "/executions/COM-89", state: { from: "/executions?state=running" } });
+    await screen.findByText(/None · test command/);
+    await userEvent.click(screen.getByRole("button", { name: /analyze_failure/ }));
+    expect(screen.getByTestId("sonda")).toHaveTextContent(`session=${KEY_ANALYZE}`);
+    expect(screen.getByRole("link", { name: /All issues/ })).toHaveAttribute("href", "/executions?state=running");
+  });
+
   it("keeps data and shows Retry when polling fails", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     montar();

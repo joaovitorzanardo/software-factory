@@ -1,7 +1,7 @@
 import { KpiCard } from "../../components/KpiCard";
 import { formatCost, formatDuration, formatTokens } from "../../components/format";
 import styles from "./DetailCards.module.css";
-import { formatShare, formatStarted, isLive, providerName, windowCard } from "./detail";
+import { formatShare, formatStarted, isClockRunning, providerName, windowCard } from "./detail";
 import type { ExecutionDetailResponse } from "./types";
 import { useElapsed } from "./useExecutionDetail";
 
@@ -16,7 +16,7 @@ function sessionsDetail(porProvedor: Record<string, number>): string | undefined
 // Cinco cards do topo do detalhe (Figma 117:4563); a regra de cada número vem da API.
 export function DetailCards({ data, selectedKey }: { data: ExecutionDetailResponse; selectedKey: string | null }) {
   const { cards, header, runs } = data;
-  const decorrido = useElapsed(cards.total_time_s, isLive(data));
+  const decorrido = useElapsed(cards.total_time_s, isClockRunning(data));
   const c = (n: number) => formatTokens(n, "compact");
   const t = cards.tokens;
   const partesTokens = [`${c(t.in)} in`, `${c(t.output)} out`];

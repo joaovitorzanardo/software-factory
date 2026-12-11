@@ -61,6 +61,7 @@ describe("tokensLine", () => {
   it("resume tokens", () => {
     expect(tokensLine(tokens({ total: 8900, in: 6100, output: 2800 }))).toBe("8.9K · 6.1K in · 2.8K out");
     expect(tokensLine(null)).toBe("—");
+    expect(tokensLine(tokens({ total: 0, in: 0, output: 0 }))).toBe("—");
   });
 });
 

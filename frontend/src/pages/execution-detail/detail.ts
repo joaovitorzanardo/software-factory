@@ -56,7 +56,7 @@ export function formatShare(share: number | null, sign = false): string {
 }
 
 export function tokensLine(t: TokensBlock | null): string {
-  if (!t) return TRACO;
+  if (!t || t.total === 0) return TRACO;
   const c = (n: number) => formatTokens(n, "compact");
   return `${c(t.total)} · ${c(t.in)} in · ${c(t.output)} out`;
 }
@@ -138,6 +138,14 @@ export function windowCard(cards: DetailCardsData, runs: TreeStage[], selectedKe
     };
   }
   return { label: "5-hour window", value: TRACO, detail: "No window data" };
+}
+
+// Relógio do Total time: o backend congela total_time_s em `queued`, então só conta com algo rodando.
+export function isClockRunning(data: ExecutionDetailResponse): boolean {
+  const { state, steps } = data.header;
+  if (state === "running" || state === "waiting") return true;
+  if (steps.some((s) => s.status === "running")) return true;
+  return data.runs.some((st) => st.attempts.some((a) => a.status === "running"));
 }
 
 const ESTADOS_VIVOS = new Set(["running", "waiting", "queued"]);

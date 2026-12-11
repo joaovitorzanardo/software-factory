@@ -17,7 +17,7 @@ export function ExecutionHeader({ header, backTo }: { header: ExecutionHeaderDat
   const meta: string[] = [
     header.project?.name,
     header.type,
-    `Started ${formatStarted(header.started_at)}`,
+    header.started_at ? `Started ${formatStarted(header.started_at)}` : null,
     decorrido != null ? `Running for ${formatDuration(decorrido)}` : null,
     comTentativa ? `attempt ${header.attempt} of ${header.attempt_limit} (asks you in Linear after ${header.attempt_limit})` : null,
   ].filter((item): item is string => item != null && item !== "");
