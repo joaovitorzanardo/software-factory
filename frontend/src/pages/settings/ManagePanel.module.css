@@ -101,6 +101,21 @@
   color: var(--color-text-secondary);
 }
 
+/* Ícone ⓘ decorativo antes da linha da variável de ambiente (Figma 117:1045). */
+.env {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.infoIcon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background-color: var(--color-text-muted);
+  mask: url("./icons/info.svg") center / 12px 12px no-repeat;
+}
+
 .actions {
   display: flex;
   gap: var(--space-8);

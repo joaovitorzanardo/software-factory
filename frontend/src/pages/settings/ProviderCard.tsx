@@ -48,7 +48,7 @@ export function ProviderCard({ provider: p, now, testing, onTest, onSaveKey, onD
           <div className={styles.head}>
             <h3 className={styles.name}>{p.label}</h3>
             {p.role && <span className={styles.role}>{ROLE_LABEL[p.role]}</span>}
-            <span className={styles.status} data-status={p.status}>
+            <span className={styles.status} data-status={p.status} data-tone={p.status === "expired" && p.status_reason === "test_rejected" ? "danger" : undefined}>
               <span className={styles.statusDot} aria-hidden="true" />
               {statusLabel(p)}
             </span>

@@ -122,8 +122,10 @@ export function ManagePanel({ provider: p, testing, editingKey, onEditKey, onTes
             </div>
           </div>
         </div>
-        <p className={styles.env}>{`${origem} Remove it from .env to manage it here.`}</p>
-        <p className={styles.note}>{ENV_NOTE}</p>
+        <p className={styles.env}>
+          <span className={styles.infoIcon} aria-hidden="true" />
+          {`${origem} Remove it from .env to manage it here.`}
+        </p>
         <div className={styles.actions}>
           {testar}
           <Button disabled>{p.auth_method === "api_key" ? "Replace key" : "Reconnect"}</Button>
@@ -131,6 +133,7 @@ export function ManagePanel({ provider: p, testing, editingKey, onEditKey, onTes
             Disconnect
           </Button>
         </div>
+        <p className={styles.note}>{ENV_NOTE}</p>
       </div>
     );
   }

@@ -93,6 +93,7 @@
   background: var(--color-status-attention-bg);
 }
 
+.status[data-tone="danger"],
 .status[data-status="test_failed"] {
   color: var(--color-status-danger);
   background: var(--color-status-danger-bg);

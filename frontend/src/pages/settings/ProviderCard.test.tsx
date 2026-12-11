@@ -164,6 +164,7 @@ describe("ProviderCard", () => {
   it("rejected badge says Error", () => {
     renderCard(provider("claude", { status: "expired", status_reason: "test_rejected", last_test: { tested_at: "2026-12-11T11:58:00Z", ok: false, error_code: "rejected", http_status: 401 } }));
     expect(screen.getByText("Error", { selector: "[class*=status]" })).toBeInTheDocument();
+    expect(screen.getByText("Error", { selector: "[class*=status]" })).toHaveAttribute("data-tone", "danger");
     expect(screen.queryByText("Sign-in expired")).not.toBeInTheDocument();
   });
 });
