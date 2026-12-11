@@ -1,0 +1,93 @@
+/* Linhas do Figma 117:5256: gap 12, padding 12/16, divisor entre linhas (sem divisor na última). */
+.lista {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 calc(var(--space-8) * -1);
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  border-bottom: 1px solid var(--color-border-divider);
+}
+
+.item:last-child {
+  border-bottom: 0;
+}
+
+.linha {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-16);
+  color: inherit;
+  text-decoration: none;
+}
+
+a.linha:hover {
+  background: var(--color-bg-row);
+}
+
+.posicao {
+  width: 14px;
+  flex: none;
+  font: var(--font-ui-12-semi-bold);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.chave {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 66px;
+  padding: var(--space-4) var(--space-8);
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  background: var(--color-bg-badge);
+  border-radius: var(--radius-sm);
+}
+
+.texto {
+  display: flex;
+  flex: 1 0 0;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.titulo {
+  overflow: hidden;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  overflow: hidden;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.verTodas {
+  flex: none;
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-primary);
+  text-decoration: none;
+}
+
+.verTodas:hover {
+  text-decoration: underline;
+}
+
+.vazio {
+  margin: 0;
+  padding: var(--space-12) 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}

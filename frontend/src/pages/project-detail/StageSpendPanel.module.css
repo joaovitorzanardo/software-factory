@@ -1,0 +1,38 @@
+/* Figma 117:5281: rótulos em cima, trilho de 6px com fundo brand-selected e preenchimento arredondado. */
+.etapa {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  width: 100%;
+}
+
+.rotulos {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-12);
+  font: var(--font-ui-12-regular);
+}
+
+.nome {
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.valores {
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.trilho {
+  height: 6px;
+  overflow: hidden;
+  background: var(--color-brand-selected);
+  border-radius: 3px;
+}
+
+.barra {
+  height: 6px;
+  border-radius: 3px;
+}
