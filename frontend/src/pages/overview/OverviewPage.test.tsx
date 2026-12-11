@@ -93,6 +93,9 @@ describe("OverviewPage", () => {
     }
     expect(screen.getByRole("link", { name: "View all issues →" })).toHaveAttribute("href", "/executions");
     expect(screen.queryByText(/Illustrative data/)).toBeNull();
+    expect(screen.getAllByText("Active issues")).toHaveLength(2);
+    expect(screen.getByText("Merged this week")).toBeInTheDocument();
+    expect(screen.getByText("Est. cost (7d)")).toBeInTheDocument();
   });
   it("question near timeout is urgent", async () => {
     montar();
@@ -221,8 +224,7 @@ describe("OverviewPage", () => {
     overview = () => resposta(401);
     health = () => resposta(401);
     montar();
-    await waitFor(() => expect(chamadas("/api/overview")).toBeGreaterThan(0));
-    await act(async () => {});
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Loading overview" })).toBeNull());
     expect(screen.queryByText("Can't load the overview")).toBeNull();
     expect(screen.queryByRole("status", { name: "Loading overview" })).toBeNull();
   });

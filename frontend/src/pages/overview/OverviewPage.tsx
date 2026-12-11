@@ -123,7 +123,7 @@ export function OverviewPage() {
           )}
           <KpiCard label="Merged this week" value={String(cards.merges.current)} {...countDelta(cards.merges.current, cards.merges.previous)} />
           <KpiCard
-            label="Cost this week"
+            label="Est. cost (7d)"
             value={cards.cost.current.cost_usd == null ? null : formatCost(cards.cost.current.cost_usd)}
             {...costDelta(cards.cost.current.cost_usd, cards.cost.previous.cost_usd)}
           />
