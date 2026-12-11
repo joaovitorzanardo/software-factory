@@ -1,0 +1,21 @@
+/* Título só para leitor de tela: o Figma não tem título no conteúdo. Absoluto, para não gerar gap no .content. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.cards {
+  display: flex;
+  gap: var(--space-16);
+}
+
+.centered {
+  display: flex;
+  justify-content: center;
+}

@@ -39,4 +39,13 @@ describe("Button", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
   });
+
+  it("external link without arrow", () => {
+    render(
+      <ExternalLinkButton href="https://x.test" arrow={false}>
+        Read setup guide
+      </ExternalLinkButton>,
+    );
+    expect(screen.getByRole("link").textContent).toBe("Read setup guide");
+  });
 });

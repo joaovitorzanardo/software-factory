@@ -7,19 +7,15 @@ const HEALTH = {
   workspace: { projects: 1, new: false },
 };
 
+const HEADER = { window: null, needs_you_count: 0, linear_url: null };
+
 beforeEach(() => {
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify(
-            path === "/api/health" ? HEALTH : { window: null, needs_you_count: 0, linear_url: null },
-          ),
-          { status: 200 },
-        ),
-      ),
-    ),
+    vi.fn((path: string) => {
+      const corpo = path === "/api/health" ? HEALTH : path === "/api/header" ? HEADER : null;
+      return Promise.resolve(new Response(corpo ? JSON.stringify(corpo) : null, { status: corpo ? 200 : 404 }));
+    }),
   );
 });
 
