@@ -68,6 +68,7 @@ describe("estados", () => {
     expect(webhookNotice(saude("ok", false), comPergunta)).toBe("alert");
     expect(webhookNotice(saude("ok", false), visao({ active: [{} as OverviewResponse["active"][number]] }))).toBe("alert");
     expect(webhookNotice(saude("unreachable", false), visao())).toBe("none");
+    expect(webhookNotice(saude("ok", false), visao({ temporal_available: false }))).toBe("none");
     expect(webhookNotice(null, visao())).toBe("none");
     expect(webhookNotice(saude("ok", false), null)).toBe("none");
   });

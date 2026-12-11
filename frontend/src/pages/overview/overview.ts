@@ -9,14 +9,12 @@ const DIA = 24 * HORA;
 
 // Tempo decorrido: dias com horas (a hora zerada some), depois só horas, depois só minutos.
 function decorrido(ms: number): string {
-  if (ms < MIN) return "<1m";
   if (ms >= DIA) {
     const d = Math.floor(ms / DIA);
     const h = Math.floor((ms % DIA) / HORA);
     return h > 0 ? `${d}d ${h}h` : `${d}d`;
   }
-  if (ms >= HORA) return `${Math.floor(ms / HORA)}h`;
-  return `${Math.floor(ms / MIN)}m`;
+  return restante(ms);
 }
 
 // Tempo restante: uma unidade só, arredondada para baixo.
@@ -67,6 +65,6 @@ export type WebhookNotice = "none" | "alert" | "empty";
 // Sem webhook recente só importa com o Temporal de pé; com trabalho em andamento vira alerta, sem ele só estado vazio.
 export function webhookNotice(health: HealthResponse | null, overview: OverviewResponse | null): WebhookNotice {
   if (!health || !overview) return "none";
-  if (health.temporal !== "ok" || health.linear_webhook.recent) return "none";
+  if (temporalDown(health, overview) || health.linear_webhook.recent) return "none";
   return overview.needs_you.length > 0 || overview.active.length > 0 ? "alert" : "empty";
 }
