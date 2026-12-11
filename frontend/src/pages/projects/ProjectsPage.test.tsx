@@ -156,7 +156,7 @@ describe("ProjectsPage", () => {
     renderPage();
     await screen.findAllByRole("article");
     expect(nomes()).toEqual(["Atlas", "Commerce", "Infrastructure"]);
-    await userEvent.click(screen.getByRole("button", { name: "Sort by: Token usage" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sort by: Token usage ↓" }));
     expect(nomes()).toEqual(["Infrastructure", "Commerce", "Atlas"]);
     expect(url()).toContain("sort=asc");
     await userEvent.click(screen.getByRole("button", { name: "Sort by: Token usage ↑" }));
@@ -224,6 +224,19 @@ describe("ProjectsPage", () => {
     expect(await screen.findByText("Couldn't load projects")).toBeInTheDocument();
     expect(screen.queryAllByRole("article")).toHaveLength(0);
     expect(screen.queryByText("Couldn't refresh projects")).toBeNull();
+  });
+
+  it("does not show the old filter's cards when the new filter gets a 401", async () => {
+    renderPage();
+    await screen.findAllByRole("article");
+    fetchMock.mockImplementation(() => Promise.resolve(json(401)));
+    await userEvent.click(screen.getByRole("combobox", { name: /Type/ }));
+    await userEvent.click(screen.getByRole("option", { name: "Bug" }));
+    await waitFor(() => expect(chamadas()).toContain("/api/projects?type=Bug&period=14d"));
+    await act(async () => {});
+    expect(screen.queryAllByRole("article")).toHaveLength(0);
+    expect(screen.queryByText("Couldn't load projects")).toBeNull();
+    expect(screen.queryByText(/projects$/)).toBeNull();
   });
 
   it("keeps the old cards busy, without empty states, while a new filter loads", async () => {

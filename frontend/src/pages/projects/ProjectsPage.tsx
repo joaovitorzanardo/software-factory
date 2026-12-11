@@ -76,7 +76,7 @@ export function ProjectsPage() {
   // Dados do filtro anterior sem nada a mostrar: não vale o vazio do filtro novo.
   const carregando = !sessaoExpirada && !falhou && (data === null || (!dadosAtuais && visiveis.length === 0));
   // Falha do filtro atual sem dados dele: nada de cards do filtro anterior.
-  const semDados = falhou && !dadosAtuais;
+  const semDados = falha !== null && !dadosAtuais;
   const agora = new Date();
 
   const retry = (
@@ -139,7 +139,7 @@ export function ProjectsPage() {
           <h2 className={styles.contagem}>{`${visiveis.length} ${visiveis.length === 1 ? "project" : "projects"}`}</h2>
           <span className={styles.resumo}>Usage and runs · {periodLabel(filters.period)}</span>
           <button type="button" className={styles.ordenar} onClick={toggleSort}>
-            {ascending ? "Sort by: Token usage ↑" : "Sort by: Token usage"}
+            {ascending ? "Sort by: Token usage ↑" : "Sort by: Token usage ↓"}
           </button>
         </div>
       )}
