@@ -7,7 +7,7 @@ import type { UsageIssue, UsageIssuesResponse } from "./types";
 import styles from "./IssueCostTable.module.css";
 
 const COLUNAS = ["Issue", "Cost by stage", "Cost", "Sessions", "Rounds", "Fixes", "Questions", "What drove the cost"];
-const NUMERICAS = new Set([3, 4, 5, 6]);
+const NUMERICAS = new Set([2, 3, 4, 5, 6]);
 
 function Linha({ issue, escala }: { issue: UsageIssue; escala: number }) {
   const navigate = useNavigate();
@@ -15,10 +15,10 @@ function Linha({ issue, escala }: { issue: UsageIssue; escala: number }) {
   return (
     <tr className={styles.row} onClick={() => navigate(destino)}>
       <td className={styles.cell}>
-        <Link to={destino} className={styles.id} onClick={(e) => e.stopPropagation()}>
-          {issue.identifier}
+        <Link to={destino} className={styles.link} onClick={(e) => e.stopPropagation()}>
+          <span className={styles.id}>{issue.identifier}</span>
+          {issue.title && <span className={styles.title}>{issue.title}</span>}
         </Link>
-        {issue.title && <span className={styles.title}>{issue.title}</span>}
       </td>
       <td className={styles.cell}>
         <div className={styles.track}>
@@ -69,7 +69,7 @@ export function IssueCostTable({ data, periodLabel }: { data: UsageIssuesRespons
           <thead>
             <tr>
               {COLUNAS.map((c, i) => (
-                <th key={c} scope="col" className={`${styles.th} ${NUMERICAS.has(i) ? styles.num : ""}`}>
+                <th key={c} scope="col" className={`${styles.th} ${NUMERICAS.has(i) ? styles.thNum : ""}`}>
                   {c}
                 </th>
               ))}

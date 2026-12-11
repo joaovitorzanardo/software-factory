@@ -95,6 +95,10 @@
   background: var(--color-bg-control);
 }
 
+.thNum {
+  text-align: right;
+}
+
 .num {
   font: var(--font-numeric-13-medium);
   font-variant-numeric: tabular-nums;
@@ -102,15 +106,15 @@
   text-align: right;
 }
 
+.link {
+  display: block;
+  text-decoration: none;
+}
+
 .id {
   display: block;
   font: var(--font-mono-12-regular);
   color: var(--color-text-muted);
-  text-decoration: none;
-}
-
-.id:hover {
-  color: var(--color-text-primary);
 }
 
 .title {

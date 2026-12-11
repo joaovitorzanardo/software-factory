@@ -82,9 +82,14 @@ describe("IssueCostTable", () => {
 
   it("opens the execution from the identifier link without navigating twice", async () => {
     renderiza();
-    await userEvent.click(screen.getByRole("link", { name: "ATL-142" }));
+    await userEvent.click(screen.getByRole("link", { name: /ATL-142/ }));
     expect(screen.getByTestId("caminho")).toHaveTextContent("/executions/ATL-142");
     expect(screen.getByTestId("paginas")).toHaveTextContent("2");
+  });
+
+  it("puts identifier and title in one link", () => {
+    renderiza();
+    expect(screen.getByRole("link", { name: "ATL-142 Add workspace permissions" })).toHaveAttribute("href", "/executions/ATL-142");
   });
 
   it("handles an issue without title, cost or drivers", () => {
@@ -106,6 +111,7 @@ describe("IssueCostTable", () => {
       ],
     });
     const tr = linha("ATL-142");
+    expect(within(tr).getByRole("link", { name: "ATL-142" })).toBeInTheDocument();
     expect(within(tr).getByText("—")).toBeInTheDocument();
     expect(tr.textContent).not.toMatch(/NaN|null/);
     expect(within(tr).getByRole("img")).toHaveStyle({ width: "0%" });
