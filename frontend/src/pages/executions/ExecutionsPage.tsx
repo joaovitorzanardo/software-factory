@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { apiGet, UnauthorizedError } from "../../api/client";
 import { usePolling } from "../../api/usePolling";
@@ -48,26 +48,36 @@ export function ExecutionsPage() {
   const [openId, setOpenId] = useState<string | null>(null);
   const key = apiQuery;
 
-  // Sem dados ainda, assume issue rodando (30 s); só a página sem nenhuma ativa relaxa para 5 min.
+  // O intervalo do usePolling é fixo em 30 s: mudar o intervalo refaz o efeito e dispara uma carga
+  // imediata (e aborta a em voo). A cadência de 5 min sem issue ativa vem de pular os ticks:
+  // enquanto a última carga da mesma query é recente e a página não tem linha ativa, devolve-se o
+  // resultado guardado. Troca de query/sessão, erro e Retry sempre buscam.
   // /api/executions consulta o Temporal e o usePolling aborta a chamada anterior: não vai abaixo de 30 s.
-  const [ativa, setAtiva] = useState(true);
+  const ativaRef = useRef(true);
+  const ultima = useRef<{ chave: string; em: number; valor: { key: string; body: ExecutionsResponse } } | null>(null);
+  const chave = `${key}|${authEpoch}`;
 
   const { data, error, reload } = usePolling(
     async (signal) => {
+      const guardada = ultima.current;
+      if (guardada && guardada.chave === chave && !ativaRef.current && Date.now() - guardada.em < IDLE_POLL_MS - 1000) {
+        return guardada.valor;
+      }
       try {
         const body = await apiGet<ExecutionsResponse>(`/api/executions?${key}`, signal);
-        return { key, body };
+        const valor = { key, body };
+        ultima.current = { chave, em: Date.now(), valor };
+        return valor;
       } catch (e) {
+        ultima.current = null;
         throw new LoadError(key, e);
       }
     },
-    ativa ? SHELL_POLL_MS : IDLE_POLL_MS,
+    SHELL_POLL_MS,
     [key, authEpoch],
   );
 
-  useEffect(() => {
-    if (data) setAtiva(data.body.items.some((i) => i.state != null && ATIVOS.has(i.state)));
-  }, [data]);
+  ativaRef.current = data ? data.body.items.some((i) => i.state != null && ATIVOS.has(i.state)) : true;
 
   const falha = error instanceof LoadError && error.key === key ? error.cause : null;
   const falhou = falha !== null && !(falha instanceof UnauthorizedError);
@@ -97,13 +107,14 @@ export function ExecutionsPage() {
 
   const total = body?.total;
   const subtitulo = "every issue the factory picked up, through Planning, Implementation and Review.";
+  const textoSub = total !== undefined ? `${total} ${total === 1 ? "issue" : "issues"} · ${subtitulo}` : `Every ${subtitulo.replace(/^every /, "")}`;
 
   return (
     <>
       <header className={styles.cabecalho}>
         <h1 className={styles.titulo}>{PAGES.executions.label}</h1>
         <p className={styles.subtitulo}>
-          {total !== undefined ? `${total} ${total === 1 ? "issue" : "issues"} · ${subtitulo}` : `Every issue the factory picked up, through Planning, Implementation and Review.`}
+          {textoSub}
         </p>
       </header>
 

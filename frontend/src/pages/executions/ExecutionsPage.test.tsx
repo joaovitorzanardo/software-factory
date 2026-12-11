@@ -243,16 +243,16 @@ describe("ExecutionsPage", () => {
     expect(screen.queryByText(/Illustrative data/)).toBeNull();
   });
 
-  it("polling usa 30 s com issue rodando e 5 min sem", async () => {
+  it("polling usa 30 s com issue rodando e 5 min sem, sem busca extra após a primeira carga", async () => {
     vi.useFakeTimers();
     fetchMock.mockImplementation(() => Promise.resolve(json(200, corpo({ items: [item("PER-1", "running")], total: 1 }))));
     const { unmount } = renderPage();
     await act(async () => {});
-    const antes = chamadas().length;
+    expect(chamadas()).toHaveLength(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000);
     });
-    expect(chamadas().length).toBe(antes + 1);
+    expect(chamadas()).toHaveLength(2);
     unmount();
 
     fetchMock.mockClear();
@@ -260,14 +260,30 @@ describe("ExecutionsPage", () => {
     renderPage();
     await act(async () => {});
     await act(async () => {});
-    const parado = chamadas().length;
+    expect(chamadas()).toHaveLength(1);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(120_000);
+      await vi.advanceTimersByTimeAsync(240_000);
     });
-    expect(chamadas().length).toBe(parado);
+    expect(chamadas()).toHaveLength(1);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(180_000);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(chamadas().length).toBe(parado + 1);
+    expect(chamadas()).toHaveLength(2);
+  });
+
+  it("linha que passa a rodar não gera busca extra e volta aos 30 s", async () => {
+    vi.useFakeTimers();
+    renderPage();
+    await act(async () => {});
+    expect(chamadas()).toHaveLength(1);
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, corpo({ items: [item("PER-1", "running")], total: 1 }))));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(chamadas()).toHaveLength(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(chamadas()).toHaveLength(3);
   });
 });
