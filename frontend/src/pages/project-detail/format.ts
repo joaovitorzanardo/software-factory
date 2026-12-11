@@ -106,7 +106,7 @@ export function upNextMeta(item: UpNextItem): string {
 
 export function upNextSubtitle(count: number, total: number | null): string {
   const t = num(total);
-  const issues = t == null ? (count === 1 ? "issue" : "issues") : "issues";
+  const issues = (t ?? count) === 1 ? "issue" : "issues";
   const quanto = t == null ? `${count}` : `${count} of ${t}`;
   return `Next ${quanto} ${issues} in To Do · ordered by Linear priority, then created date`;
 }

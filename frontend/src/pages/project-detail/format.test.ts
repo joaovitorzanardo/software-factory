@@ -98,6 +98,7 @@ describe("upNextSubtitle", () => {
     expect(upNextSubtitle(5, 12)).toBe("Next 5 of 12 issues in To Do · ordered by Linear priority, then created date");
     expect(upNextSubtitle(1, null)).toBe("Next 1 issue in To Do · ordered by Linear priority, then created date");
     expect(upNextSubtitle(5, null)).toBe("Next 5 issues in To Do · ordered by Linear priority, then created date");
+    expect(upNextSubtitle(1, 1)).toBe("Next 1 of 1 issue in To Do · ordered by Linear priority, then created date");
   });
 });
 

@@ -39,7 +39,7 @@ export function UpNextPanel({ upNext, linearUrl }: { upNext: UpNext; linearUrl: 
   const subtitulo = upNext.available && upNext.items.length > 0 ? upNextSubtitle(upNext.items.length, upNext.total) : undefined;
   const acao = linearUrl ? (
     <a className={styles.verTodas} href={linearUrl} target="_blank" rel="noopener noreferrer">
-      {"View all in Linear  ↗"}
+      {"View all in Linear ↗"}
     </a>
   ) : null;
 

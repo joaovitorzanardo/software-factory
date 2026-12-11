@@ -78,7 +78,6 @@ a.linha:hover {
   flex: none;
   font: var(--font-ui-12-medium);
   color: var(--color-text-primary);
-  white-space: pre;
   text-decoration: none;
 }
 

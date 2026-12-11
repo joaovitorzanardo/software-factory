@@ -7,7 +7,7 @@ import type { About } from "./types";
 function Link({ href, children }: { href: string; children: string }) {
   return (
     <a className={styles.link} href={href} target="_blank" rel="noopener noreferrer">
-      {`${children}  ↗`}
+      {`${children} ↗`}
     </a>
   );
 }
