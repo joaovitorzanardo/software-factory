@@ -1,0 +1,137 @@
+/* Frame "Projects" (117:621). O padding 28/32 e o gap de 20 vêm do main do AppLayout. */
+.cabecalho {
+  position: relative;
+  box-sizing: border-box;
+  height: 72px;
+  padding-top: 17px;
+}
+
+.titulo {
+  margin: 0;
+  font: var(--font-ui-24-semi-bold);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+}
+
+.subtitulo {
+  margin: 6px 0 0;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.atualizado {
+  position: absolute;
+  top: 0;
+  right: 0;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.busca {
+  box-sizing: border-box;
+  flex: none;
+  width: 235px;
+  height: 44px;
+  padding: 0 var(--space-12);
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-primary);
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  outline: none;
+  appearance: none;
+}
+
+.busca::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+.busca:hover {
+  border-color: var(--color-border-hover);
+}
+
+.busca:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.busca::-webkit-search-cancel-button {
+  display: none;
+}
+
+.linhaLista {
+  display: flex;
+  gap: var(--space-16);
+  align-items: baseline;
+  height: 32px;
+}
+
+.contagem {
+  margin: 0;
+  font: var(--font-ui-16-semi-bold);
+  color: var(--color-text-primary);
+}
+
+.resumo {
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.ordenar {
+  margin-left: auto;
+  padding: 0;
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+
+.ordenar:hover {
+  color: var(--color-text-primary);
+}
+
+.ordenar:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.lista {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+/* Dados do filtro anterior enquanto o novo carrega. */
+.lista[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.placeholder {
+  height: 208px;
+  background: var(--color-bg-surface);
+  border-radius: var(--radius-lg);
+}
+
+.vazio {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-48) 0;
+}
+
+.rodape {
+  display: flex;
+  justify-content: flex-end;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.rodape a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.rodape a:hover {
+  color: var(--color-text-primary);
+}
