@@ -3,7 +3,7 @@ import { useLocation, useNavigationType, useSearchParams } from "react-router";
 import { PILL_LABELS } from "../../components/StatusPill";
 import { useFilterParams, type PresetPeriod } from "../../components/useFilterParams";
 
-const PRESETS: PresetPeriod[] = ["today", "week", "14d"];
+export const PROJECT_PRESETS: PresetPeriod[] = ["today", "week", "14d"];
 const STATES = Object.keys(PILL_LABELS);
 
 // Filtros da tela Projects. Período, status e tipo vão para a API; busca (`q`) e ordem (`sort`)
@@ -11,7 +11,7 @@ const STATES = Object.keys(PILL_LABELS);
 export function useProjectFilters() {
   const { filters, query, setFilter, setPeriod } = useFilterParams({
     defaultPeriod: "14d",
-    presets: PRESETS,
+    presets: PROJECT_PRESETS,
     states: STATES,
   });
   const [params, setParams] = useSearchParams();
@@ -24,7 +24,7 @@ export function useProjectFilters() {
   // Voltar/avançar e links (sidebar) trazem um `q` novo; as gravações da própria busca (REPLACE) não.
   useEffect(() => {
     if (navigationType !== "REPLACE") setSearchState(params.get("q") ?? "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Só `location.key` dispara: `params` muda a cada letra digitada e não deve sobrescrever o campo.
   }, [location.key]);
 
   function setSearch(text: string) {

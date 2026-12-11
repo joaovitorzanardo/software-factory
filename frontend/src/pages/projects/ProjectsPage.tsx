@@ -14,11 +14,10 @@ import { periodLabel } from "./format";
 import { ProjectCard } from "./ProjectCard";
 import styles from "./ProjectsPage.module.css";
 import type { ProjectsResponse } from "./types";
-import { useProjectFilters } from "./useProjectFilters";
+import { PROJECT_PRESETS, useProjectFilters } from "./useProjectFilters";
 
 const POLLING_MS = 30_000;
 const SETUP_GUIDE = "https://github.com/joaovitorzanardo/software-factory#setup";
-const PRESETS = ["today", "week", "14d"] as const;
 const STATUS_OPTIONS = Object.entries(PILL_LABELS).map(([value, label]) => ({ value, label }));
 
 // Erro de carga marcado com o filtro que o causou: o usePolling guarda o último erro até
@@ -90,17 +89,17 @@ export function ProjectsPage() {
       <header className={styles.cabecalho}>
         <h1 className={styles.titulo}>{PAGES.projects.label}</h1>
         <p className={styles.subtitulo}>Token usage and execution health, grouped by project.</p>
-        {data && <span className={styles.atualizado}>Updated {formatRelative(data.at.toISOString(), agora)}</span>}
+        {data && !semDados && <span className={styles.atualizado}>Updated {formatRelative(data.at.toISOString(), agora)}</span>}
       </header>
 
-      {data && !data.body.temporal_available && (
+      {data && !semDados && !data.body.temporal_available && (
         <Alert
           tone="attention"
           title="Can't reach Temporal"
           description="Failed, running and queued counts are unavailable."
         />
       )}
-      {data?.body.truncated && (
+      {data && !semDados && data.body.truncated && (
         <Alert
           tone="info"
           title="Some runs aren't counted"
@@ -108,7 +107,7 @@ export function ProjectsPage() {
         />
       )}
 
-      <FilterBar period={<PeriodPicker value={filters.period} onChange={setPeriod} presets={[...PRESETS]} />}>
+      <FilterBar period={<PeriodPicker value={filters.period} onChange={setPeriod} presets={PROJECT_PRESETS} />}>
         <input
           type="search"
           className={styles.busca}

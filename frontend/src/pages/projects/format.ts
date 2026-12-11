@@ -1,4 +1,5 @@
 import { formatTokens } from "../../components/format";
+import { PERIOD_LABELS } from "../../components/PeriodPicker";
 import { parseDay, type PeriodValue } from "../../components/useFilterParams";
 import type { ProjectCardData } from "./types";
 
@@ -15,12 +16,11 @@ function intervalo(value: { from: string; to: string }): string {
   return `${DIA.format(parseDay(value.from))} – ${DIA.format(parseDay(value.to))}`;
 }
 
-const TITULOS = { today: "Today", week: "This week", "14d": "Last 14 days", "30d": "Last 30 days" } as const;
 const COMPARACAO = { today: "today", week: "last 7 days", "14d": "last 14 days", "30d": "last 30 days" } as const;
 
 // Título da lista.
 export function periodLabel(value: PeriodValue): string {
-  return value.period === "range" ? intervalo(value) : TITULOS[value.period];
+  return value.period === "range" ? intervalo(value) : PERIOD_LABELS[value.period];
 }
 
 // Complemento da taxa de falha.

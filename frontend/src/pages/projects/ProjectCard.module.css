@@ -179,7 +179,7 @@
 .atividade {
   position: relative;
   z-index: 1;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   font: var(--font-ui-12-medium);
   color: var(--color-text-primary);
@@ -187,6 +187,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.atividade:hover {
+  text-decoration: underline;
 }
 
 .semAtividade {
@@ -197,6 +201,8 @@
 
 .estado {
   display: flex;
+  flex: none;
+  margin-left: auto;
   align-items: center;
   gap: var(--space-16);
 }

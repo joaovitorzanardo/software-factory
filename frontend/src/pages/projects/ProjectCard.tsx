@@ -58,7 +58,7 @@ export function ProjectCard({ project, period, now }: { project: ProjectCardData
       </div>
 
       <footer className={styles.rodape}>
-        <span className={styles.rotuloAtividade}>Latest activity</span>
+        <span>Latest activity</span>
         {atividade ? (
           <>
             <Link className={styles.atividade} to={executionPath(atividade.identifier)}>

@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router";
 import { AuthProvider } from "../../auth/AuthContext";
 import { ProjectsPage } from "./ProjectsPage";
 import type { ProjectCardData, ProjectsResponse } from "./types";
@@ -47,11 +47,22 @@ function Url() {
   return <output data-testid="url">{useLocation().search}</output>;
 }
 
+function Nav() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button onClick={() => navigate(-1)}>go back</button>
+      <Link to="/projects?q=atlas">sidebar link</Link>
+    </>
+  );
+}
+
 function renderPage(path = "/projects") {
   return render(
     <AuthProvider>
       <MemoryRouter initialEntries={[path]}>
         <Url />
+        <Nav />
         <ProjectsPage />
       </MemoryRouter>
     </AuthProvider>,
@@ -239,7 +250,7 @@ describe("ProjectsPage", () => {
     expect(screen.queryByText(/projects$/)).toBeNull();
   });
 
-  it("keeps the old cards busy, without empty states, while a new filter loads", async () => {
+  it("shows the loading placeholders, not an empty state, when a new filter loads with nothing to show", async () => {
     renderPage();
     await screen.findAllByRole("article");
     fetchMock.mockImplementation(() => new Promise(() => {}));
@@ -280,6 +291,40 @@ describe("ProjectsPage", () => {
     fetchMock.mockImplementation(() => Promise.resolve(json(200, corpo({ truncated: true }))));
     renderPage();
     expect(await screen.findByText("Some runs aren't counted")).toBeInTheDocument();
+  });
+
+  it("hides the previous filter's notices when the new filter fails", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, corpo({ temporal_available: false, truncated: true }))));
+    renderPage();
+    await screen.findByText("Can't reach Temporal");
+    fetchMock.mockImplementation(() => Promise.resolve(json(500)));
+    await userEvent.click(screen.getByRole("combobox", { name: /Type/ }));
+    await userEvent.click(screen.getByRole("option", { name: "Bug" }));
+    expect(await screen.findByText("Couldn't load projects")).toBeInTheDocument();
+    expect(screen.queryByText(/^Updated/)).toBeNull();
+    expect(screen.queryByText("Can't reach Temporal")).toBeNull();
+    expect(screen.queryByText("Some runs aren't counted")).toBeNull();
+  });
+
+  it("updates the search field when going back and when a link brings a new q", async () => {
+    renderPage();
+    await screen.findAllByRole("article");
+    const campo = screen.getByRole("searchbox", { name: "Search projects" });
+    await userEvent.type(campo, "comm");
+    await userEvent.click(screen.getByRole("link", { name: "sidebar link" }));
+    expect(campo).toHaveValue("atlas");
+    await userEvent.click(screen.getByRole("button", { name: "go back" }));
+    expect(campo).toHaveValue("comm");
+  });
+
+  it("clears status and type but keeps the period and the sort", async () => {
+    renderPage("/projects?state=failed&type=Bug&q=zzz&period=week&sort=asc");
+    await screen.findAllByRole("article").catch(() => {});
+    await userEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    expect(url()).toContain("period=week");
+    expect(url()).toContain("sort=asc");
+    expect(url()).not.toMatch(/state=|type=|q=/);
+    expect(screen.getByRole("searchbox", { name: "Search projects" })).toHaveValue("");
   });
 
   it("links to Linear in the footer", async () => {
