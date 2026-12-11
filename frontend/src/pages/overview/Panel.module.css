@@ -1,0 +1,49 @@
+.panel {
+  overflow: hidden;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-16) var(--space-20) var(--space-12);
+}
+
+.title {
+  margin: 0;
+  font: var(--font-ui-16-semi-bold);
+  color: var(--color-text-primary);
+}
+
+/* Contagem do que espera a pessoa: âmbar sobre a mesma cor a 16%, como no StatusPill. */
+.badge {
+  padding: 1px var(--space-8);
+  font: var(--font-ui-13-medium);
+  color: var(--color-status-attention);
+  background: color-mix(in srgb, var(--color-status-attention) 16%, transparent);
+  border-radius: 10px;
+}
+
+.note {
+  flex: 1;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+.note[data-tone="muted"] {
+  color: var(--color-text-muted);
+}
+
+.link {
+  font: var(--font-ui-13-medium);
+  color: var(--color-brand-accent);
+  text-decoration: none;
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
