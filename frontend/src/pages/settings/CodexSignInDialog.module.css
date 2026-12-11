@@ -1,9 +1,21 @@
+/* Corpo dos estados com código: altura fixa para o diálogo não pular entre waiting e os terminais (Figma 548 no total). */
+.body {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 364px;
+  padding-top: var(--space-8);
+}
+
 /* Os dois passos: 28 px entre eles (o SignInStep não tem margem própria). */
 .steps {
   display: flex;
   flex-direction: column;
   gap: var(--space-28);
-  margin-top: var(--space-8);
+}
+
+/* O botão do passo 1 tem largura do conteúdo, alinhado à esquerda. */
+.openRow {
+  display: flex;
 }
 
 .urlRow {
@@ -62,18 +74,18 @@
   color: var(--color-status-danger);
 }
 
-/* Alinhado ao círculo dos passos (28 px) e ~30 px abaixo da linha anterior. */
+/* Alinhado à borda esquerda do círculo dos passos, ~30 px abaixo da linha anterior. */
 .waiting,
 .starting {
   display: flex;
   align-items: center;
-  gap: var(--space-12);
+  gap: var(--space-10);
   font: var(--font-ui-13-regular);
   color: var(--color-text-secondary);
 }
 
 .waiting {
-  margin-top: var(--space-16);
+  margin-top: 30px;
 }
 
 .starting {
@@ -85,7 +97,6 @@
   box-sizing: border-box;
   width: 16px;
   height: 16px;
-  margin: 0 6px;
   border: 2px solid var(--color-border-divider);
   border-top-color: var(--color-status-success);
   border-radius: 50%;
@@ -104,11 +115,15 @@
   }
 }
 
+/* Figma: diálogo de 560×360; círculo ~40 px abaixo da descrição e Done no canto inferior. */
 .connected {
+  box-sizing: border-box;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-16);
-  margin-top: var(--space-8);
+  width: 100%;
+  min-height: 176px;
+  padding-top: var(--space-28);
 }
 
 .check {
@@ -118,7 +133,7 @@
   justify-content: center;
   width: 40px;
   height: 40px;
-  font: var(--font-ui-14-medium);
+  font: 700 20px/28px var(--font-family-ui);
   color: var(--color-bg-canvas);
   background: var(--color-status-success);
   border-radius: 50%;
@@ -127,6 +142,8 @@
 .connectedText {
   display: flex;
   flex-direction: column;
+  gap: var(--space-16);
+  margin-top: -1px;
 }
 
 .connectedTitle {

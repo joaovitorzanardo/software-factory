@@ -32,7 +32,13 @@ function Spinner() {
 }
 
 // Diálogo do login do Codex por device code; um corpo por fase (Figma, telas de Settings).
-export function CodexSignInDialog({ state, onOpened, onRestart, onCancel, onDone }: Props) {
+export function CodexSignInDialog({
+  state,
+  onOpened,
+  onRestart,
+  onCancel,
+  onDone,
+}: Props) {
   const doneRef = useRef<HTMLButtonElement>(null);
 
   // Contagem regressiva: só enquanto espera a aprovação.
@@ -45,9 +51,7 @@ export function CodexSignInDialog({ state, onOpened, onRestart, onCancel, onDone
     return () => clearInterval(timer);
   }, [esperando]);
 
-  const cancelar = (
-    <Button onClick={onCancel}>Cancel</Button>
-  );
+  const cancelar = <Button onClick={onCancel}>Cancel</Button>;
 
   if (state.phase === "connected") {
     const conta = state.provider ? accountLine(state.provider) : null;
@@ -70,7 +74,9 @@ export function CodexSignInDialog({ state, onOpened, onRestart, onCancel, onDone
           </span>
           <div className={styles.connectedText}>
             <p className={styles.connectedTitle}>Codex connected</p>
-            <p className={styles.connectedLine}>{conta ?? "Your ChatGPT account is ready to use with Codex."}</p>
+            <p className={styles.connectedLine}>
+              {conta ?? "Your ChatGPT account is ready to use with Codex."}
+            </p>
           </div>
         </div>
       </SignInDialog>
@@ -79,7 +85,14 @@ export function CodexSignInDialog({ state, onOpened, onRestart, onCancel, onDone
 
   if (state.phase === "starting") {
     return (
-      <SignInDialog logo={codexIcon} title={TITULO} description={DESCRICAO} onClose={onCancel} onEscape={onCancel} footer={cancelar}>
+      <SignInDialog
+        logo={codexIcon}
+        title={TITULO}
+        description={DESCRICAO}
+        onClose={onCancel}
+        onEscape={onCancel}
+        footer={cancelar}
+      >
         <div className={styles.starting}>
           <Spinner />
           <span>Requesting a code…</span>
@@ -94,7 +107,11 @@ export function CodexSignInDialog({ state, onOpened, onRestart, onCancel, onDone
     state.phase === "waiting" ? (
       <>
         {cancelar}
-        <ExternalLinkButton variant="primary" href={code.url} onClick={onOpened}>
+        <ExternalLinkButton
+          variant="primary"
+          href={code.url}
+          onClick={onOpened}
+        >
           Open sign-in page
         </ExternalLinkButton>
       </>
@@ -102,43 +119,72 @@ export function CodexSignInDialog({ state, onOpened, onRestart, onCancel, onDone
       <>
         {cancelar}
         <Button variant="primary" onClick={onRestart}>
-          {state.phase === "expired" || state.phase === "lost" ? "Get a new code" : "Try again"}
+          {state.phase === "expired" || state.phase === "lost"
+            ? "Get a new code"
+            : "Try again"}
         </Button>
       </>
     );
 
   return (
-    <SignInDialog logo={codexIcon} title={TITULO} description={DESCRICAO} onClose={onCancel} onEscape={onCancel} footer={rodape}>
-      <div className={styles.steps}>
-        <SignInStep number={1} done={opened} title="Open the sign-in page">
-          <ExternalLinkButton variant="primary" href={code.url} onClick={onOpened}>
-            Open sign-in page
-          </ExternalLinkButton>
-          <div className={styles.urlRow}>
-            <span className={styles.url}>{code.url}</span>
-            <CopyButton value={code.url} label="Copy link" copiedMessage="Link copied" />
-          </div>
-        </SignInStep>
-        <SignInStep number={2} done={false} title="Enter this code">
-          <div className={styles.codeBox}>
-            <span className={terminal ? styles.codeMuted : styles.code}>{code.user_code}</span>
-            <CopyButton value={code.user_code} label="Copy code" copiedMessage="Code copied" />
-          </div>
-          {state.phase === "waiting" ? (
-            <p className={styles.note}>Code expires in {formatRemaining(code.expires_at, now)}</p>
-          ) : (
-            <p className={`${styles.note} ${styles.danger}`} role="status">
-              {ERROS[state.phase]}
-            </p>
-          )}
-        </SignInStep>
-      </div>
-      {state.phase === "waiting" && (
-        <div className={styles.waiting}>
-          <Spinner />
-          <span>Waiting for approval…</span>
+    <SignInDialog
+      logo={codexIcon}
+      title={TITULO}
+      description={DESCRICAO}
+      onClose={onCancel}
+      onEscape={onCancel}
+      footer={rodape}
+    >
+      <div className={styles.body}>
+        <div className={styles.steps}>
+          <SignInStep number={1} done={opened} title="Open the sign-in page">
+            <div className={styles.openRow}>
+              <ExternalLinkButton
+                variant="primary"
+                href={code.url}
+                onClick={onOpened}
+              >
+                Open sign-in page
+              </ExternalLinkButton>
+            </div>
+            <div className={styles.urlRow}>
+              <span className={styles.url}>{code.url}</span>
+              <CopyButton
+                value={code.url}
+                label="Copy link"
+                copiedMessage="Link copied"
+              />
+            </div>
+          </SignInStep>
+          <SignInStep number={2} done={false} title="Enter this code">
+            <div className={styles.codeBox}>
+              <span className={terminal ? styles.codeMuted : styles.code}>
+                {code.user_code}
+              </span>
+              <CopyButton
+                value={code.user_code}
+                label="Copy code"
+                copiedMessage="Code copied"
+              />
+            </div>
+            {state.phase === "waiting" ? (
+              <p className={styles.note}>
+                Code expires in {formatRemaining(code.expires_at, now)}
+              </p>
+            ) : (
+              <p className={`${styles.note} ${styles.danger}`} role="status">
+                {ERROS[state.phase]}
+              </p>
+            )}
+          </SignInStep>
         </div>
-      )}
+        {state.phase === "waiting" && (
+          <div className={styles.waiting}>
+            <Spinner />
+            <span>Waiting for approval…</span>
+          </div>
+        )}
+      </div>
     </SignInDialog>
   );
 }
