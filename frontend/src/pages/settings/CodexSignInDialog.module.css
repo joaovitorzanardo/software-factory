@@ -141,8 +141,9 @@
   color: var(--color-text-secondary);
 }
 
-/* Done: 108×36, verde. */
-.done[data-variant] {
+/* Done: 108×36, verde. Seletor dobrado para vencer o hover do secondary do Button sem depender da ordem dos estilos. */
+.done[data-variant][data-variant],
+.done[data-variant][data-variant]:hover:not(:disabled, [aria-disabled="true"]) {
   width: 108px;
   height: 36px;
   font: var(--font-ui-12-medium);
