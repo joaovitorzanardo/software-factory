@@ -10,7 +10,8 @@
   display: flex;
   gap: var(--space-16);
   align-items: flex-start;
-  padding: var(--space-20) var(--space-24) 22px;
+  /* A borda de 1px soma aos 23: o conteúdo começa em x=24. */
+  padding: var(--space-20) 23px 22px;
 }
 
 .card[data-status="disconnected"] .main {
@@ -134,15 +135,15 @@
 .manage {
   flex: none;
   margin-top: 2px;
+  white-space: pre; /* mantém o espaço antes do "^" */
 }
 
 .panel {
   display: flex;
   flex-direction: column;
   gap: var(--space-16);
-  padding: var(--space-20) var(--space-24) var(--space-24);
-  margin: 0 var(--space-24);
-  padding-inline: 0;
+  padding: var(--space-20) 0 var(--space-24);
+  margin: 0 23px;
   border-top: 1px solid var(--color-border-divider);
 }
 

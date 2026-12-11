@@ -1,0 +1,84 @@
+/* Tela AI providers (Figma 117:791). */
+.header {
+  padding: var(--space-10) 0 18px;
+}
+
+.title {
+  margin: 0;
+  font: var(--font-ui-24-semi-bold);
+  color: var(--color-text-primary);
+}
+
+.subtitle {
+  margin: 14px 0 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+.tabs {
+  display: flex;
+  gap: 44px;
+  box-sizing: border-box;
+  height: 37px;
+  border-bottom: 1px solid var(--color-border-divider);
+}
+
+.tab {
+  box-sizing: border-box;
+  height: 37px;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-secondary);
+}
+
+/* O sublinhado cobre a borda da barra. */
+.tab[aria-current="page"] {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  border-bottom: 2px solid var(--color-brand-selected);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  padding-top: 9px;
+}
+
+.heading {
+  height: 24px;
+  margin: 0;
+  font: var(--font-ui-16-semi-bold);
+  line-height: 23px;
+  color: var(--color-text-primary);
+}
+
+.loading {
+  margin: 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+.tasks {
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 6px 0 8px;
+  margin: 0;
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-secondary);
+}
+
+.tasks[data-state="failover"],
+.tasks[data-state="paused"] {
+  color: var(--color-status-attention);
+}
+
+.tasks[data-state="stopped"] {
+  color: var(--color-status-danger);
+}
+
+.notice {
+  margin: 0;
+  font: var(--font-ui-12-medium);
+  line-height: 19px;
+  color: var(--color-status-attention);
+}

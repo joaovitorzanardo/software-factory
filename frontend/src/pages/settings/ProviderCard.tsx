@@ -68,7 +68,7 @@ export function ProviderCard({ provider: p, now, onDisconnect }: Props) {
           )}
         </div>
         {!disconnected && (
-          <Button className={styles.manage} size="small" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
+          <Button className={styles.manage} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
             Manage{open && <span aria-hidden="true"> ^</span>}
           </Button>
         )}

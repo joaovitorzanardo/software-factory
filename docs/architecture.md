@@ -168,7 +168,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 ```
 frontend/src/       # PER-55: SPA React (Vite)
   api/              # cliente fetch (`/api/*`, 401 notificado; `ApiError` traz `status`, `code` e `detail`) e `usePolling`; `types.ts` tem só os tipos compartilhados
-  pages/            # uma pasta por tela (`overview`, `executions`, `execution-detail`, `projects`, `project-detail`, `usage`, `settings`), com a página, os componentes e o `types.ts` que só ela usa; `App.tsx` só tem a linha da rota. O que duas telas usam vai para `components/` ou `api/types.ts`; uma tela não importa de outra
+  pages/            # uma pasta por tela (`overview`, `executions`, `execution-detail`, `projects`, `project-detail`, `usage`, `settings`), com a página, os componentes e o `types.ts` que só ela usa; `App.tsx` só tem a linha da rota. O que duas telas usam vai para `components/` ou `api/types.ts`; uma tela não importa de outra. `settings` é a tela AI providers (PER-66): `useProviders` lê `/api/providers` por polling e grava ordem e failover de forma otimista, numa fila (um PUT por vez, com Undo)
   components/       # componentes base (PER-56) e de pipeline (PER-57: `StageProgress`, `StatusLine`, `Stepper`, `StateBlock`, `MetaLine`), com `pipeline.ts` como único lugar das regras de estado; página de exemplo em `/components`
   auth/             # cookie de sessão pelo formulário de token e o aviso de 401
   shell/            # casca: sidebar, header, medidor de uso, busca, layout, rotas e ícones do Figma

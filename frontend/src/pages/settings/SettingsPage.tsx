@@ -1,6 +1,118 @@
-import { EmptyPage } from "../../shell/EmptyPage";
-import { PAGES } from "../../shell/pages";
+import { useState } from "react";
+import { UnauthorizedError } from "../../api/client";
+import { Alert } from "../../components/Alert";
+import { Button } from "../../components/Button";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { FailoverConnector } from "./FailoverConnector";
+import { ProviderCard } from "./ProviderCard";
+import { resumesLine } from "./providerTexts";
+import styles from "./SettingsPage.module.css";
+import type { Provider, ProvidersResponse } from "./types";
+import { useProviders } from "./useProviders";
 
+// Cópia do que o diálogo mostra: o polling não troca o texto com ele aberto.
+type Desconexao = Pick<Provider, "id" | "label"> & { texto: string };
+
+// Tela AI providers (Figma 117:791), a única aba de Settings por enquanto.
 export function SettingsPage() {
-  return <EmptyPage title={PAGES.settings.label} />;
+  const { data, error, reload, saving, swapOrder, setFailover, disconnect } = useProviders();
+  const [desconexao, setDesconexao] = useState<Desconexao | null>(null);
+  const [desconectando, setDesconectando] = useState(false);
+
+  async function confirmar(alvo: Desconexao) {
+    setDesconectando(true);
+    await disconnect(alvo);
+    setDesconectando(false);
+    setDesconexao(null);
+  }
+
+  return (
+    <>
+      <header className={styles.header}>
+        <h1 className={styles.title}>AI providers</h1>
+        <p className={styles.subtitle}>Choose the providers that run your tasks and manage their connections.</p>
+      </header>
+      <nav className={styles.tabs} aria-label="Settings">
+        <span className={styles.tab} aria-disabled="true">
+          General
+        </span>
+        <span className={styles.tab} aria-current="page">
+          AI providers
+        </span>
+        <span className={styles.tab} aria-disabled="true">
+          Integrations
+        </span>
+      </nav>
+      <div className={styles.body}>
+        <h2 className={styles.heading}>Task providers</h2>
+        {data ? (
+          <Providers
+            data={data}
+            busy={saving}
+            onSwap={swapOrder}
+            onToggle={setFailover}
+            onDisconnect={(p) => setDesconexao({ id: p.id, label: p.label, texto: p.disconnect_impact?.text ?? "" })}
+          />
+        ) : error === null ? (
+          <p className={styles.loading} role="status">
+            Loading providers…
+          </p>
+        ) : (
+          // O 401 é do AuthNotice.
+          !(error instanceof UnauthorizedError) && (
+            <Alert tone="danger" title="Couldn't load providers" action={<Button onClick={reload}>Try again</Button>} />
+          )
+        )}
+      </div>
+      {desconexao && (
+        <ConfirmDialog
+          open
+          title="Disconnect provider"
+          description={desconexao.texto}
+          confirmLabel="Disconnect"
+          tone="danger"
+          busy={desconectando}
+          onConfirm={() => void confirmar(desconexao)}
+          onCancel={() => setDesconexao(null)}
+        />
+      )}
+    </>
+  );
+}
+
+type ProvidersProps = {
+  data: ProvidersResponse;
+  busy: boolean;
+  onSwap: () => void;
+  onToggle: (on: boolean) => void;
+  onDisconnect: (p: Provider) => void;
+};
+
+// Primário, conector e o outro provedor. O outro aparece mesmo sem ser fallback.
+function Providers({ data, busy, onSwap, onToggle, onDisconnect }: ProvidersProps) {
+  const { config, tasks, connector, providers } = data;
+  const now = new Date();
+  const resumes = tasks.state === "paused" ? resumesLine(tasks.resumes_at, now) : null;
+  const primario = providers.filter((p) => p.id === config.primary);
+  const outros = providers.filter((p) => p.id !== config.primary);
+  // A chave por id faz o card mudar de lugar na troca sem perder o painel aberto.
+  const card = (p: Provider) => <ProviderCard key={p.id} provider={p} now={now} onDisconnect={onDisconnect} />;
+
+  return (
+    <>
+      <p className={styles.tasks} data-state={tasks.state}>
+        {resumes ? `${tasks.text} ${resumes}` : tasks.text}
+      </p>
+      {[
+        ...primario.map(card),
+        primario.some((p) => p.status === "disconnected") && (
+          <p key="aviso" className={styles.notice}>
+            Primary provider isn't connected.
+          </p>
+        ),
+        <FailoverConnector key="conector" connector={connector} failover={config.failover} busy={busy} onSwap={onSwap} onToggle={onToggle} />,
+        ...outros.map(card),
+      ]}
+    </>
+  );
 }

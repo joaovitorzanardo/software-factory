@@ -55,7 +55,7 @@ export function useProviders(): {
   saving: boolean;
   swapOrder: () => void;
   setFailover: (on: boolean) => void;
-  disconnect: (p: Provider) => Promise<void>;
+  disconnect: (p: Pick<Provider, "id" | "label">) => Promise<void>;
 } {
   const { authEpoch } = useAuth();
   const { show } = useToast();
@@ -157,7 +157,7 @@ export function useProviders(): {
   );
 
   const disconnect = useCallback(
-    async (p: Provider): Promise<void> => {
+    async (p: Pick<Provider, "id" | "label">): Promise<void> => {
       try {
         await apiSend("DELETE", `/api/providers/${p.id}/credential`);
         versao.current += 1;
