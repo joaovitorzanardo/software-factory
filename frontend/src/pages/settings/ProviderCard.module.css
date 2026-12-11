@@ -139,17 +139,17 @@
 }
 
 .panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-16);
   padding: var(--space-20) 0 var(--space-24);
   margin: 0 23px;
   border-top: 1px solid var(--color-border-divider);
 }
 
-.actions {
-  display: flex;
-  justify-content: flex-end;
+.alert {
+  margin: 0 23px 20px;
+}
+
+.alert:empty {
+  display: none;
 }
 
 .test {

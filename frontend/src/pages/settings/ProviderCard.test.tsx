@@ -1,11 +1,14 @@
+import type { ComponentProps } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { provider } from "./fixtures";
 import { ProviderCard } from "./ProviderCard";
 
 const now = new Date("2026-12-11T12:00:00Z");
-const renderCard = (p = provider("claude"), onDisconnect = vi.fn()) => {
-  render(<ProviderCard provider={p} now={now} onDisconnect={onDisconnect} />);
+const renderCard = (p = provider("claude"), extra: Partial<ComponentProps<typeof ProviderCard>> = {}) => {
+  const onDisconnect = vi.fn();
+  const onTest = vi.fn();
+  render(<ProviderCard provider={p} now={now} testing={false} onTest={onTest} onSaveKey={async () => null} onDisconnect={onDisconnect} {...extra} />);
   return onDisconnect;
 };
 
@@ -70,11 +73,72 @@ describe("ProviderCard", () => {
     await userEvent.click(screen.getByRole("button", { name: /Manage/ }));
     expect(screen.getByText("Set by environment variable CLAUDE_CODE_OAUTH_TOKEN. Remove it from .env to manage it here.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("no meter without a window", () => {
     renderCard(provider("claude", { window: null }));
     expect(screen.getByText("Usage unavailable")).toBeInTheDocument();
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
+  });
+
+  it("expired shows the alert with the panel closed", () => {
+    renderCard(provider("claude", { status: "expired", status_reason: "credential_expired", expired_at: "2026-11-28T14:28:00Z" }));
+    expect(screen.getByText("Sign-in expired", { selector: "[class*=status]" })).toBeInTheDocument();
+    expect(screen.getByText("Your Claude sign-in expired on Nov 28, 2026 at 14:28. Sign in again.")).toBeInTheDocument();
+    expect(screen.getByText("Usage unavailable")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
+  });
+
+  it("Sign in again calls onSignIn", async () => {
+    const onSignIn = vi.fn();
+    const p = provider("claude", { status: "expired", status_reason: "credential_expired", expired_at: "2026-11-28T14:28:00Z" });
+    renderCard(p, { onSignIn });
+    await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(onSignIn).toHaveBeenCalledWith(p);
+  });
+
+  it("login button follows onSignIn", async () => {
+    const off = provider("claude", { status: "disconnected", role: null, auth_method: null, window: null, last_test: null });
+    const { unmount } = render(<ProviderCard provider={off} now={now} testing={false} onTest={vi.fn()} onSaveKey={async () => null} onDisconnect={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Sign in with Claude" })).toBeDisabled();
+    unmount();
+    const onSignIn = vi.fn();
+    renderCard(off, { onSignIn });
+    await userEvent.click(screen.getByRole("button", { name: "Sign in with Claude" }));
+    expect(onSignIn).toHaveBeenCalledWith(off);
+  });
+
+  it("testing replaces the last line and disables Manage", () => {
+    renderCard(provider("claude"), { testing: true });
+    expect(screen.getByText("Testing connection…")).toBeInTheDocument();
+    expect(screen.queryByText(/^Tested /)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Manage/ })).toBeDisabled();
+  });
+
+  it("Retry calls onTest", async () => {
+    const onTest = vi.fn();
+    const p = provider("claude", { status: "test_failed", status_reason: "test_failed", last_test: { tested_at: "2026-12-11T11:58:00Z", ok: false, error_code: "network", http_status: null } });
+    renderCard(p, { onTest });
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onTest).toHaveBeenCalledWith(p);
+  });
+
+  it("Replace key opens the panel in edit mode", async () => {
+    const p = provider("claude", {
+      status: "expired", status_reason: "test_rejected", auth_method: "api_key", mask: "••••a9F3",
+      last_test: { tested_at: "2026-12-11T11:58:00Z", ok: false, error_code: "rejected", http_status: 401 },
+    });
+    renderCard(p);
+    await userEvent.click(screen.getByRole("button", { name: "Replace key" }));
+    expect(screen.getByRole("button", { name: /Manage/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByPlaceholderText("Paste your API key")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save key" })).toBeInTheDocument();
+  });
+
+  it("rejected badge says Error", () => {
+    renderCard(provider("claude", { status: "expired", status_reason: "test_rejected", last_test: { tested_at: "2026-12-11T11:58:00Z", ok: false, error_code: "rejected", http_status: 401 } }));
+    expect(screen.getByText("Error", { selector: "[class*=status]" })).toBeInTheDocument();
+    expect(screen.queryByText("Sign-in expired")).not.toBeInTheDocument();
   });
 });
