@@ -3,6 +3,7 @@ import type { IssueExpandedData } from "../../api/types";
 export type NeedsYouItem = {
   identifier: string;
   issue_id: string;
+  comment_id: string | null;
   title: string | null;
   stage: string | null;
   waiting_since: string | null;

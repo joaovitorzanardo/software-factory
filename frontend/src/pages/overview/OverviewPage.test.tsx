@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import type { IssueExpandedData } from "../../api/types";
-import { AuthProvider } from "../../auth/AuthContext";
+import { AuthProvider, useAuth } from "../../auth/AuthContext";
 import { SHELL_POLL_MS } from "../../shell/useShellData";
 import { OverviewPage } from "./OverviewPage";
 import type { NeedsYouItem, OverviewResponse } from "./types";
@@ -12,7 +12,7 @@ const resposta = (status: number, corpo?: unknown) =>
   new Response(corpo === undefined ? null : JSON.stringify(corpo), { status });
 
 const item: NeedsYouItem = {
-  identifier: "COM-89", issue_id: "u1", title: "Fix checkout timeout", stage: "implement",
+  identifier: "COM-89", issue_id: "u1", comment_id: "c1", title: "Fix checkout timeout", stage: "implement",
   waiting_since: "2026-12-08T12:00:00Z", text: "Mock or fix?", reason_text: "The analysis needs a decision",
   expires_at: "2026-12-15T12:00:00Z", expires_soon: true, merge_approval: false, answerable: true,
 };
@@ -227,5 +227,74 @@ describe("OverviewPage", () => {
     await waitFor(() => expect(screen.queryByRole("status", { name: "Loading overview" })).toBeNull());
     expect(screen.queryByText("Can't load the overview")).toBeNull();
     expect(screen.queryByRole("status", { name: "Loading overview" })).toBeNull();
+  });
+
+  it("keys questions of one issue apart and drops one on a later poll", async () => {
+    const erro = vi.spyOn(console, "error").mockImplementation(() => {});
+    const outra = { ...item, comment_id: "c2", waiting_since: "2026-12-09T12:00:00Z" };
+    overview = () => resposta(200, { ...OVERVIEW, needs_you: [item, outra] });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    montar();
+    await waitFor(() => expect(screen.getAllByTestId("question-card")).toHaveLength(2));
+    overview = () => resposta(200, { ...OVERVIEW, needs_you: [outra] });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SHELL_POLL_MS);
+    });
+    await waitFor(() => expect(screen.getAllByTestId("question-card")).toHaveLength(1));
+    expect(erro).not.toHaveBeenCalled();
+    erro.mockRestore();
+  });
+  it("falls back to issue and wait time when comment_id is null", async () => {
+    const erro = vi.spyOn(console, "error").mockImplementation(() => {});
+    const a = { ...item, comment_id: null };
+    const b = { ...item, comment_id: null, waiting_since: "2026-12-09T12:00:00Z" };
+    overview = () => resposta(200, { ...OVERVIEW, needs_you: [a, b] });
+    montar();
+    await waitFor(() => expect(screen.getAllByTestId("question-card")).toHaveLength(2));
+    expect(erro).not.toHaveBeenCalled();
+    erro.mockRestore();
+  });
+  it("shows the skeleton right after login, not a blank page", async () => {
+    overview = () => resposta(401);
+    health = () => resposta(401);
+    function Login() {
+      const { signIn } = useAuth();
+      return <button onClick={() => void signIn("t")}>login</button>;
+    }
+    fetchMock.mockImplementation((path: string) => {
+      if (path === "/api/session") return Promise.resolve(resposta(204));
+      if (path === "/api/overview" && sessionStorage.getItem("logado")) return new Promise(() => {});
+      if (path === "/api/health" && sessionStorage.getItem("logado")) return Promise.resolve(resposta(200, HEALTH));
+      return Promise.resolve(path === "/api/overview" ? overview() : health());
+    });
+    render(
+      <AuthProvider>
+        <MemoryRouter>
+          <Login />
+          <OverviewPage />
+        </MemoryRouter>
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(chamadas("/api/overview")).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.queryByRole("status", { name: "Loading overview" })).toBeNull();
+    sessionStorage.setItem("logado", "1");
+    await userEvent.click(screen.getByRole("button", { name: "login" }));
+    expect(await screen.findByRole("status", { name: "Loading overview" })).toBeInTheDocument();
+    sessionStorage.removeItem("logado");
+  });
+  it("ignores stale health when /api/health starts failing", async () => {
+    health = () => resposta(200, DOWN_HEALTH);
+    overview = () => resposta(200, { ...OVERVIEW, temporal_available: false });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    montar();
+    expect(await screen.findByText("Can't reach Temporal")).toBeInTheDocument();
+    health = () => resposta(500);
+    overview = () => resposta(200, OVERVIEW);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SHELL_POLL_MS);
+    });
+    await waitFor(() => expect(screen.queryByText("Can't reach Temporal")).toBeNull());
+    expect(screen.getByRole("button", { name: "Answer" })).toBeEnabled();
   });
 });

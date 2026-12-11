@@ -22,13 +22,13 @@ const README = "https://github.com/joaovitorzanardo/software-factory/blob/main/R
 const WEBHOOK_TITLE = "No events from Linear";
 const WEBHOOK_TEXT = "No webhook received in the last 24h. Check the webhook URL and that it subscribes to Issues and Comments.";
 
-// Centraliza um EmptyState na área de conteúdo.
+// Centraliza um EmptyState na largura do contêiner (a área de conteúdo ou um painel).
 function Centered({ children }: { children: React.ReactNode }) {
   return <div className={styles.centered}>{children}</div>;
 }
 
 export function OverviewPage() {
-  const { authEpoch } = useAuth();
+  const { authEpoch, unauthorized } = useAuth();
   const navigate = useNavigate();
   // /api/overview pode levar 20 s com o Temporal lento e o polling aborta a chamada anterior: 30 s, sempre ligado.
   const overview = usePolling((s) => apiGet<OverviewResponse>("/api/overview", s), SHELL_POLL_MS, [authEpoch]);
@@ -39,8 +39,10 @@ export function OverviewPage() {
   };
 
   const data = overview.data;
-  const down = temporalDown(health.data, data);
-  const aviso = webhookNotice(health.data, data);
+  // Health com erro vira null, como na casca: o último valor guardado pode estar velho.
+  const saude = health.error ? null : health.data;
+  const down = temporalDown(saude, data);
+  const aviso = webhookNotice(saude, data);
   const falhou = overview.error != null && !(overview.error instanceof UnauthorizedError);
   const retryButton = (
     <Button size="small" onClick={retry}>
@@ -49,7 +51,7 @@ export function OverviewPage() {
   );
 
   function corpo() {
-    if (health.data?.workspace.new) {
+    if (saude?.workspace.new) {
       return (
         <Centered>
           <EmptyState
@@ -60,7 +62,7 @@ export function OverviewPage() {
         </Centered>
       );
     }
-    if (data == null && overview.error != null) return null;
+    if (data == null && (falhou || unauthorized)) return null;
     // Sem dados do overview, ou sem nada do health ainda (e sem erro dele), mostra o esqueleto.
     if (data == null || (health.data == null && health.error == null)) return <OverviewSkeleton />;
     if (aviso === "empty") {
@@ -101,7 +103,7 @@ export function OverviewPage() {
           >
             {data.needs_you.map((item) => (
               <QuestionCard
-                key={item.issue_id}
+                key={item.comment_id ?? `${item.issue_id}:${item.waiting_since}`}
                 item={item}
                 now={now}
                 temporalDown={down}
