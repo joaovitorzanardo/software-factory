@@ -22,17 +22,21 @@ export function Button({ variant = "secondary", size = "medium", type = "button"
   );
 }
 
-// Link externo com o visual Secondary; o texto leva dois espaços antes da seta, como no Figma (arrow={false} tira a seta).
+// Link externo com o visual Secondary (ou Primary); o texto leva dois espaços antes da seta, como no Figma (arrow={false} tira a seta).
 export function ExternalLinkButton({
   href,
   children,
   size = "medium",
   arrow = true,
+  variant = "secondary",
+  onClick,
 }: {
   href: string;
   children: string;
   size?: ButtonSize;
   arrow?: boolean;
+  variant?: "primary" | "secondary";
+  onClick?: () => void;
 }) {
   return (
     <a
@@ -40,7 +44,8 @@ export function ExternalLinkButton({
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      data-variant="secondary"
+      onClick={onClick}
+      data-variant={variant}
       data-size={size}
     >
       {arrow ? `${children}  ↗` : children}
