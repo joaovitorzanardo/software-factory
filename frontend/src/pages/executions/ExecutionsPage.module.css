@@ -1,0 +1,81 @@
+/* Tela Executions (Figma 197:4841). O padding e o gap vêm do main do AppLayout. */
+.cabecalho {
+  box-sizing: border-box;
+  height: 72px;
+  padding-top: 17px;
+}
+
+.titulo {
+  margin: 0;
+  font: var(--font-ui-24-semi-bold);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+}
+
+.subtitulo {
+  margin: 6px 0 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+.painel {
+  overflow: clip;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+}
+
+.toolbar {
+  display: flex;
+  gap: var(--space-16);
+  align-items: center;
+  padding: var(--space-16) var(--space-20) var(--space-12);
+}
+
+.titulo2 {
+  margin: 0;
+  font: var(--font-ui-16-semi-bold);
+  color: var(--color-text-primary);
+}
+
+.contagem {
+  flex: 1;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-muted);
+}
+
+.ordenar {
+  padding: 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+
+.ordenar:hover {
+  color: var(--color-text-primary);
+}
+
+.ordenar:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.placeholders {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.placeholder {
+  height: 52px;
+  background: var(--color-bg-surface);
+  border-radius: var(--radius-md);
+}
+
+.vazio {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-48) 0;
+}
