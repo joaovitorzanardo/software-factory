@@ -61,6 +61,7 @@
 }
 
 .atencao {
+  margin-block: -2px; /* o pill de 24px não aumenta a linha de 22px do topo */
   padding: var(--space-4) var(--space-8);
   font: var(--font-ui-12-medium);
   color: var(--color-status-attention);
@@ -76,6 +77,7 @@
 
 .abrir::after {
   position: absolute;
+  z-index: 1; /* acima das colunas de métricas (position: relative), que senão interceptam o clique */
   inset: 0;
   content: "";
 }
@@ -142,6 +144,10 @@
 .detalhe {
   font: var(--font-ui-12-regular);
   color: var(--color-text-secondary);
+}
+
+.metrica > .detalhe {
+  margin-top: 1px;
 }
 
 .detalhe[data-trend="up"] {
