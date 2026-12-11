@@ -33,7 +33,8 @@ export function FailoverConnector({ connector, failover, busy, onSwap, onToggle 
       </div>
       <div className={styles.failover}>
         <span className={styles.label}>{FAILOVER_LABEL}</span>
-        <Toggle checked={failover} disabled={busy || !connector.can_toggle} label={FAILOVER_LABEL} onChange={onToggle} />
+        {/* Desligar nunca é bloqueado: só ligar exige o outro provedor, mesmo que a API mande can_toggle falso. */}
+        <Toggle checked={failover} disabled={busy || (!failover && !connector.can_toggle)} label={FAILOVER_LABEL} onChange={onToggle} />
         <span className={styles.state}>{failover ? "On" : "Off"}</span>
       </div>
     </div>

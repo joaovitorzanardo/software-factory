@@ -53,6 +53,14 @@ describe("FailoverConnector", () => {
     expect(onToggle).not.toHaveBeenCalled();
   });
 
+  it("turning off is never blocked", async () => {
+    const { onToggle } = renderConector({ connector: { ...CONECTOR, can_toggle: false }, failover: true });
+    expect(chave()).toBeEnabled();
+    expect(chave()).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(chave());
+    expect(onToggle.mock.calls).toEqual([[false]]);
+  });
+
   it("busy", () => {
     renderConector({ busy: true });
     expect(chave()).toBeDisabled();
