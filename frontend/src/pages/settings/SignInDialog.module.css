@@ -1,0 +1,42 @@
+/* Cabeçalho do diálogo de login (Figma 267:4228): logo 40, título e "×" 34, gap 12. */
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  width: 100%;
+}
+
+.logo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  background: var(--color-bg-control);
+  border-radius: var(--radius-md);
+}
+
+/* UI/20 Semi Bold (20/28); o token ainda não existe, sem criar um novo. */
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: 600 20px/28px var(--font-family-ui);
+  color: var(--color-text-primary);
+}
+
+.close {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background: var(--color-bg-surface);
+  border-color: var(--color-border-hover);
+}
+
+.description {
+  margin: 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}

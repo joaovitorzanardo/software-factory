@@ -369,4 +369,76 @@ describe("SettingsPage", () => {
     expect(document.body).not.toHaveTextContent("segredo");
     expect(document.body).not.toHaveTextContent("sk-xyz");
   });
+
+  describe("Codex sign-in", () => {
+    const INICIO = "/api/providers/codex/signin";
+    const S1 = `${INICIO}/s1`;
+    const desconectado = provider("codex", {
+      status: "disconnected",
+      role: null,
+      auth_method: null,
+      account_display: null,
+      window: null,
+      last_test: null,
+    });
+    const codigo = {
+      signin_id: "s1",
+      method: "device_code",
+      url: "https://auth.openai.com/codex/device",
+      user_code: "ABCD-1234",
+      interval: 5,
+      expires_at: "2026-12-11T12:15:00Z",
+    };
+
+    beforeEach(() => {
+      rotas[`GET ${LISTA}`] = ok({
+        config: { primary: "claude", fallback: null, failover: false },
+        providers: [provider("claude"), desconectado],
+      });
+      rotas[`POST ${INICIO}`] = () => resposta(200, codigo);
+      rotas[`GET ${S1}`] = () => resposta(200, { state: "pending", message: null, error: null });
+      rotas[`DELETE ${S1}`] = () => resposta(204);
+    });
+
+    async function entrar() {
+      await abrir();
+      await clicar("Sign in with ChatGPT");
+    }
+
+    it("only the Codex card gets the sign-in", async () => {
+      rotas[`GET ${LISTA}`] = ok({
+        config: { primary: "codex", fallback: null, failover: false },
+        providers: [provider("claude", { status: "disconnected", role: null, auth_method: null, account_display: null, window: null, last_test: null }), desconectado],
+      });
+      await abrir();
+      expect(screen.getByRole("button", { name: "Sign in with Claude" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeEnabled();
+    });
+
+    it("opens the dialog with the code", async () => {
+      await entrar();
+      const dialogo = screen.getByRole("dialog", { name: "Sign in with ChatGPT" });
+      expect(within(dialogo).getByText("ABCD-1234")).toBeInTheDocument();
+      expect(chamadas("POST", INICIO)).toHaveLength(1);
+    });
+
+    it("connected reloads the list at once and Done closes the dialog", async () => {
+      await entrar();
+      rotas[`GET ${S1}`] = () => resposta(200, { state: "connected", message: null, error: null, provider: provider("codex") });
+      const antes = chamadas("GET", LISTA).length;
+      await avancar(5_000);
+      expect(screen.getByText("Codex connected")).toBeInTheDocument();
+      expect(chamadas("GET", LISTA).length).toBe(antes + 1);
+      await clicar("Done");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(screen.getByRole("region", { name: "Codex" }));
+    });
+
+    it("Cancel while waiting deletes the sign-in and closes", async () => {
+      await entrar();
+      await clicar("Cancel");
+      expect(chamadas("DELETE", S1)).toHaveLength(1);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
 });

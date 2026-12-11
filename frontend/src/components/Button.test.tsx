@@ -48,4 +48,21 @@ describe("Button", () => {
     );
     expect(screen.getByRole("link").textContent).toBe("Read setup guide");
   });
+  it("external link: variante secondary por padrão e primary quando pedida", () => {
+    const { rerender } = render(<ExternalLinkButton href="https://x.test">Abrir</ExternalLinkButton>);
+    expect(screen.getByRole("link")).toHaveAttribute("data-variant", "secondary");
+    rerender(<ExternalLinkButton href="https://x.test" variant="primary">Abrir</ExternalLinkButton>);
+    expect(screen.getByRole("link")).toHaveAttribute("data-variant", "primary");
+  });
+
+  it("external link: chama onClick e mantém target/rel", async () => {
+    const onClick = vi.fn();
+    render(<ExternalLinkButton href="https://x.test" onClick={onClick}>Abrir</ExternalLinkButton>);
+    const link = screen.getByRole("link");
+    link.addEventListener("click", (ev) => ev.preventDefault());
+    await userEvent.click(link);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
 });

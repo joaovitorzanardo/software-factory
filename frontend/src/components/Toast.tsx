@@ -29,7 +29,8 @@ function ToastView({ toast, onClose }: { toast: ToastItem; onClose: (id: number)
   const { id, durationMs = DURACAO_PADRAO_MS } = toast;
 
   useEffect(() => {
-    if (pausado) return;
+    // Infinity viraria setTimeout imediato: duração infinita não tem timer.
+    if (pausado || !Number.isFinite(durationMs)) return;
     const timer = setTimeout(() => onClose(id), durationMs);
     return () => clearTimeout(timer);
   }, [pausado, durationMs, id, onClose]);

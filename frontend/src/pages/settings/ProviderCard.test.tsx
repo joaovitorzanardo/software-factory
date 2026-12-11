@@ -167,4 +167,24 @@ describe("ProviderCard", () => {
     expect(screen.getByText("Error", { selector: "[class*=status]" })).toHaveAttribute("data-tone", "danger");
     expect(screen.queryByText("Sign-in expired")).not.toBeInTheDocument();
   });
+
+  describe("sign-in", () => {
+    const desconectado = (id: "claude" | "codex") =>
+      provider(id, { status: "disconnected", role: null, auth_method: null, account_display: null, window: null, last_test: null });
+
+    it("codex calls onSignIn", async () => {
+      const onSignIn = vi.fn();
+      const p = desconectado("codex");
+      renderCard(p, { onSignIn });
+      const botao = screen.getByRole("button", { name: "Sign in with ChatGPT" });
+      expect(botao).toBeEnabled();
+      await userEvent.click(botao);
+      expect(onSignIn).toHaveBeenCalledWith(p);
+    });
+
+    it("codex without onSignIn stays disabled", () => {
+      renderCard(desconectado("codex"));
+      expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeDisabled();
+    });
+  });
 });

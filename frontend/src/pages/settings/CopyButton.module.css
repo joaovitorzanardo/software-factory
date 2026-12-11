@@ -1,0 +1,43 @@
+.button {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  cursor: pointer;
+  background: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-divider);
+  border-radius: var(--radius-sm);
+}
+
+.button:hover {
+  border-color: var(--color-border-hover);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Dois retângulos 10×12, borda 1 px, em (7,6) e (10,9) dentro do botão (a borda de 1 px entra no offset). */
+.back,
+.front {
+  position: absolute;
+  box-sizing: border-box;
+  width: 10px;
+  height: 12px;
+  border: 1px solid var(--color-text-secondary);
+  border-radius: 1px;
+}
+
+.back {
+  top: 5px;
+  left: 6px;
+}
+
+.front {
+  top: 8px;
+  left: 9px;
+  background: var(--color-bg-canvas);
+}

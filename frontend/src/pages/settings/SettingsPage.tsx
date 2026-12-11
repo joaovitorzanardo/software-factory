@@ -3,11 +3,13 @@ import { UnauthorizedError } from "../../api/client";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { CodexSignInDialog } from "./CodexSignInDialog";
 import { FailoverConnector } from "./FailoverConnector";
 import { ProviderCard } from "./ProviderCard";
 import { resumesLine } from "./providerTexts";
 import styles from "./SettingsPage.module.css";
 import type { Provider, ProviderId, ProvidersResponse } from "./types";
+import { useCodexSignIn } from "./useCodexSignIn";
 import { useProviders, type SaveKeyError } from "./useProviders";
 
 // Cópia do que o diálogo mostra: o polling não troca o texto com ele aberto.
@@ -16,6 +18,7 @@ type Desconexao = Pick<Provider, "id" | "label"> & { texto: string };
 // Tela AI providers (Figma 117:791), a única aba de Settings por enquanto.
 export function SettingsPage() {
   const { data, error, reload, saving, swapOrder, setFailover, disconnect, testing, testConnection, saveApiKey } = useProviders();
+  const signin = useCodexSignIn(reload);
   const [desconexao, setDesconexao] = useState<Desconexao | null>(null);
   const [desconectando, setDesconectando] = useState(false);
   // Card que recebe o foco depois de desconectar: o painel com o botão Disconnect some no reload.
@@ -63,6 +66,9 @@ export function SettingsPage() {
             cardsRef={cardsRef}
             onSwap={swapOrder}
             onToggle={setFailover}
+            onSignIn={(p) => {
+              if (p.id === "codex") signin.start();
+            }}
             onDisconnect={(p) => setDesconexao({ id: p.id, label: p.label, texto: p.disconnect_impact?.text ?? "" })}
           />
         ) : error === null ? (
@@ -76,6 +82,19 @@ export function SettingsPage() {
           )
         )}
       </div>
+      {signin.state.phase !== "closed" && (
+        <CodexSignInDialog
+          state={signin.state}
+          onOpened={signin.markOpened}
+          onRestart={signin.start}
+          onCancel={signin.cancel}
+          onDone={() => {
+            signin.close();
+            // O botão que abriu o diálogo some com o card Connected: o foco vai para o card.
+            setFocarCard({ id: "codex" });
+          }}
+        />
+      )}
       {desconexao && (
         <ConfirmDialog
           open
@@ -102,10 +121,11 @@ type ProvidersProps = {
   onSwap: () => void;
   onToggle: (on: boolean) => void;
   onDisconnect: (p: Provider) => void;
+  onSignIn: (p: Provider) => void;
 };
 
 // Primário, conector e o outro provedor. O outro aparece mesmo sem ser fallback.
-function Providers({ data, busy, testing, onTest, onSaveKey, cardsRef, onSwap, onToggle, onDisconnect }: ProvidersProps) {
+function Providers({ data, busy, testing, onTest, onSaveKey, cardsRef, onSwap, onToggle, onDisconnect, onSignIn }: ProvidersProps) {
   const { config, tasks, connector, providers } = data;
   const now = new Date();
   const resumes = tasks.state === "paused" ? resumesLine(tasks.resumes_at, now) : null;
@@ -124,6 +144,7 @@ function Providers({ data, busy, testing, onTest, onSaveKey, cardsRef, onSwap, o
       onTest={onTest}
       onSaveKey={onSaveKey}
       onDisconnect={onDisconnect}
+      onSignIn={p.id === "codex" ? onSignIn : undefined}
     />
   );
 
