@@ -11,7 +11,11 @@ export function ProviderLabel({ provider, iconOnly = false }: { provider: string
   const nome = providerName(provider);
   const icone = provider != null && Object.hasOwn(ICONS, provider) ? ICONS[provider] : null;
   if (iconOnly && icone) {
-    return <img className={styles.icon} src={icone} alt="" width={12} height={12} aria-label={nome} />;
+    return (
+      <span className={styles.label} role="img" aria-label={nome}>
+        <img className={styles.icon} src={icone} alt="" width={12} height={12} />
+      </span>
+    );
   }
   return (
     <span className={styles.label}>

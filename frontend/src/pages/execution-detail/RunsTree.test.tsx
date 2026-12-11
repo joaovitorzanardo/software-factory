@@ -46,6 +46,15 @@ describe("RunsTree", () => {
     expect(a3).not.toHaveAttribute("data-status", "failed");
   });
 
+  it("expõe o nome do provedor no ícone da tentativa", () => {
+    tree();
+    const a2 = screen.getByRole("button", { name: /^Attempt 2/ });
+    expect(within(a2).getByRole("img", { name: "Codex" })).toBeInTheDocument();
+    expect(a2).toHaveAccessibleName(/Attempt 2.*Codex/);
+    const a1 = screen.getByRole("button", { name: /^Attempt 1/ });
+    expect(within(a1).getByRole("img", { name: "Claude" })).toBeInTheDocument();
+  });
+
   it("abre só a tentativa da sessão selecionada", () => {
     tree();
     expect(screen.getByRole("button", { name: /^Attempt 3 of 5/ })).toHaveAttribute("aria-expanded", "true");
