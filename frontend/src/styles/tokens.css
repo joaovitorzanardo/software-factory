@@ -32,6 +32,7 @@
   --color-chart-input: #6ed6af;
   --color-chart-cache: #1f6b53;
   --color-chart-output: #b4ebd6;
+  --color-chart-cache-write: var(--color-border-hover);
 
   --font-family-ui: "Inter", system-ui, sans-serif;
   --font-family-mono: "Roboto Mono", ui-monospace, monospace;
