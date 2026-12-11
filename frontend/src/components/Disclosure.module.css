@@ -1,0 +1,32 @@
+/* Disclosure (Figma 206:5132): chevron 16x16 muted; fechado = chevron-down girado -90°. */
+.disclosure {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+
+.disclosure:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.chevron {
+  width: 16px;
+  height: 16px;
+  background: currentcolor;
+  mask: url("./icons/chevron-down.svg") center / 16px 16px no-repeat;
+  transform: rotate(-90deg);
+}
+
+.disclosure[data-open="true"] .chevron {
+  transform: none;
+}
