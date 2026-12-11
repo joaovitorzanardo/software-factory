@@ -19,13 +19,13 @@ const mudarFailover =
   (on: boolean): Mudanca =>
   (c) => ({ ...c, fallback: c.fallback ?? outro(c.primary), failover: on });
 
-// Volta a ordem; mantém o failover atual se ainda couber.
+// Volta a ordem e mantém o failover atual; com ele ligado, o fallback é o outro provedor.
 const desfazerOrdem =
   (prev: ProviderConfig): Mudanca =>
   (c) => ({
     primary: prev.primary,
-    fallback: prev.fallback,
-    failover: prev.fallback !== null && c.failover,
+    fallback: c.failover ? outro(prev.primary) : prev.fallback,
+    failover: c.failover,
   });
 
 // Volta o failover; o fallback só volta se a ordem não mudou no meio.

@@ -183,6 +183,19 @@ describe("useProviders: config", () => {
     await ocioso(hook);
   });
 
+  it("undo of a swap keeps a failover turned on after it", async () => {
+    const hook = await montar({ primary: "claude", fallback: null, failover: false });
+    act(() => hook.result.current.swapOrder());
+    await achar("Fallback order changed");
+    act(() => hook.result.current.setFailover(true));
+    await achar("Failover turned on");
+    await clicar("Fallback order changed", "Undo");
+    await assentar();
+    expect(puts()).toHaveLength(3);
+    expect(puts()[2]).toEqual({ primary: "claude", fallback: "codex", failover: true });
+    await ocioso(hook);
+  });
+
   it("is optimistic", async () => {
     const hook = await montar();
     const put = pendente();
