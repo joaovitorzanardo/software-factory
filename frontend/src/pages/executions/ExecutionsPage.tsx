@@ -42,11 +42,16 @@ function Placeholders() {
 }
 
 export function ExecutionsPage() {
-  const { filters, setFilter, setPeriod, setPage, sort, toggleSort, apiQuery } = useExecutionFilters();
+  const { filters, setFilter, setPeriod, setPage, clampPage, sort, toggleSort, apiQuery } = useExecutionFilters();
   const { authEpoch } = useAuth();
   const navigate = useNavigate();
   const [openId, setOpenId] = useState<string | null>(null);
   const key = apiQuery;
+
+  // Trocar filtro, período, ordem ou página fecha a linha aberta (o polling mantém a query e a linha).
+  useEffect(() => {
+    setOpenId(null);
+  }, [key]);
 
   // O intervalo do usePolling é fixo em 30 s: mudar o intervalo refaz o efeito e dispara uma carga
   // imediata (e aborta a em voo). A cadência de 5 min sem issue ativa vem de pular os ticks:
@@ -89,9 +94,9 @@ export function ExecutionsPage() {
   // Página além do fim (URL antiga ou total que encolheu no polling): volta para a última válida.
   useEffect(() => {
     if (body && body.total > 0 && body.items.length === 0 && filters.page > 1) {
-      setPage(Math.ceil(body.total / PAGE_SIZE));
+      clampPage(Math.ceil(body.total / PAGE_SIZE));
     }
-    // `setPage` muda a cada render; o efeito depende só dos dados e da página.
+    // `clampPage` muda a cada render; o efeito depende só dos dados e da página.
   }, [body, filters.page]);
 
   const carregando = !sessaoExpirada && !falhou && !dadosAtuais;

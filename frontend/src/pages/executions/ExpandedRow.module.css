@@ -1,4 +1,4 @@
-/* Linha aberta (Figma 214:5128): fundo raised, padding 20/20/20/42 (alinha com o id sob o chevron), gap 20. */
+/* Linha aberta (Figma 214:5128): fundo raised, padding 20/20/20/42 (alinha com o id sob o chevron), gap 20. Os 42px são o mesmo recuo do cabeçalho em ExecutionsTable.module.css: mudando um, mude o outro. */
 .expanded {
   display: flex;
   flex-direction: column;

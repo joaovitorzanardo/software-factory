@@ -23,7 +23,7 @@
   padding-left: var(--space-16);
 }
 
-/* O rótulo "Issue" alinha com o identificador, depois do chevron (Figma 197:4839). */
+/* O rótulo "Issue" alinha com o identificador, depois do chevron (Figma 197:4839). Os 42px são o mesmo recuo do ExpandedRow.module.css: mudando um, mude o outro. */
 .th:first-child {
   padding-left: 42px;
 }

@@ -1,6 +1,6 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation, useParams } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { AuthProvider } from "../../auth/AuthContext";
 import { PIPELINE_EXAMPLES } from "../../components/pipelineExamples";
 import { ExecutionsPage } from "./ExecutionsPage";
@@ -45,11 +45,17 @@ function Detalhe() {
   return <p>Detalhe {useParams().ref}</p>;
 }
 
-function renderPage(path = "/executions") {
+function Voltar() {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(-1)}>Voltar histórico</button>;
+}
+
+function renderPage(path: string | string[] = "/executions") {
   return render(
     <AuthProvider>
-      <MemoryRouter initialEntries={[path]}>
+      <MemoryRouter initialEntries={typeof path === "string" ? [path] : path}>
         <Url />
+        <Voltar />
         <Routes>
           <Route path="/executions" element={<ExecutionsPage />} />
           <Route path="/executions/:ref" element={<Detalhe />} />
@@ -150,6 +156,28 @@ describe("ExecutionsPage", () => {
     renderPage("/executions?page=9");
     await waitFor(() => expect(url()).toContain("page=2"));
     expect(screen.queryByText("No issues in this period")).toBeNull();
+  });
+
+  it("a correção da página substitui a entrada do histórico (Back não fica preso)", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, corpo({ total: 42, items: [] }))));
+    renderPage(["/executions", "/executions?page=9"]);
+    await waitFor(() => expect(url()).toContain("page=2"));
+    await userEvent.click(screen.getByRole("button", { name: "Voltar histórico" }));
+    expect(url()).toBe("");
+  });
+
+  it("trocar o filtro fecha a linha aberta e não reabre ao voltar", async () => {
+    renderPage();
+    await screen.findByText("PER-1");
+    await userEvent.click(screen.getByRole("button", { name: "Expand PER-1" }));
+    expect(screen.getByRole("button", { name: "Collapse PER-1" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("combobox", { name: /Type/ }));
+    await userEvent.click(screen.getByRole("option", { name: "Bug" }));
+    await waitFor(() => expect(ultima().get("type")).toBe("Bug"));
+    expect(await screen.findByRole("button", { name: "Expand PER-1" })).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(screen.getByRole("button", { name: "Voltar histórico" }));
+    await waitFor(() => expect(url()).toBe(""));
+    expect(await screen.findByRole("button", { name: "Expand PER-1" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("lista vazia", async () => {

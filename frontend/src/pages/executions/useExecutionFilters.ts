@@ -27,9 +27,18 @@ export function useExecutionFilters() {
     setParams(next);
   }
 
+  // Correção de página fora do intervalo: troca a entrada do histórico em vez de empilhar outra,
+  // senão o Back volta para a página inválida e a correção a empilha de novo.
+  function clampPage(n: number) {
+    const next = new URLSearchParams(params);
+    if (n <= 1) next.delete("page");
+    else next.set("page", String(n));
+    setParams(next, { replace: true });
+  }
+
   const api = new URLSearchParams(query);
   if (sort === "cost") api.set("sort", "cost");
   api.set("page_size", String(PAGE_SIZE));
 
-  return { filters, setFilter, setPeriod, setPage, sort, toggleSort, apiQuery: api.toString() };
+  return { filters, setFilter, setPeriod, setPage, clampPage, sort, toggleSort, apiQuery: api.toString() };
 }
