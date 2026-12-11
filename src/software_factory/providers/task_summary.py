@@ -10,6 +10,7 @@ failover ligado.
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from software_factory.config import PROVIDERS
 from software_factory.orchestration.token_usage import provider_label
 from software_factory.providers.config_store import ProviderConfig
 from software_factory.providers.selection import ProviderChoice
@@ -86,14 +87,33 @@ def disconnect_impact(provider: str, config: ProviderConfig) -> Impact:
     return Impact("none", "Tasks are not affected.")
 
 
-def connector(config: ProviderConfig) -> tuple[str, str]:
-    """Título e detalhe do conector entre o primário e o fallback."""
+@dataclass(frozen=True)
+class Connector:
+    title: str
+    detail: str
+    can_toggle: bool  # falso: sem o outro provedor conectado não dá para ligar o failover
+
+
+def connector(config: ProviderConfig, usable: Callable[[str], bool]) -> Connector:
+    """Título, detalhe e `can_toggle` do conector entre o primário e o fallback.
+
+    Sem o outro provedor (o de `PROVIDERS` diferente do primário) utilizável, o failover está
+    indisponível: dá para desligá-lo se estiver ligado, não para ligá-lo.
+    """
+    other = next(p for p in sorted(PROVIDERS) if p != config.primary)
+    if not usable(other):
+        return Connector(
+            "Automatic failover is unavailable.",
+            f"Connect {provider_label(other)} to enable failover.",
+            config.failover,
+        )
     if config.fallback is None:
-        return "No fallback provider", _NO_FAILOVER_DETAIL
+        return Connector("No fallback provider", _NO_FAILOVER_DETAIL, True)
     if not config.failover:
-        return "Automatic failover is off", _NO_FAILOVER_DETAIL
-    return (
+        return Connector("Automatic failover is off", _NO_FAILOVER_DETAIL, True)
+    return Connector(
         f"If {provider_label(config.primary)} hits its usage limit → "
         f"switch to {provider_label(config.fallback)}",
         "Switches to the fallback provider at the next session. Work done so far is kept.",
+        True,
     )

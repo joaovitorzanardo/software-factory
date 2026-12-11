@@ -698,7 +698,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     (mesma precedência de `for_provider`) e só aparece com credencial do ambiente.
     `account_display` mascara a parte local (sem `@`, devolve como veio) e `plan_label` tira o
     prefixo `claude_` e acrescenta `plan`.
-  - Resumo e impacto (`providers/task_summary.py`, puro): `tasks`, `connector` e `disconnect_impact`.
+  - Resumo e impacto (`providers/task_summary.py`, puro): `tasks`, `connector` e `disconnect_impact`. `connector` também traz `can_toggle`: sem o outro provedor conectado o failover aparece como indisponível e só pode ser desligado. Muda só a resposta da API, sem restrição de deploy.
     **Decisão:** desconectar o primário não muda `choose_provider` nem `activities.py`; a API só
     informa o impacto. O failover só cobre limite de uso e, sem credencial, a sessão falha no
     `build`; por isso o primário sem credencial dá `tasks.state = "stopped"` mesmo com failover
