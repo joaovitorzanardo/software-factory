@@ -1,0 +1,110 @@
+/* Painel esquerdo do detalhe (Figma 117:4563, "Runs & sessions"). */
+.panel {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--space-16);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-primary);
+}
+
+.title {
+  margin: 0 0 var(--space-16);
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-secondary);
+}
+
+.empty {
+  margin: 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-muted);
+}
+
+.stages,
+.children,
+.sessions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stages { display: flex; flex-direction: column; gap: var(--space-12); }
+.children { margin-top: var(--space-8); display: flex; flex-direction: column; gap: var(--space-4); }
+.sessions { display: flex; flex-direction: column; gap: var(--space-4); margin-top: var(--space-4); }
+
+.stageRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  font: var(--font-ui-13-medium);
+}
+
+.stageDot {
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-border-default);
+}
+.stageDot[data-tone="running"] { background: var(--color-status-running); }
+.stageDot[data-tone="attention"] { background: var(--color-status-attention); }
+.stageDot[data-tone="danger"] { background: var(--color-status-danger); }
+.stageDot[data-tone="success"] { background: var(--color-status-success); }
+.stageDot[data-tone="neutral"] { background: var(--color-text-muted); }
+/* Etapa não iniciada: bolinha vazada. */
+.stageDot[data-tone="pending"] {
+  background: none;
+  border: 1px solid var(--color-status-pending);
+}
+
+.stageName { flex: 1; min-width: 0; }
+.stageDuration { font: var(--font-ui-12-regular); color: var(--color-text-secondary); }
+
+.attempt,
+.session {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-4) var(--space-8);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.attempt:hover,
+.session:hover { background: var(--color-bg-row); }
+.session[aria-current="true"] { background: var(--color-bg-row); }
+
+.chevron { flex: none; width: 10px; color: var(--color-text-muted); font: var(--font-ui-12-regular); }
+.attemptName { font: var(--font-ui-12-regular); color: var(--color-text-secondary); }
+.providers { display: inline-flex; align-items: center; gap: var(--space-4); flex: 1; min-width: 0; }
+.attemptStats { margin-left: auto; font: var(--font-ui-12-regular); color: var(--color-text-secondary); white-space: nowrap; }
+.attempt[data-status="failed"] .attemptStats { color: var(--color-status-danger); }
+
+.sessions { padding-left: var(--space-16); }
+
+.sessionDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-muted);
+}
+.session[data-status="running"] .sessionDot { background: var(--color-status-running); }
+.session[data-status="failed"] .sessionDot { background: var(--color-status-danger); }
+
+.sessionMain { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.activity { font: var(--font-mono-13-regular); overflow-wrap: anywhere; }
+.sub { font: var(--font-mono-12-regular); color: var(--color-text-muted); }
+.sub .sub { font: inherit; }
+
+.sessionSide { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
+.sessionDuration { font: var(--font-ui-12-regular); color: var(--color-text-secondary); }
+.sessionTokens { font: var(--font-ui-13-medium); color: var(--color-text-primary); }
