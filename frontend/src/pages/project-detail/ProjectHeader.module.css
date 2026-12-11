@@ -1,0 +1,69 @@
+/* Detail heading (Figma 117:5211): voltar, linha do título e linha de meta com gap de 10. */
+.cabecalho {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  width: 100%;
+}
+
+.voltar {
+  align-self: flex-start;
+  font: var(--font-ui-12-medium);
+  color: var(--color-brand-accent);
+  text-decoration: none;
+}
+
+.voltar:hover {
+  text-decoration: underline;
+}
+
+.voltar:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.titulo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.chave,
+.badge {
+  padding: var(--space-4) var(--space-8);
+  font: var(--font-ui-12-medium);
+  line-height: normal;
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+}
+
+.chave {
+  color: var(--color-text-secondary);
+  background: var(--color-bg-badge);
+}
+
+.badge {
+  color: var(--color-status-running);
+  background: var(--color-status-running-bg);
+}
+
+.nome {
+  margin: 0;
+  font: var(--font-ui-24-semi-bold);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.espaco {
+  flex: 1;
+}
+
+.meta {
+  margin: 0;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
