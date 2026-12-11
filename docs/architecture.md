@@ -168,7 +168,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 ```
 frontend/src/       # PER-55: SPA React (Vite)
   api/              # cliente fetch (`/api/*`, 401 notificado; `ApiError` traz `status`, `code` e `detail`) e `usePolling`; `types.ts` tem só os tipos compartilhados
-  pages/            # uma pasta por tela (`overview`, `executions`, `execution-detail`, `projects`, `project-detail`, `usage`, `settings`), com a página, os componentes e o `types.ts` que só ela usa; `App.tsx` só tem a linha da rota. O que duas telas usam vai para `components/` ou `api/types.ts`; uma tela não importa de outra
+  pages/            # uma pasta por tela (`overview`, `executions`, `execution-detail`, `projects`, `project-detail`, `usage`, `settings`), com a página, os componentes e o `types.ts` que só ela usa; `App.tsx` só tem a linha da rota. O que duas telas usam vai para `components/` ou `api/types.ts`; uma tela não importa de outra. A Overview (PER-58) consulta `/api/overview` e `/api/health` a cada 30 s (não para sem issue rodando, para perguntas novas aparecerem), porque `/api/overview` pode levar 20 s com o Temporal lento e `usePolling` aborta a chamada anterior
     # `projects/` (PER-63) lista os cards de `/api/projects`; busca (`?q=`) e ordenação (`?sort=asc`) são feitas no front, os demais filtros vão à API; período padrão de 14 dias
   components/       # componentes base (PER-56) e de pipeline (PER-57: `StageProgress`, `StatusLine`, `Stepper`, `StateBlock`, `MetaLine`), com `pipeline.ts` como único lugar das regras de estado; página de exemplo em `/components`
   auth/             # cookie de sessão pelo formulário de token e o aviso de 401

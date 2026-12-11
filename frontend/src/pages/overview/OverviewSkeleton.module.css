@@ -1,0 +1,42 @@
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-20);
+}
+
+.block {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.panel {
+  height: 160px;
+}
+
+.cards {
+  display: flex;
+  gap: var(--space-16);
+}
+
+.card {
+  flex: 1;
+  height: 112px;
+}
+
+.table {
+  height: 320px;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .block {
+    animation: none;
+  }
+}
