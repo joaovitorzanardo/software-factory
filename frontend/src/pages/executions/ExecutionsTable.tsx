@@ -90,7 +90,7 @@ export function ExecutionsTable({ rows, now, openId, onToggle, onOpenExecution, 
                   </td>
                 </tr>
                 {aberta && (
-                  <tr className={styles.expandedRow}>
+                  <tr>
                     <td colSpan={5} className={styles.expandedCell}>
                       <ExpandedRow item={row} now={now} onOpenExecution={onOpenExecution} onAnswer={onAnswer} />
                     </td>

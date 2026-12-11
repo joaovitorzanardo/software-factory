@@ -23,13 +23,18 @@
   padding-left: var(--space-16);
 }
 
+/* O rótulo "Issue" alinha com o identificador, depois do chevron (Figma 197:4839). */
+.th:first-child {
+  padding-left: 42px;
+}
+
 .th:last-child,
 .td:last-child {
   padding-right: var(--space-20);
 }
 
 .thead {
-  height: 52px;
+  height: 44px;
 }
 
 .th {
@@ -49,8 +54,7 @@
   cursor: pointer;
 }
 
-.row:hover,
-.row:focus-within {
+.row:hover {
   background: var(--color-bg-raised);
 }
 
