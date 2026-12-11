@@ -1,6 +1,174 @@
-import { EmptyPage } from "../../shell/EmptyPage";
-import { PAGES } from "../../shell/pages";
+import { useNavigate } from "react-router";
+import { apiGet, UnauthorizedError } from "../../api/client";
+import type { HealthResponse } from "../../api/types";
+import { usePolling } from "../../api/usePolling";
+import { useAuth } from "../../auth/AuthContext";
+import { Alert } from "../../components/Alert";
+import { Button, ExternalLinkButton } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
+import { formatCost } from "../../components/format";
+import { IssueTable } from "../../components/IssueTable";
+import { KpiCard } from "../../components/KpiCard";
+import { executionPath } from "../../shell/pages";
+import { SHELL_POLL_MS } from "../../shell/useShellData";
+import { costDelta, countDelta, temporalDown, webhookNotice } from "./overview";
+import styles from "./OverviewPage.module.css";
+import { OverviewSkeleton } from "./OverviewSkeleton";
+import { Panel } from "./Panel";
+import { QuestionCard } from "./QuestionCard";
+import type { OverviewResponse } from "./types";
+
+const README = "https://github.com/joaovitorzanardo/software-factory/blob/main/README.md";
+const WEBHOOK_TITLE = "No events from Linear";
+const WEBHOOK_TEXT = "No webhook received in the last 24h. Check the webhook URL and that it subscribes to Issues and Comments.";
+
+// Centraliza um EmptyState na área de conteúdo.
+function Centered({ children }: { children: React.ReactNode }) {
+  return <div className={styles.centered}>{children}</div>;
+}
 
 export function OverviewPage() {
-  return <EmptyPage title={PAGES.overview.label} />;
+  const { authEpoch } = useAuth();
+  const navigate = useNavigate();
+  // /api/overview pode levar 20 s com o Temporal lento e o polling aborta a chamada anterior: 30 s, sempre ligado.
+  const overview = usePolling((s) => apiGet<OverviewResponse>("/api/overview", s), SHELL_POLL_MS, [authEpoch]);
+  const health = usePolling((s) => apiGet<HealthResponse>("/api/health", s), SHELL_POLL_MS, [authEpoch]);
+  const retry = () => {
+    health.reload();
+    overview.reload();
+  };
+
+  const data = overview.data;
+  const down = temporalDown(health.data, data);
+  const aviso = webhookNotice(health.data, data);
+  const falhou = overview.error != null && !(overview.error instanceof UnauthorizedError);
+  const retryButton = (
+    <Button size="small" onClick={retry}>
+      Retry
+    </Button>
+  );
+
+  function corpo() {
+    if (health.data?.workspace.new) {
+      return (
+        <Centered>
+          <EmptyState
+            title="Connect your first project"
+            description="Link a GitHub repo in a Linear project's Resources and add a .factory.toml with test_command."
+            action={<ExternalLinkButton href={`${README}#setup`} arrow={false}>Read setup guide</ExternalLinkButton>}
+          />
+        </Centered>
+      );
+    }
+    if (data == null && overview.error != null) return null;
+    // Sem dados do overview, ou sem nada do health ainda (e sem erro dele), mostra o esqueleto.
+    if (data == null || (health.data == null && health.error == null)) return <OverviewSkeleton />;
+    if (aviso === "empty") {
+      return (
+        <Centered>
+          <EmptyState
+            title={WEBHOOK_TITLE}
+            description={WEBHOOK_TEXT}
+            action={<ExternalLinkButton href={`${README}#webhook-do-linear`} arrow={false}>Check webhook</ExternalLinkButton>}
+          />
+        </Centered>
+      );
+    }
+    const now = new Date();
+    const abrir = (identifier: string) => navigate(executionPath(identifier));
+    const ativas = data.active.length;
+    const { cards } = data;
+    return (
+      <>
+        {aviso === "alert" && (
+          <Alert
+            tone="attention"
+            title={WEBHOOK_TITLE}
+            description={WEBHOOK_TEXT}
+            action={<ExternalLinkButton href={`${README}#webhook-do-linear`} size="small" arrow={false}>Check webhook</ExternalLinkButton>}
+          />
+        )}
+        {data.needs_you.length > 0 && (
+          <Panel
+            title="Needs you"
+            badge={data.needs_you.length}
+            note={
+              down
+                ? "Questions the factory posted in Linear. Answering and approving need Temporal, so they are off until the connection is back."
+                : "Questions the factory posted in Linear. It waits up to 7 days for a reply."
+            }
+            link={{ to: "/executions?state=waiting", label: `View all ${data.needs_you.length} →` }}
+          >
+            {data.needs_you.map((item) => (
+              <QuestionCard
+                key={item.issue_id}
+                item={item}
+                now={now}
+                temporalDown={down}
+                onAnswer={(i) => abrir(i.identifier)}
+                onApproveMerge={(i) => abrir(i.identifier)}
+              />
+            ))}
+          </Panel>
+        )}
+        <div className={styles.cards}>
+          {down ? (
+            <KpiCard label="Active issues" value={null} detail="Live state unavailable" />
+          ) : (
+            <KpiCard
+              label="Active issues"
+              value={cards.active_issues.current == null ? null : String(cards.active_issues.current)}
+              {...countDelta(cards.active_issues.current, cards.active_issues.previous)}
+            />
+          )}
+          <KpiCard label="Merged this week" value={String(cards.merges.current)} {...countDelta(cards.merges.current, cards.merges.previous)} />
+          <KpiCard
+            label="Cost this week"
+            value={cards.cost.current.cost_usd == null ? null : formatCost(cards.cost.current.cost_usd)}
+            {...costDelta(cards.cost.current.cost_usd, cards.cost.previous.cost_usd)}
+          />
+        </div>
+        <Panel
+          title="Active issues"
+          note={down ? "—" : `${ativas} ${ativas === 1 ? "issue" : "issues"}`}
+          noteTone="muted"
+          link={{ to: "/executions", label: "View all issues →" }}
+        >
+          {down ? (
+            <EmptyState title="Active issues unavailable" description="Active issues are unavailable while Temporal is unreachable." />
+          ) : (
+            <IssueTable
+              rows={data.active}
+              now={now}
+              onOpen={abrir}
+              empty={<EmptyState title="No active issues" description="Issues the factory picks up from Linear show up here." />}
+            />
+          )}
+        </Panel>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <h1 className={styles.srOnly}>Overview</h1>
+      {falhou && (
+        <Alert
+          tone="danger"
+          title="Can't load the overview"
+          description="The factory API didn't respond. Retrying every 30 seconds."
+          action={retryButton}
+        />
+      )}
+      {down && (
+        <Alert
+          tone="danger"
+          title="Can't reach Temporal"
+          description="Workflows aren't starting. Webhooks will be retried by Linear."
+          action={retryButton}
+        />
+      )}
+      {corpo()}
+    </>
+  );
 }
