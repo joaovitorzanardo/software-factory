@@ -49,3 +49,8 @@ export function periodText(p: PeriodValue): string {
   if (p.period !== "range") return PRESETS[p.period];
   return `${DIA_CURTO.format(parseDay(p.from))} – ${DIA_CURTO.format(parseDay(p.to))}`;
 }
+
+// Custo utilizável: número finito e positivo (null, NaN e 0 ficam de fora).
+export function validCost(n: number | null | undefined): n is number {
+  return n != null && Number.isFinite(n) && n > 0;
+}

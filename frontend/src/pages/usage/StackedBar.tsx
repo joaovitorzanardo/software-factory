@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { formatCost } from "../../components/format";
+import { formatShare, stageName, validCost } from "./usageFormat";
+import type { StageCosts } from "./types";
 import styles from "./StackedBar.module.css";
 
 export type BarTone = "plan" | "implement" | "review" | "input" | "cache_write" | "cache_read" | "output" | "other";
@@ -6,6 +9,21 @@ export type BarSegment = { key: string; label: string; tone: BarTone; value: num
 
 export function stageTone(stage: string): BarTone {
   return stage === "plan" || stage === "implement" || stage === "review" ? stage : "other";
+}
+
+const ETAPAS = ["plan", "implement", "review"] as const;
+
+// Segmentos por etapa; o % é da soma das etapas desenhadas.
+export function stageSegments(stages: StageCosts): BarSegment[] {
+  const partes = ETAPAS.map((e) => ({ e, v: stages[e]?.cost_usd ?? null })).filter((p) => validCost(p.v));
+  const soma = partes.reduce((s, p) => s + (p.v as number), 0);
+  return partes.map(({ e, v }) => ({
+    key: e,
+    label: stageName(e),
+    tone: stageTone(e),
+    value: v as number,
+    text: `${stageName(e)} · ${formatCost(v)} · ${formatShare((v as number) / soma)}`,
+  }));
 }
 
 type StackedBarProps = {

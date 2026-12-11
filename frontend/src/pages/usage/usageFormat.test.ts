@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatClock, formatMultiple, formatShare, periodText, plural, stageName, tokensText } from "./usageFormat";
+import { formatClock, formatMultiple, formatShare, periodText, plural, stageName, tokensText, validCost } from "./usageFormat";
 
 describe("usageFormat", () => {
   it("formata a fatia", () => {
@@ -43,5 +43,11 @@ describe("usageFormat", () => {
     expect(periodText({ period: "14d" })).toBe("last 14 days");
     expect(periodText({ period: "30d" })).toBe("last 30 days");
     expect(periodText({ period: "range", from: "2026-12-01", to: "2026-12-07" })).toBe("Dec 1 – Dec 7");
+  });
+});
+
+describe("validCost", () => {
+  it("accepts only finite positive numbers", () => {
+    expect([1.5, 0, -1, NaN, Infinity, null, undefined].map(validCost)).toEqual([true, false, false, false, false, false, false]);
   });
 });

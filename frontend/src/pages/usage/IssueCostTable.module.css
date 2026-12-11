@@ -1,0 +1,148 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  padding: 18px 0 var(--space-8);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+}
+
+.header {
+  display: flex;
+  gap: var(--space-16);
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 0 var(--space-20);
+}
+
+.heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.titleText {
+  margin: 0;
+  font: var(--font-ui-14-medium);
+  color: var(--color-text-primary);
+}
+
+.subtitle {
+  margin: 0;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.viewAll {
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-secondary);
+  text-decoration: none;
+}
+
+.viewAll:hover {
+  color: var(--color-text-primary);
+}
+
+/* overflow-x corta também na vertical; o th tem altura de sobra para o tooltip. */
+.scroll {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  min-width: 1100px;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.th,
+.cell {
+  padding-right: var(--space-8);
+  padding-left: var(--space-8);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.th:first-child,
+.cell:first-child {
+  padding-left: var(--space-20);
+}
+
+.th:last-child,
+.cell:last-child {
+  padding-right: var(--space-20);
+}
+
+.th {
+  padding-top: var(--space-12);
+  padding-bottom: var(--space-12);
+  font: var(--font-ui-12-medium);
+  color: var(--color-text-muted);
+}
+
+.cell {
+  padding-top: var(--space-12);
+  padding-bottom: var(--space-12);
+}
+
+.row {
+  cursor: pointer;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.row:hover {
+  background: var(--color-bg-control);
+}
+
+.num {
+  font: var(--font-numeric-13-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+  text-align: right;
+}
+
+.id {
+  display: block;
+  font: var(--font-mono-12-regular);
+  color: var(--color-text-muted);
+  text-decoration: none;
+}
+
+.id:hover {
+  color: var(--color-text-primary);
+}
+
+.title {
+  display: block;
+  overflow: hidden;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Trilho de 136 px: a barra da issue mais cara o preenche. */
+.track {
+  width: 136px;
+}
+
+.cost,
+.multiple {
+  display: block;
+}
+
+.multiple {
+  font: var(--font-ui-12-regular);
+}
+
+td[data-outlier="true"] .cost,
+td[data-outlier="true"] .multiple {
+  color: var(--color-status-attention);
+}
+
+.drivers {
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
