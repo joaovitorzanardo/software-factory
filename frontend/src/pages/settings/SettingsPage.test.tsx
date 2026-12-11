@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { AuthProvider } from "../../auth/AuthContext";
 import { ToastProvider } from "../../components/Toast";
 import { provider, providersResponse } from "./fixtures";
@@ -50,9 +51,20 @@ async function abrir() {
   return pagina;
 }
 
+// Como no navegador, o clique foca o botão antes.
 async function clicar(nome: string, dentro: HTMLElement = document.body) {
-  fireEvent.click(within(dentro).getByRole("button", { name: nome }));
+  const botao = within(dentro).getByRole("button", { name: nome });
+  botao.focus();
+  fireEvent.click(botao);
   await avancar(0);
+}
+
+// O user-event passa pelo asyncWrapper do RTL, que espera um setTimeout(0): com o relógio parado,
+// ele só termina se o tempo andar junto.
+async function usar(acao: () => Promise<void>) {
+  const feito = acao();
+  await avancar(0);
+  await feito;
 }
 
 const cards = () => screen.getAllByRole("region").map((s) => s.getAttribute("aria-label"));
@@ -111,8 +123,8 @@ describe("SettingsPage", () => {
     rotas[`PUT ${CONFIG}`] = () => put.promessa;
     await clicar("Swap order");
     expect(cards()).toEqual(["Codex", "Claude Code"]);
-    expect(screen.getByRole("button", { name: "Swap order" })).toBeDisabled();
-    expect(screen.getByRole("switch")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Swap order" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-disabled", "true");
     expect(within(screen.getByRole("region", { name: "Claude Code" })).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
     expect(JSON.parse(chamadas("PUT", CONFIG)[0].body as string)).toEqual({ primary: "codex", fallback: "claude", failover: true });
   });
@@ -125,6 +137,54 @@ describe("SettingsPage", () => {
     await avancar(0);
     expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
     expect(JSON.parse(chamadas("PUT", CONFIG)[0].body as string)).toEqual({ primary: "claude", fallback: "codex", failover: false });
+  });
+
+  describe("focus stays on the control used", () => {
+    const trocar = () => screen.getByRole("button", { name: "Swap order" });
+    const chave = () => screen.getByRole("switch", { name: "Automatic failover" });
+
+    it("Swap order", async () => {
+      await abrir();
+      const put = pendente();
+      rotas[`PUT ${CONFIG}`] = () => put.promessa;
+      trocar().focus();
+      fireEvent.click(trocar());
+      await avancar(0);
+      expect(cards()).toEqual(["Codex", "Claude Code"]);
+      expect(document.activeElement).toBe(trocar());
+      // Ocupado: parece desabilitado, mas segura o foco e ignora o clique.
+      expect(trocar()).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(trocar());
+      await avancar(0);
+      expect(chamadas("PUT", CONFIG)).toHaveLength(1);
+      rotas[`GET ${LISTA}`] = ok({
+        config: { primary: "codex", fallback: "claude", failover: true },
+        providers: [provider("claude", { role: "fallback" }), provider("codex", { role: "primary" })],
+      });
+      await put.resolver(ok({ config: { primary: "codex", fallback: "claude", failover: true } })());
+      await avancar(0);
+      expect(trocar()).not.toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(trocar());
+    });
+
+    it.each(["click", " ", "{Enter}"])("failover switch (%s)", async (tecla) => {
+      const user = userEvent.setup({ delay: null });
+      await abrir();
+      const put = pendente();
+      rotas[`PUT ${CONFIG}`] = () => put.promessa;
+      chave().focus();
+      await usar(() => (tecla === "click" ? user.click(chave()) : user.keyboard(tecla)));
+      await avancar(0);
+      expect(chamadas("PUT", CONFIG)).toHaveLength(1);
+      expect(chave()).toHaveAttribute("aria-checked", "false");
+      expect(chave()).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(chave());
+      await usar(() => user.keyboard(" "));
+      expect(chamadas("PUT", CONFIG)).toHaveLength(1);
+      await put.resolver(ok({ config: { primary: "claude", fallback: "codex", failover: false } })());
+      await avancar(0);
+      expect(document.activeElement).toBe(chave());
+    });
   });
 
   it.each(["primary", "failover", "paused", "stopped"] as const)("task line: %s", async (state) => {
@@ -229,6 +289,31 @@ describe("SettingsPage", () => {
 
       await del.resolver(resposta(status));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("focus goes to the card, which keeps it after the reload", async () => {
+      const dialogo = await pedir();
+      const get = pendente();
+      rotas[`GET ${LISTA}`] = () => get.promessa;
+      rotas[`DELETE ${CREDENCIAL}`] = () => resposta(204);
+      await clicar("Disconnect", dialogo);
+      await avancar(0);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      const card = screen.getByRole("region", { name: "Claude Code" });
+      expect(document.activeElement).toBe(card);
+      await get.resolver(ok({ providers: [provider("claude", { status: "disconnected" }), provider("codex")] })());
+      await avancar(0);
+      expect(within(card).queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(card);
+    });
+
+    it("a failed disconnect gives focus back to the button", async () => {
+      const dialogo = await pedir();
+      rotas[`DELETE ${CREDENCIAL}`] = () => resposta(500);
+      await clicar("Disconnect", dialogo);
+      await avancar(0);
+      const card = screen.getByRole("region", { name: "Claude Code" });
+      expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Disconnect" }));
     });
   });
 

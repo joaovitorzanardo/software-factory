@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type Ref } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import claudeIcon from "./icons/claude.svg";
@@ -13,10 +13,11 @@ const STATUS_LABEL = { connected: "Connected", disconnected: "Not connected", ex
 const ROLE_LABEL = { primary: "Primary", fallback: "Fallback" };
 const UNREADABLE = "The saved credential can't be read. Check FACTORY_CREDENTIALS_KEY on the server.";
 
-type Props = { provider: Provider; now: Date; onDisconnect: (p: Provider) => void };
+type Props = { provider: Provider; now: Date; onDisconnect: (p: Provider) => void; ref?: Ref<HTMLElement> };
 
 // Card de provedor de IA (Figma 117:863). Só mostra máscara, conta exibível e nome da variável de ambiente.
-export function ProviderCard({ provider: p, now, onDisconnect }: Props) {
+// O `ref` vai na section, que aceita foco por script (o foco vai para ela depois de desconectar).
+export function ProviderCard({ provider: p, now, onDisconnect, ref }: Props) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const disconnected = p.status === "disconnected";
@@ -24,7 +25,7 @@ export function ProviderCard({ provider: p, now, onDisconnect }: Props) {
   const percent = usagePercent(p);
 
   return (
-    <section className={styles.card} aria-label={p.label} data-status={p.status}>
+    <section ref={ref} className={styles.card} aria-label={p.label} data-status={p.status} tabIndex={-1}>
       <div className={styles.main}>
         <span className={styles.logo}>
           <img src={ICONS[p.id]} alt="" width={24} height={24} />

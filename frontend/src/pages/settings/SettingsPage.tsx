@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { UnauthorizedError } from "../../api/client";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
@@ -7,7 +7,7 @@ import { FailoverConnector } from "./FailoverConnector";
 import { ProviderCard } from "./ProviderCard";
 import { resumesLine } from "./providerTexts";
 import styles from "./SettingsPage.module.css";
-import type { Provider, ProvidersResponse } from "./types";
+import type { Provider, ProviderId, ProvidersResponse } from "./types";
 import { useProviders } from "./useProviders";
 
 // Cópia do que o diálogo mostra: o polling não troca o texto com ele aberto.
@@ -18,12 +18,20 @@ export function SettingsPage() {
   const { data, error, reload, saving, swapOrder, setFailover, disconnect } = useProviders();
   const [desconexao, setDesconexao] = useState<Desconexao | null>(null);
   const [desconectando, setDesconectando] = useState(false);
+  // Card que recebe o foco depois de desconectar: o painel com o botão Disconnect some no reload.
+  const cardsRef = useRef<Partial<Record<ProviderId, HTMLElement | null>>>({});
+  const [focarCard, setFocarCard] = useState<{ id: ProviderId } | null>(null);
+  // Roda depois de o diálogo fechar e devolver o foco ao botão, que ainda existe até o reload.
+  useEffect(() => {
+    if (focarCard) cardsRef.current[focarCard.id]?.focus();
+  }, [focarCard]);
 
   async function confirmar(alvo: Desconexao) {
     setDesconectando(true);
-    await disconnect(alvo);
+    const desconectou = await disconnect(alvo);
     setDesconectando(false);
     setDesconexao(null);
+    if (desconectou) setFocarCard({ id: alvo.id });
   }
 
   return (
@@ -49,6 +57,7 @@ export function SettingsPage() {
           <Providers
             data={data}
             busy={saving}
+            cardsRef={cardsRef}
             onSwap={swapOrder}
             onToggle={setFailover}
             onDisconnect={(p) => setDesconexao({ id: p.id, label: p.label, texto: p.disconnect_impact?.text ?? "" })}
@@ -83,20 +92,31 @@ export function SettingsPage() {
 type ProvidersProps = {
   data: ProvidersResponse;
   busy: boolean;
+  cardsRef: RefObject<Partial<Record<ProviderId, HTMLElement | null>>>;
   onSwap: () => void;
   onToggle: (on: boolean) => void;
   onDisconnect: (p: Provider) => void;
 };
 
 // Primário, conector e o outro provedor. O outro aparece mesmo sem ser fallback.
-function Providers({ data, busy, onSwap, onToggle, onDisconnect }: ProvidersProps) {
+function Providers({ data, busy, cardsRef, onSwap, onToggle, onDisconnect }: ProvidersProps) {
   const { config, tasks, connector, providers } = data;
   const now = new Date();
   const resumes = tasks.state === "paused" ? resumesLine(tasks.resumes_at, now) : null;
   const primario = providers.filter((p) => p.id === config.primary);
   const outros = providers.filter((p) => p.id !== config.primary);
   // A chave por id faz o card mudar de lugar na troca sem perder o painel aberto.
-  const card = (p: Provider) => <ProviderCard key={p.id} provider={p} now={now} onDisconnect={onDisconnect} />;
+  const card = (p: Provider) => (
+    <ProviderCard
+      key={p.id}
+      ref={(el) => {
+        cardsRef.current[p.id] = el;
+      }}
+      provider={p}
+      now={now}
+      onDisconnect={onDisconnect}
+    />
+  );
 
   return (
     <>

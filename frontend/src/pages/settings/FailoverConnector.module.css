@@ -118,7 +118,8 @@
   outline-offset: 2px;
 }
 
-.toggle:disabled {
+.toggle:disabled,
+.toggle[aria-disabled="true"] {
   cursor: default;
   opacity: 0.4;
 }

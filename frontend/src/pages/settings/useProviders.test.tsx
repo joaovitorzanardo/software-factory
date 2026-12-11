@@ -530,7 +530,7 @@ describe("useProviders: disconnect", () => {
     const hook = await montar();
     desviar("DELETE", CREDENCIAL, Promise.reject(new TypeError("rede")));
     await act(async () => {
-      await expect(hook.result.current.disconnect(claude)).resolves.toBeUndefined();
+      await expect(hook.result.current.disconnect(claude)).resolves.toBe(false);
     });
     expect(screen.getByText("Couldn't disconnect Claude Code")).toBeInTheDocument();
   });

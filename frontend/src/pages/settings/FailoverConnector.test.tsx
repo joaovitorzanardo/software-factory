@@ -61,9 +61,14 @@ describe("FailoverConnector", () => {
     expect(onToggle.mock.calls).toEqual([[false]]);
   });
 
-  it("busy", () => {
-    renderConector({ busy: true });
-    expect(chave()).toBeDisabled();
-    expect(trocar()).toBeDisabled();
+  it("busy looks disabled, keeps focus and ignores clicks", async () => {
+    const { onSwap, onToggle } = renderConector({ busy: true });
+    for (const controle of [chave(), trocar()]) {
+      expect(controle).toHaveAttribute("aria-disabled", "true");
+      expect(controle).toBeEnabled();
+      await userEvent.click(controle);
+    }
+    expect(onSwap).not.toHaveBeenCalled();
+    expect(onToggle).not.toHaveBeenCalled();
   });
 });

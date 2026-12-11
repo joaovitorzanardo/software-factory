@@ -52,7 +52,7 @@ export function useProviders(): {
   saving: boolean;
   swapOrder: () => void;
   setFailover: (on: boolean) => void;
-  disconnect: (p: Pick<Provider, "id" | "label">) => Promise<void>;
+  disconnect: (p: Pick<Provider, "id" | "label">) => Promise<boolean>;
 } {
   const { authEpoch } = useAuth();
   const { show } = useToast();
@@ -183,14 +183,16 @@ export function useProviders(): {
   );
 
   const disconnect = useCallback(
-    async (p: Pick<Provider, "id" | "label">): Promise<void> => {
+    // Diz se desconectou; nunca rejeita.
+    async (p: Pick<Provider, "id" | "label">): Promise<boolean> => {
       try {
         await apiSend("DELETE", `/api/providers/${p.id}/credential`);
         versao.current += 1;
         show({ kind: "saved", message: `${p.label} disconnected` });
         if (montado.current) reload();
+        return true;
       } catch (e) {
-        if (e instanceof UnauthorizedError) return;
+        if (e instanceof UnauthorizedError) return false;
         // 409: a credencial vem do ambiente; repetir não adianta.
         const semRetry = e instanceof ApiError && e.status === 409;
         show({
@@ -198,6 +200,7 @@ export function useProviders(): {
           message: `Couldn't disconnect ${p.label}`,
           action: semRetry ? undefined : { label: "Retry", onClick: () => void disconnect(p) },
         });
+        return false;
       }
     },
     [reload, show],
