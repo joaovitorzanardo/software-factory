@@ -3,7 +3,8 @@ import { ApiError, apiGet, apiSend, UnauthorizedError } from "../../api/client";
 import { usePolling } from "../../api/usePolling";
 import { useAuth } from "../../auth/AuthContext";
 import { useToast } from "../../components/Toast";
-import type { Provider, ProviderConfig, ProviderId, ProvidersResponse } from "./types";
+import { UNREADABLE } from "./texts";
+import type { Provider, ProviderConfig, ProviderId, ProvidersResponse, TestResult } from "./types";
 
 export const PROVIDERS_POLL_MS = 30_000;
 
@@ -14,6 +15,9 @@ type Campo = "failover" | "primary";
 type Sucesso = { message: string; campo: Campo };
 // Undo: config de antes da ação e a que o servidor gravou por ela.
 type Desfazer = { campo: Campo; prev: ProviderConfig; gravada: ProviderConfig };
+
+// Erro do PUT da chave, para o campo mostrar inline.
+export type SaveKeyError = "invalid" | "env_managed" | "no_master_key" | "failed";
 
 const UNDO_STALE = "Couldn't undo: settings changed since.";
 
@@ -53,6 +57,9 @@ export function useProviders(): {
   swapOrder: () => void;
   setFailover: (on: boolean) => void;
   disconnect: (p: Pick<Provider, "id" | "label">) => Promise<boolean>;
+  testing: ReadonlySet<ProviderId>;
+  testConnection: (p: Pick<Provider, "id" | "label">) => Promise<void>;
+  saveApiKey: (p: Pick<Provider, "id" | "label">, value: string) => Promise<SaveKeyError | null>;
 } {
   const { authEpoch } = useAuth();
   const { show } = useToast();
@@ -206,10 +213,65 @@ export function useProviders(): {
     [reload, show],
   );
 
+  // Testes em voo: o state é o que a tela mostra, o ref é o que barra a segunda chamada.
+  const [testing, setTesting] = useState<ReadonlySet<ProviderId>>(new Set());
+  const testandoRef = useRef<Set<ProviderId>>(new Set());
+
+  const testConnection = useCallback(
+    // Nunca rejeita. Ao fim, ok ou não, recarrega: o resultado vive no servidor.
+    async function testarAgora(p: Pick<Provider, "id" | "label">): Promise<void> {
+      if (testandoRef.current.has(p.id)) return;
+      testandoRef.current.add(p.id);
+      if (montado.current) setTesting(new Set(testandoRef.current));
+      try {
+        const r = await apiSend<TestResult>("POST", `/api/providers/${p.id}/test`);
+        if (r?.ok) show({ kind: "saved", message: `${p.label} connection works` });
+      } catch (e) {
+        if (e instanceof UnauthorizedError) return;
+        if (e instanceof ApiError && e.status === 409) {
+          // Repetir não adianta: falta credencial ou o servidor não consegue lê-la.
+          show({ kind: "error", message: e.code === "no_credential" ? `Connect ${p.label} before testing.` : UNREADABLE });
+        } else {
+          show({ kind: "error", message: `Couldn't test ${p.label}`, action: { label: "Retry", onClick: () => void testarAgora(p) } });
+        }
+      } finally {
+        testandoRef.current.delete(p.id);
+        if (montado.current) {
+          setTesting(new Set(testandoRef.current));
+          reload();
+        }
+      }
+    },
+    [reload, show],
+  );
+
+  const saveApiKey = useCallback(
+    // O valor digitado só vai no corpo do PUT: nunca em toast, log ou URL.
+    async (p: Pick<Provider, "id" | "label">, value: string): Promise<SaveKeyError | null> => {
+      try {
+        await apiSend("PUT", `/api/providers/${p.id}/credential`, { kind: "api_key", value });
+      } catch (e) {
+        if (e instanceof ApiError) {
+          if (e.status === 422) return "invalid";
+          if (e.status === 409) return "env_managed";
+          if (e.status === 503) return "no_master_key";
+        }
+        return "failed";
+      }
+      versao.current += 1;
+      show({ kind: "saved", message: "API key saved" });
+      // O card já mostra o novo método enquanto o teste roda.
+      if (montado.current) reload();
+      void testConnection(p);
+      return null;
+    },
+    [reload, show, testConnection],
+  );
+
   const data = useMemo(
     () => (confirmado && otimista ? comConfig(confirmado, otimista) : confirmado),
     [confirmado, otimista],
   );
 
-  return { data, error, reload, saving, swapOrder, setFailover, disconnect };
+  return { data, error, reload, saving, swapOrder, setFailover, disconnect, testing, testConnection, saveApiKey };
 }

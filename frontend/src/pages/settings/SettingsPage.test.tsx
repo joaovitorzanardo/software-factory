@@ -317,17 +317,56 @@ describe("SettingsPage", () => {
     });
   });
 
+  describe("manage panel", () => {
+    const TESTE = "/api/providers/claude/test";
+    const claudeCard = () => screen.getByRole("region", { name: "Claude Code" });
+
+    it("tests the connection from the panel", async () => {
+      await abrir();
+      await clicar("Manage", claudeCard());
+      rotas[`POST ${TESTE}`] = () => resposta(200, { ok: true, auth_error: false, error_code: null, http_status: null, tested_at: "2026-12-11T12:00:00Z" });
+      rotas[`GET ${LISTA}`] = ok({
+        providers: [provider("claude", { last_test: { tested_at: "2026-12-11T12:00:00Z", ok: true, error_code: null, http_status: null } }), provider("codex")],
+      });
+      await clicar("Test connection", claudeCard());
+      expect(chamadas("POST", TESTE)).toHaveLength(1);
+      expect(screen.getByText("Claude Code connection works")).toBeInTheDocument();
+      expect(within(claudeCard()).getByText(/Last tested just now/)).toBeInTheDocument();
+    });
+
+    it("switches to API key and saves", async () => {
+      const user = userEvent.setup({ delay: null });
+      await abrir();
+      await clicar("Manage", claudeCard());
+      await usar(() => user.click(within(claudeCard()).getByRole("combobox", { name: /Authentication method/ })));
+      await usar(() => user.click(screen.getByRole("option", { name: "API key" })));
+      const dialogo = screen.getByRole("dialog", { name: "Switch to API key?" });
+      await clicar("Switch to API key", dialogo);
+      const calls: string[] = [];
+      rotas[`PUT ${CREDENCIAL}`] = () => (calls.push("PUT"), resposta(200, {}));
+      rotas[`POST ${TESTE}`] = () => (calls.push("POST"), resposta(200, { ok: true, auth_error: false, error_code: null, http_status: null, tested_at: "2026-12-11T12:00:00Z" }));
+      await usar(() => user.type(within(claudeCard()).getByPlaceholderText("Paste your API key"), "sk-ant-segredo"));
+      await clicar("Save key", claudeCard());
+      await avancar(0);
+      expect(calls).toEqual(["PUT", "POST"]);
+      expect(JSON.parse(chamadas("PUT", CREDENCIAL)[0].body as string)).toEqual({ kind: "api_key", value: "sk-ant-segredo" });
+      expect(screen.getByText("API key saved")).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent("sk-ant-segredo");
+    });
+  });
+
   it("never shows secrets", async () => {
     rotas[`GET ${LISTA}`] = ok({
       providers: [
-        { ...provider("claude"), account: "joao@gmail.com", last_test: { tested_at: "2026-12-11T11:58:00Z", message: "segredo" } } as ReturnType<typeof provider>,
+        { ...provider("claude"), account: "joao@example.com", last_test: { tested_at: "2026-12-11T11:58:00Z", ok: true, error_code: null, http_status: null, message: "segredo sk-xyz" } } as ReturnType<typeof provider>,
         provider("codex"),
       ],
     });
     await abrir();
     await clicar("Manage", screen.getByRole("region", { name: "Claude Code" }));
     expect(cards()).toHaveLength(2);
-    expect(document.body).not.toHaveTextContent("joao@gmail.com");
+    expect(document.body).not.toHaveTextContent("joao@example.com");
     expect(document.body).not.toHaveTextContent("segredo");
+    expect(document.body).not.toHaveTextContent("sk-xyz");
   });
 });

@@ -139,4 +139,63 @@ describe("Select", () => {
     await user.keyboard("{Enter}");
     expect(onChange).toHaveBeenCalledWith(null);
   });
+  describe("variante field", () => {
+    const metodos = [
+      { value: "api_key", label: "API key" },
+      { value: "oauth", label: "OAuth", disabled: true },
+      { value: "token", label: "Token" },
+    ];
+
+    function montarCampo(value: string | null = "api_key") {
+      const onChange = vi.fn();
+      render(
+        <Select variant="field" label="Authentication method" options={metodos} value={value} onChange={onChange} />,
+      );
+      return { onChange, caixa: screen.getByRole("combobox", { name: /Authentication method/ }) };
+    }
+
+    it("field variant: label above, no all option", async () => {
+      const user = userEvent.setup();
+      const { caixa } = montarCampo();
+      expect(screen.getByText("Authentication method")).toBeInTheDocument();
+      await user.click(caixa);
+      expect(screen.getAllByRole("option")).toHaveLength(3);
+      expect(screen.queryByRole("option", { name: /All/ })).not.toBeInTheDocument();
+    });
+
+    it("field variant marks the chosen option", async () => {
+      const user = userEvent.setup();
+      const { caixa } = montarCampo();
+      await user.click(caixa);
+      expect(screen.getByRole("option", { name: "API key" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("option", { name: "Token" })).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("disabled select does not open", async () => {
+      const user = userEvent.setup();
+      render(<Select variant="field" disabled label="Method" options={metodos} value="api_key" onChange={() => {}} />);
+      const caixa = screen.getByRole("combobox");
+      expect(caixa).toBeDisabled();
+      await user.click(caixa);
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    });
+
+    it("skips and ignores a disabled option", async () => {
+      const user = userEvent.setup();
+      const { caixa, onChange } = montarCampo();
+      caixa.focus();
+      await user.keyboard("{ArrowDown}");
+      const ativo = () => document.getElementById(caixa.getAttribute("aria-activedescendant") ?? "");
+      expect(ativo()).toHaveTextContent("API key");
+      await user.keyboard("{ArrowDown}");
+      expect(ativo()).toHaveTextContent("Token");
+      await user.keyboard("{ArrowUp}");
+      expect(ativo()).toHaveTextContent("API key");
+      const oauth = screen.getByRole("option", { name: "OAuth" });
+      expect(oauth).toHaveAttribute("aria-disabled", "true");
+      await user.click(oauth);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole("listbox")).toBeInTheDocument();
+    });
+  });
 });
