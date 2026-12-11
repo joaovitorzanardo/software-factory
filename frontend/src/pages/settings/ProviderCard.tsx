@@ -40,7 +40,7 @@ export function ProviderCard({ provider: p, now, onDisconnect }: Props) {
           </div>
           {disconnected ? (
             <>
-              <p className={styles.line}>{p.error ? UNREADABLE : `Connect your account to use ${p.label} for tasks.`}</p>
+              <p className={`${styles.line} ${styles.intro}`}>{p.error ? UNREADABLE : `Connect your account to use ${p.label} for tasks.`}</p>
               <div className={styles.login}>
                 <Button variant="primary" disabled>
                   {LOGIN_LABEL[p.id]}
@@ -49,7 +49,7 @@ export function ProviderCard({ provider: p, now, onDisconnect }: Props) {
             </>
           ) : (
             <>
-              {account && <p className={styles.line}>{account}</p>}
+              {account && <p className={`${styles.line} ${styles.account}`}>{account}</p>}
               <p className={styles.line}>{usageLine(p)}</p>
               {percent !== null && (
                 <div
@@ -63,7 +63,7 @@ export function ProviderCard({ provider: p, now, onDisconnect }: Props) {
                   <div className={styles.fill} style={{ width: `${percent}%` }} />
                 </div>
               )}
-              <p className={styles.line}>{testLine(p, now)}</p>
+              <p className={`${styles.line} ${styles.test}`}>{testLine(p, now)}</p>
             </>
           )}
         </div>
