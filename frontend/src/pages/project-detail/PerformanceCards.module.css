@@ -1,0 +1,31 @@
+/* Stats heading (117:5225) e Project stats (117:5228): gap de 20 entre título e grade, 12 entre cards. */
+.secao {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-20);
+  width: 100%;
+}
+
+.titulo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+}
+
+.nome {
+  margin: 0;
+  font: var(--font-ui-16-semi-bold);
+  color: var(--color-text-primary);
+}
+
+.subtitulo {
+  margin: 0;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.grade {
+  display: flex;
+  gap: var(--space-12);
+  align-items: flex-start;
+}
