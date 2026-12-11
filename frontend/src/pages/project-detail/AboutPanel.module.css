@@ -52,7 +52,3 @@
 .link:hover {
   text-decoration: underline;
 }
-
-.mono {
-  font-family: var(--font-family-mono);
-}

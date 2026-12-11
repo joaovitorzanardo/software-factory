@@ -63,7 +63,15 @@
 }
 
 .meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
   margin: 0;
   font: var(--font-ui-12-regular);
   color: var(--color-text-secondary);
+}
+
+.item {
+  display: inline-flex;
+  gap: var(--space-6);
 }
