@@ -18,8 +18,8 @@
 
 .heading {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
+  gap: 10px;
+  align-items: baseline;
 }
 
 .titleText {
@@ -36,12 +36,12 @@
 
 .viewAll {
   font: var(--font-ui-12-medium);
-  color: var(--color-text-secondary);
+  color: var(--color-brand-accent);
   text-decoration: none;
 }
 
 .viewAll:hover {
-  color: var(--color-text-primary);
+  text-decoration: underline;
 }
 
 /* overflow-x corta também na vertical; o th tem altura de sobra para o tooltip. */

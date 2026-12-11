@@ -23,17 +23,20 @@ export function Legend({ items }: { items: LegendItem[] }) {
   );
 }
 
-type PanelProps = { title: string; subtitle: string; legend?: ReactNode; note?: string | null; children: ReactNode };
+type PanelProps = { title: string; subtitle: string; legend?: ReactNode; legendAside?: boolean; note?: string | null; children: ReactNode };
 
-// Painel da tela Usage: título, subtítulo, legenda opcional, corpo e nota.
-export function Panel({ title, subtitle, legend, note, children }: PanelProps) {
+// Painel da tela Usage: título, subtítulo, legenda opcional (abaixo ou à direita do título), corpo e nota.
+export function Panel({ title, subtitle, legend, legendAside = false, note, children }: PanelProps) {
   return (
     <section className={styles.panel} aria-label={title}>
       <header className={styles.header}>
-        <h2 className={styles.title}>{title}</h2>
-        <p className={styles.subtitle}>{subtitle}</p>
+        <div className={styles.heading}>
+          <h2 className={styles.title}>{title}</h2>
+          <p className={styles.subtitle}>{subtitle}</p>
+        </div>
+        {legendAside && legend}
       </header>
-      {legend}
+      {!legendAside && legend}
       {children}
       {note && <p className={styles.note}>{note}</p>}
     </section>

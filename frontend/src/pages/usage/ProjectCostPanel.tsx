@@ -15,6 +15,7 @@ export function ProjectCostPanel({ rows, periodLabel, onSelect }: Props) {
       title="Cost by project and stage"
       subtitle={`Estimated cost, ${periodLabel}. Each bar splits the project’s cost by pipeline stage.`}
       legend={<Legend items={STAGE_LEGEND} />}
+      legendAside
     >
       <div className={styles.rows}>
         {rows.map((r) => {

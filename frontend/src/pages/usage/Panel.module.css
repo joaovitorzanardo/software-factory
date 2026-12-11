@@ -11,6 +11,13 @@
 
 .header {
   display: flex;
+  gap: var(--space-16);
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.heading {
+  display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }

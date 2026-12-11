@@ -1,0 +1,39 @@
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.title {
+  margin: 0;
+  font: var(--font-ui-24-semi-bold);
+  letter-spacing: 0;
+  color: var(--color-text-primary);
+}
+
+.lede,
+.summary {
+  margin: 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+.loading {
+  margin: 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+/* Mesma altura nos dois painéis: a grade estica as células. */
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-16);
+  align-items: stretch;
+}
+
+.footer {
+  margin: 0;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-muted);
+}
