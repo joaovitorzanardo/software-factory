@@ -473,7 +473,8 @@ credencial tem `expires_at`, como o token do sign-in do Claude; `null` nos outro
 
 O `GET` (e o `PUT /config`) também traz `tasks` (`{state, active_provider, failover_from, text,
 resumes_at}`: onde as tarefas rodam agora, com `state` `primary`, `failover`, `paused` ou `stopped`;
-`resumes_at` só em `paused`) e `connector` (`{title, detail}`, o texto entre primário e fallback).
+`resumes_at` só em `paused`) e `connector` (`{title, detail, can_toggle}`, o texto entre primário e fallback; `can_toggle` é
+`false` quando o outro provedor não está conectado e o failover está desligado: dá para desligar o failover, não para ligar).
 Os textos vêm prontos e em inglês. Desconectar o primário **não** passa as tarefas para o fallback:
 o failover só cobre limite de uso, e sem credencial as tarefas param (`stopped`).
 

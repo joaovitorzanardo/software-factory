@@ -1,0 +1,333 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { AuthProvider } from "../../auth/AuthContext";
+import { ToastProvider } from "../../components/Toast";
+import { provider, providersResponse } from "./fixtures";
+import { SettingsPage } from "./SettingsPage";
+import type { ProvidersResponse } from "./types";
+import { PROVIDERS_POLL_MS } from "./useProviders";
+
+const LISTA = "/api/providers";
+const CONFIG = "/api/providers/config";
+const CREDENCIAL = "/api/providers/claude/credential";
+const AVISO_PRIMARIO = "Primary provider isn't connected.";
+const IMPACTO = "Failover is off. Tasks that use Claude Code will stop until you connect a provider again.";
+
+const fetchMock = vi.fn();
+// Resposta de cada rota (`MÉTODO caminho`); o teste troca a que interessa.
+let rotas: Record<string, () => Response | Promise<Response>>;
+
+// Só o que o cliente usa: resolve em microtasks, sem esperar I/O real do corpo.
+function resposta(status: number, corpo?: unknown): Response {
+  return { status, ok: status >= 200 && status < 300, json: async () => structuredClone(corpo) } as Response;
+}
+
+const ok = (partial: Partial<ProvidersResponse> = {}) => () => resposta(200, providersResponse(partial));
+
+function pendente() {
+  let resolver!: (r: Response) => void;
+  const promessa = new Promise<Response>((r) => (resolver = r));
+  return { promessa, resolver: (r: Response) => act(async () => resolver(r)) };
+}
+
+function chamadas(method: string, path: string): RequestInit[] {
+  return fetchMock.mock.calls
+    .filter(([p, init]) => p === path && (init?.method ?? "GET") === method)
+    .map(([, init]) => init as RequestInit);
+}
+
+// Tempo parado: escoa tudo que já pode resolver, sem deixar toast expirar nem polling disparar.
+const avancar = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+async function abrir() {
+  const pagina = render(
+    <AuthProvider>
+      <ToastProvider>
+        <SettingsPage />
+      </ToastProvider>
+    </AuthProvider>,
+  );
+  await avancar(0);
+  return pagina;
+}
+
+// Como no navegador, o clique foca o botão antes.
+async function clicar(nome: string, dentro: HTMLElement = document.body) {
+  const botao = within(dentro).getByRole("button", { name: nome });
+  botao.focus();
+  fireEvent.click(botao);
+  await avancar(0);
+}
+
+// O user-event passa pelo asyncWrapper do RTL, que espera um setTimeout(0): com o relógio parado,
+// ele só termina se o tempo andar junto.
+async function usar(acao: () => Promise<void>) {
+  const feito = acao();
+  await avancar(0);
+  await feito;
+}
+
+const cards = () => screen.getAllByRole("region").map((s) => s.getAttribute("aria-label"));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
+  rotas = { [`GET ${LISTA}`]: ok() };
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+    return rotas[`${init?.method ?? "GET"} ${path}`]?.() ?? resposta(404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("SettingsPage", () => {
+  it("heading and tabs", async () => {
+    await abrir();
+    expect(screen.getByRole("heading", { level: 1, name: "AI providers" })).toBeInTheDocument();
+    expect(screen.getByText("Choose the providers that run your tasks and manage their connections.")).toBeInTheDocument();
+    const abas = within(screen.getByRole("navigation", { name: "Settings" }));
+    expect(abas.getByText("AI providers")).toHaveAttribute("aria-current", "page");
+    expect(abas.getByText("General")).toHaveAttribute("aria-disabled", "true");
+    expect(abas.getByText("Integrations")).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("heading", { level: 2, name: "Task providers" })).toBeInTheDocument();
+  });
+
+  it("primary first", async () => {
+    rotas[`GET ${LISTA}`] = ok({
+      config: { primary: "codex", fallback: "claude", failover: true },
+      providers: [provider("claude", { role: "fallback" }), provider("codex", { role: "primary" })],
+    });
+    await abrir();
+    expect(cards()).toEqual(["Codex", "Claude Code"]);
+  });
+
+  it("shows the second provider without a fallback", async () => {
+    rotas[`GET ${LISTA}`] = ok({
+      config: { primary: "claude", fallback: null, failover: false },
+      providers: [provider("claude"), provider("codex", { role: null })],
+    });
+    await abrir();
+    expect(cards()).toEqual(["Claude Code", "Codex"]);
+    expect(screen.queryByText("Fallback")).not.toBeInTheDocument();
+  });
+
+  it("swaps the order keeping each card's panel", async () => {
+    await abrir();
+    await clicar("Manage", screen.getByRole("region", { name: "Claude Code" }));
+    const put = pendente();
+    rotas[`PUT ${CONFIG}`] = () => put.promessa;
+    await clicar("Swap order");
+    expect(cards()).toEqual(["Codex", "Claude Code"]);
+    expect(screen.getByRole("button", { name: "Swap order" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-disabled", "true");
+    expect(within(screen.getByRole("region", { name: "Claude Code" })).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+    expect(JSON.parse(chamadas("PUT", CONFIG)[0].body as string)).toEqual({ primary: "codex", fallback: "claude", failover: true });
+  });
+
+  it("toggles the failover", async () => {
+    await abrir();
+    const put = pendente();
+    rotas[`PUT ${CONFIG}`] = () => put.promessa;
+    fireEvent.click(screen.getByRole("switch", { name: "Automatic failover" }));
+    await avancar(0);
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    expect(JSON.parse(chamadas("PUT", CONFIG)[0].body as string)).toEqual({ primary: "claude", fallback: "codex", failover: false });
+  });
+
+  describe("focus stays on the control used", () => {
+    const trocar = () => screen.getByRole("button", { name: "Swap order" });
+    const chave = () => screen.getByRole("switch", { name: "Automatic failover" });
+
+    it("Swap order", async () => {
+      await abrir();
+      const put = pendente();
+      rotas[`PUT ${CONFIG}`] = () => put.promessa;
+      trocar().focus();
+      fireEvent.click(trocar());
+      await avancar(0);
+      expect(cards()).toEqual(["Codex", "Claude Code"]);
+      expect(document.activeElement).toBe(trocar());
+      // Ocupado: parece desabilitado, mas segura o foco e ignora o clique.
+      expect(trocar()).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(trocar());
+      await avancar(0);
+      expect(chamadas("PUT", CONFIG)).toHaveLength(1);
+      rotas[`GET ${LISTA}`] = ok({
+        config: { primary: "codex", fallback: "claude", failover: true },
+        providers: [provider("claude", { role: "fallback" }), provider("codex", { role: "primary" })],
+      });
+      await put.resolver(ok({ config: { primary: "codex", fallback: "claude", failover: true } })());
+      await avancar(0);
+      expect(trocar()).not.toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(trocar());
+    });
+
+    it.each(["click", " ", "{Enter}"])("failover switch (%s)", async (tecla) => {
+      const user = userEvent.setup({ delay: null });
+      await abrir();
+      const put = pendente();
+      rotas[`PUT ${CONFIG}`] = () => put.promessa;
+      chave().focus();
+      await usar(() => (tecla === "click" ? user.click(chave()) : user.keyboard(tecla)));
+      await avancar(0);
+      expect(chamadas("PUT", CONFIG)).toHaveLength(1);
+      expect(chave()).toHaveAttribute("aria-checked", "false");
+      expect(chave()).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(chave());
+      await usar(() => user.keyboard(" "));
+      expect(chamadas("PUT", CONFIG)).toHaveLength(1);
+      await put.resolver(ok({ config: { primary: "claude", fallback: "codex", failover: false } })());
+      await avancar(0);
+      expect(document.activeElement).toBe(chave());
+    });
+  });
+
+  it.each(["primary", "failover", "paused", "stopped"] as const)("task line: %s", async (state) => {
+    rotas[`GET ${LISTA}`] = ok({ tasks: { state, text: "Where tasks run.", resumes_at: null } });
+    await abrir();
+    expect(screen.getByText("Where tasks run.")).toHaveAttribute("data-state", state);
+  });
+
+  it.each([
+    ["2026-12-11T14:30:00Z", "Tasks are paused. Resumes 14:30."],
+    ["2026-12-13T14:30:00Z", "Tasks are paused. Resumes Dec 13, 14:30."],
+  ])("paused shows when it resumes: %s", async (resumes_at, texto) => {
+    rotas[`GET ${LISTA}`] = ok({ tasks: { state: "paused", text: "Tasks are paused.", resumes_at } });
+    await abrir();
+    expect(screen.getByText(texto)).toHaveAttribute("data-state", "paused");
+  });
+
+  it("primary not connected", async () => {
+    rotas[`GET ${LISTA}`] = ok({ providers: [provider("claude", { status: "disconnected" }), provider("codex")] });
+    await abrir();
+    const aviso = screen.getByText(AVISO_PRIMARIO);
+    const [primeiro] = screen.getAllByRole("region");
+    expect(primeiro.compareDocumentPosition(aviso)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(aviso.compareDocumentPosition(screen.getByRole("switch"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    rotas[`GET ${LISTA}`] = ok();
+    await avancar(PROVIDERS_POLL_MS);
+    expect(screen.queryByText(AVISO_PRIMARIO)).not.toBeInTheDocument();
+  });
+
+  it("loading", async () => {
+    const get = pendente();
+    rotas[`GET ${LISTA}`] = () => get.promessa;
+    await abrir();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading providers…");
+    await get.resolver(ok()());
+    expect(screen.queryByText("Loading providers…")).not.toBeInTheDocument();
+    expect(cards()).toHaveLength(2);
+  });
+
+  it("load error", async () => {
+    rotas[`GET ${LISTA}`] = () => resposta(500);
+    await abrir();
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load providers");
+    expect(screen.queryByText("Loading providers…")).not.toBeInTheDocument();
+    rotas[`GET ${LISTA}`] = ok();
+    await clicar("Try again");
+    expect(screen.queryByText("Couldn't load providers")).not.toBeInTheDocument();
+    expect(cards()).toHaveLength(2);
+  });
+
+  it("401 leaves it to the AuthNotice", async () => {
+    rotas[`GET ${LISTA}`] = () => resposta(401);
+    await abrir();
+    expect(chamadas("GET", LISTA)).toHaveLength(1);
+    expect(screen.queryByText("Couldn't load providers")).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading providers…")).not.toBeInTheDocument();
+  });
+
+  it("keeps data when a poll fails", async () => {
+    await abrir();
+    rotas[`GET ${LISTA}`] = () => resposta(500);
+    await avancar(PROVIDERS_POLL_MS);
+    expect(chamadas("GET", LISTA)).toHaveLength(2);
+    expect(cards()).toHaveLength(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  describe("disconnect", () => {
+    async function pedir() {
+      rotas[`GET ${LISTA}`] = ok({
+        providers: [provider("claude", { disconnect_impact: { code: "stops_tasks", text: IMPACTO } }), provider("codex")],
+      });
+      await abrir();
+      const card = screen.getByRole("region", { name: "Claude Code" });
+      await clicar("Manage", card);
+      await clicar("Disconnect", card);
+      return screen.getByRole("dialog", { name: "Disconnect provider" });
+    }
+
+    it("disconnect asks first", async () => {
+      const dialogo = await pedir();
+      expect(within(dialogo).getByText(IMPACTO)).toBeInTheDocument();
+      await clicar("Cancel", dialogo);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(chamadas("DELETE", CREDENCIAL)).toHaveLength(0);
+    });
+
+    it.each([204, 500])("disconnect confirms (%s)", async (status) => {
+      const del = pendente();
+      rotas[`DELETE ${CREDENCIAL}`] = () => del.promessa;
+      const dialogo = await pedir();
+      await clicar("Disconnect", dialogo);
+      expect(chamadas("DELETE", CREDENCIAL)).toHaveLength(1);
+      expect(within(dialogo).getByRole("button", { name: "Cancel" })).toBeDisabled();
+      expect(within(dialogo).getByRole("button", { name: "Disconnect" })).toBeDisabled();
+
+      // O texto não muda com o polling no meio.
+      rotas[`GET ${LISTA}`] = ok({ providers: [provider("claude", { status: "disconnected" }), provider("codex")] });
+      await avancar(PROVIDERS_POLL_MS);
+      expect(within(dialogo).getByText(IMPACTO)).toBeInTheDocument();
+
+      await del.resolver(resposta(status));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("focus goes to the card, which keeps it after the reload", async () => {
+      const dialogo = await pedir();
+      const get = pendente();
+      rotas[`GET ${LISTA}`] = () => get.promessa;
+      rotas[`DELETE ${CREDENCIAL}`] = () => resposta(204);
+      await clicar("Disconnect", dialogo);
+      await avancar(0);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      const card = screen.getByRole("region", { name: "Claude Code" });
+      expect(document.activeElement).toBe(card);
+      await get.resolver(ok({ providers: [provider("claude", { status: "disconnected" }), provider("codex")] })());
+      await avancar(0);
+      expect(within(card).queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(card);
+    });
+
+    it("a failed disconnect gives focus back to the button", async () => {
+      const dialogo = await pedir();
+      rotas[`DELETE ${CREDENCIAL}`] = () => resposta(500);
+      await clicar("Disconnect", dialogo);
+      await avancar(0);
+      const card = screen.getByRole("region", { name: "Claude Code" });
+      expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Disconnect" }));
+    });
+  });
+
+  it("never shows secrets", async () => {
+    rotas[`GET ${LISTA}`] = ok({
+      providers: [
+        { ...provider("claude"), account: "joao@gmail.com", last_test: { tested_at: "2026-12-11T11:58:00Z", message: "segredo" } } as ReturnType<typeof provider>,
+        provider("codex"),
+      ],
+    });
+    await abrir();
+    await clicar("Manage", screen.getByRole("region", { name: "Claude Code" }));
+    expect(cards()).toHaveLength(2);
+    expect(document.body).not.toHaveTextContent("joao@gmail.com");
+    expect(document.body).not.toHaveTextContent("segredo");
+  });
+});

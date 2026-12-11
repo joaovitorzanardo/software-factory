@@ -183,9 +183,9 @@ def _tasks_json(summary: TaskSummary) -> dict[str, Any]:
     }
 
 
-def _connector_json(config: ProviderConfig) -> dict[str, str]:
-    title, detail = connector(config)
-    return {"title": title, "detail": detail}
+def _connector_json(config: ProviderConfig, usable: Callable[[str], bool]) -> dict[str, Any]:
+    c = connector(config, usable)
+    return {"title": c.title, "detail": c.detail, "can_toggle": c.can_toggle}
 
 
 def _config_json(config: ProviderConfig) -> dict[str, Any]:
@@ -327,7 +327,7 @@ def build_router(token: str, backend: ProvidersBackend) -> APIRouter:
         return {
             "config": _config_json(config),
             "tasks": _tasks_json(task_summary(config, choice, registry.usable)),
-            "connector": _connector_json(config),
+            "connector": _connector_json(config, registry.usable),
             "providers": [view(p, config, now) for p in sorted(PROVIDERS)],
         }
 

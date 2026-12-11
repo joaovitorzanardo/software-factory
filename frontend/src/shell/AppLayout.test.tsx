@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../auth/AuthContext";
+import { ToastProvider } from "../components/Toast";
 
 const fetchMock = vi.fn();
 
@@ -25,9 +26,11 @@ function fixture(path: string): Promise<Response> {
 function renderEm(path: string) {
   return render(
     <AuthProvider>
-      <MemoryRouter initialEntries={[path]}>
-        <AppRoutes />
-      </MemoryRouter>
+      <ToastProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </ToastProvider>
     </AuthProvider>,
   );
 }
@@ -50,7 +53,7 @@ describe("AppLayout", () => {
     ["/projects/atlas", "atlas"],
     ["/projects/a%20b", "a b"],
     ["/usage", "Usage"],
-    ["/settings", "Settings"],
+    ["/settings", "AI providers"],
     ["/nao-existe", "Not found"],
   ];
 

@@ -268,15 +268,32 @@ class ProvidersApiTests(unittest.TestCase):
         client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": "codex", "failover": True})
         body = client.get("/api/providers", headers=AUTH).json()
         self.assertEqual(body["tasks"]["state"], "stopped")  # nada conectado
-        self.assertEqual(body["connector"]["title"], "If Claude Code hits its usage limit → switch to Codex")
+        self.assertEqual(body["connector"]["title"], "Automatic failover is unavailable.")
         self.assertIsNone(self.providers(client)["claude"]["disconnect_impact"])
         self.set_secret(client)
+        self.set_secret(client, "codex", "sk-proj-codexcodexcodex1234")
         body = client.get("/api/providers", headers=AUTH).json()
         self.assertEqual((body["tasks"]["state"], body["tasks"]["active_provider"]), ("primary", "claude"))
+        self.assertEqual(
+            body["connector"],
+            {
+                "title": "If Claude Code hits its usage limit → switch to Codex",
+                "detail": "Switches to the fallback provider at the next session. Work done so far is kept.",
+                "can_toggle": True,
+            },
+        )
         self.assertEqual(self.providers(client)["claude"]["disconnect_impact"]["code"], "stops_tasks")
         saved = client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": None}).json()
         self.assertEqual(saved["connector"]["title"], "No fallback provider")
         self.assertEqual(saved["tasks"]["state"], "primary")
+
+    def test_failover_on_without_codex_can_still_be_turned_off(self) -> None:
+        # Desligar o failover nunca é bloqueado; só ligar exige o outro provedor.
+        client = self.client()
+        client.put("/api/providers/config", headers=AUTH, json={"primary": "claude", "fallback": "codex", "failover": True})
+        self.set_secret(client)
+        connector = client.get("/api/providers", headers=AUTH).json()["connector"]
+        self.assertEqual((connector["title"], connector["can_toggle"]), ("Automatic failover is unavailable.", True))
 
     def test_failover_summary_when_primary_limited(self) -> None:
         client = self.client()

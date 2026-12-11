@@ -168,7 +168,7 @@ Referência detalhada da software factory (movida do antigo `CLAUDE.md`). Instru
 ```
 frontend/src/       # PER-55: SPA React (Vite)
   api/              # cliente fetch (`/api/*`, 401 notificado; `ApiError` traz `status`, `code` e `detail`) e `usePolling`; `types.ts` tem só os tipos compartilhados
-  pages/            # uma pasta por tela (`overview`, `executions`, `execution-detail`, `projects`, `project-detail`, `usage`, `settings`), com a página, os componentes e o `types.ts` que só ela usa; `App.tsx` só tem a linha da rota. O que duas telas usam vai para `components/` ou `api/types.ts`; uma tela não importa de outra. A Overview (PER-58) consulta `/api/overview` e `/api/health` a cada 30 s (não para sem issue rodando, para perguntas novas aparecerem), porque `/api/overview` pode levar 20 s com o Temporal lento e `usePolling` aborta a chamada anterior. A Usage (PER-65) lê `/api/usage` e `/api/usage/issues` com os filtros na URL (`useFilterParams`), polling de 30 s, e desenha as barras em CSS em `pages/usage/StackedBar`, sem biblioteca de gráfico
+  pages/            # uma pasta por tela (`overview`, `executions`, `execution-detail`, `projects`, `project-detail`, `usage`, `settings`), com a página, os componentes e o `types.ts` que só ela usa; `App.tsx` só tem a linha da rota. O que duas telas usam vai para `components/` ou `api/types.ts`; uma tela não importa de outra. A Overview (PER-58) consulta `/api/overview` e `/api/health` a cada 30 s (não para sem issue rodando, para perguntas novas aparecerem), porque `/api/overview` pode levar 20 s com o Temporal lento e `usePolling` aborta a chamada anterior. A Usage (PER-65) lê `/api/usage` e `/api/usage/issues` com os filtros na URL (`useFilterParams`), polling de 30 s, e desenha as barras em CSS em `pages/usage/StackedBar`, sem biblioteca de gráfico. `settings` é a tela AI providers (PER-66): `useProviders` lê `/api/providers` por polling e grava ordem e failover de forma otimista, numa fila (um PUT por vez, com Undo)
     # `projects/` (PER-63) lista os cards de `/api/projects`; busca (`?q=`) e ordenação (`?sort=asc`) são feitas no front, os demais filtros vão à API; período padrão de 14 dias
   components/       # componentes base (PER-56) e de pipeline (PER-57: `StageProgress`, `StatusLine`, `Stepper`, `StateBlock`, `MetaLine`), com `pipeline.ts` como único lugar das regras de estado; página de exemplo em `/components`
   auth/             # cookie de sessão pelo formulário de token e o aviso de 401
@@ -699,7 +699,7 @@ tests/                # unittest; payloads.py tem fixtures no formato do Linear
     (mesma precedência de `for_provider`) e só aparece com credencial do ambiente.
     `account_display` mascara a parte local (sem `@`, devolve como veio) e `plan_label` tira o
     prefixo `claude_` e acrescenta `plan`.
-  - Resumo e impacto (`providers/task_summary.py`, puro): `tasks`, `connector` e `disconnect_impact`.
+  - Resumo e impacto (`providers/task_summary.py`, puro): `tasks`, `connector` e `disconnect_impact`. `connector` também traz `can_toggle`: sem o outro provedor conectado o failover aparece como indisponível e só pode ser desligado. Muda só a resposta da API, sem restrição de deploy.
     **Decisão:** desconectar o primário não muda `choose_provider` nem `activities.py`; a API só
     informa o impacto. O failover só cobre limite de uso e, sem credencial, a sessão falha no
     `build`; por isso o primário sem credencial dá `tasks.state = "stopped"` mesmo com failover

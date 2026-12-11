@@ -35,7 +35,7 @@
   background: var(--color-text-primary);
 }
 
-.button[data-variant="primary"]:hover:not(:disabled) {
+.button[data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--color-text-secondary);
 }
 
@@ -43,7 +43,7 @@
   border-color: var(--color-border-default);
 }
 
-.button[data-variant="secondary"]:hover:not(:disabled) {
+.button[data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--color-bg-raised);
   border-color: var(--color-border-hover);
 }
@@ -53,7 +53,7 @@
   border-color: var(--color-status-danger);
 }
 
-.button[data-variant="danger"]:hover:not(:disabled) {
+.button[data-variant="danger"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--color-status-danger-bg);
 }
 
@@ -61,11 +61,13 @@
   color: var(--color-text-secondary);
 }
 
-.button[data-variant="ghost"]:hover:not(:disabled) {
+.button[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--color-bg-row);
 }
 
-.button:disabled {
+/* aria-disabled: parece desabilitado, mas segura o foco (quem usa ignora o clique). */
+.button:disabled,
+.button[aria-disabled="true"] {
   cursor: default;
   opacity: 0.4;
 }
