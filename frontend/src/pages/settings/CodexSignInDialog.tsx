@@ -51,6 +51,12 @@ export function CodexSignInDialog({
     return () => clearInterval(timer);
   }, [esperando]);
 
+  // O Dialog só foca ao abrir; ao conectar o corpo troca sem remontar, então o foco vai aqui.
+  const conectado = state.phase === "connected";
+  useEffect(() => {
+    if (conectado) doneRef.current?.focus();
+  }, [conectado]);
+
   const cancelar = <Button onClick={onCancel}>Cancel</Button>;
 
   if (state.phase === "connected") {

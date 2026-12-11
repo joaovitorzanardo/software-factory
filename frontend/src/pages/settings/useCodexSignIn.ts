@@ -27,7 +27,7 @@ export function useCodexSignIn(onConnected: () => void): {
   // Sobe a cada start/cancel/close/estado terminal; resposta e timer de geração velha se descartam.
   const geracao = useRef(0);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const iniciando = useRef(false); // um POST por vez
+  const postGen = useRef<number | null>(null); // geração com POST em voo: um por geração
   const ativo = useRef<string | null>(null); // signin_id esperando, o que o cancelar apaga
   const onConnectedRef = useRef(onConnected);
   onConnectedRef.current = onConnected;
@@ -51,7 +51,10 @@ export function useCodexSignIn(onConnected: () => void): {
 
   const terminar = useCallback(
     (fase: "expired" | "denied" | "failed" | "lost") => {
+      // Guarda o id: Cancel num estado terminal ainda apaga o fluxo no servidor.
+      const id = ativo.current;
       encerrar();
+      ativo.current = id;
       setState((s) => (s.phase === "waiting" ? { ...s, phase: fase } : s));
     },
     [encerrar],
@@ -70,6 +73,7 @@ export function useCodexSignIn(onConnected: () => void): {
         show({
           kind: "error",
           message: "Couldn't check sign-in status",
+          durationMs: Number.POSITIVE_INFINITY, // fica até o Retry: o polling parou
           action: {
             label: "Retry",
             onClick: () => {
@@ -100,18 +104,23 @@ export function useCodexSignIn(onConnected: () => void): {
 
   const start = useCallback(
     function iniciarAgora() {
-      if (iniciando.current) return;
-      iniciando.current = true;
+      // Clique duplo na mesma geração não repete; depois de Cancel o POST velho não trava o novo.
+      if (postGen.current !== null && postGen.current === geracao.current) return;
       encerrar();
       const g = geracao.current;
+      postGen.current = g;
       setState({ phase: "starting" });
       void (async () => {
         try {
           const code = (await apiSend<DeviceCodeStart>("POST", INICIO))!;
-          if (g !== geracao.current) return;
+          if (g !== geracao.current) {
+            // Cancelado enquanto o POST voava: o fluxo criado fica órfão no servidor.
+            apagar(code.signin_id);
+            return;
+          }
           ativo.current = code.signin_id;
           setState({ phase: "waiting", code, opened: false });
-          const intervaloMs = code.interval * 1000;
+          const intervaloMs = Math.max(1, Number(code.interval) || 5) * 1000;
           pollTimer.current = setTimeout(() => {
             pollTimer.current = null;
             if (g === geracao.current) void consultar(code.signin_id, g, intervaloMs);
@@ -126,15 +135,15 @@ export function useCodexSignIn(onConnected: () => void): {
             show({ kind: "error", message: "Can't save credentials: FACTORY_CREDENTIALS_KEY is not set on the server." });
           else show({ kind: "error", message: "Couldn't start sign-in", action: { label: "Retry", onClick: iniciarAgora } });
         } finally {
-          iniciando.current = false;
+          if (postGen.current === g) postGen.current = null;
         }
       })();
     },
-    [consultar, encerrar, show],
+    [apagar, consultar, encerrar, show],
   );
 
   const markOpened = useCallback(
-    () => setState((s) => (s.phase === "waiting" || s.phase === "expired" ? { ...s, opened: true } : s)),
+    () => setState((s) => ("code" in s ? { ...s, opened: true } : s)),
     [],
   );
 

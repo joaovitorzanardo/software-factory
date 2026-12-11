@@ -382,7 +382,7 @@ describe("SettingsPage", () => {
       expect(chamadas("GET", LISTA).length).toBe(antes + 1);
       await clicar("Done");
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(document.activeElement?.closest("[role=dialog]")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("region", { name: "Codex" }));
     });
 
     it("Cancel while waiting deletes the sign-in and closes", async () => {

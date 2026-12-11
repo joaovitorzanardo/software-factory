@@ -55,14 +55,12 @@ describe("CodexSignInDialog", () => {
       expect(props.onOpened).toHaveBeenCalledTimes(2);
     });
 
-    it("o passo 1 vira ✓ depois de aberto", () => {
-      const { unmount } = render(
-        <ToastProvider>
-          <CodexSignInDialog state={{ phase: "waiting", code, opened: false }} onOpened={() => {}} onRestart={() => {}} onCancel={() => {}} onDone={() => {}} />
-        </ToastProvider>,
-      );
+    it("o passo 1 mostra o número antes de aberto", () => {
+      montar({ phase: "waiting", code, opened: false });
       expect(screen.getByText("1")).toBeInTheDocument();
-      unmount();
+    });
+
+    it("o passo 1 vira ✓ depois de aberto", () => {
       montar({ phase: "waiting", code, opened: true });
       expect(screen.queryByText("1")).not.toBeInTheDocument();
       expect(screen.getByText("✓")).toBeInTheDocument();
@@ -122,6 +120,19 @@ describe("CodexSignInDialog", () => {
       expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
       await userEvent.click(screen.getByRole("button", { name: "Done" }));
       expect(props.onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it("o foco vai para Done quando waiting vira connected", () => {
+      const props = { onOpened: vi.fn(), onRestart: vi.fn(), onCancel: vi.fn(), onDone: vi.fn() };
+      const ui = (state: Estado) => (
+        <ToastProvider>
+          <CodexSignInDialog state={state} {...props} />
+        </ToastProvider>
+      );
+      const { rerender } = render(ui({ phase: "waiting", code, opened: false }));
+      expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
+      rerender(ui({ phase: "connected", provider: provider("codex") }));
+      expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
     });
 
     it("Esc chama onDone", async () => {

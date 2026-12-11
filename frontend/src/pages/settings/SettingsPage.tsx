@@ -63,7 +63,9 @@ export function SettingsPage() {
             cardsRef={cardsRef}
             onSwap={swapOrder}
             onToggle={setFailover}
-            onSignIn={(p) => p.id === "codex" && signin.start()}
+            onSignIn={(p) => {
+              if (p.id === "codex") signin.start();
+            }}
             onDisconnect={(p) => setDesconexao({ id: p.id, label: p.label, texto: p.disconnect_impact?.text ?? "" })}
           />
         ) : error === null ? (
@@ -78,7 +80,17 @@ export function SettingsPage() {
         )}
       </div>
       {signin.state.phase !== "closed" && (
-        <CodexSignInDialog state={signin.state} onOpened={signin.markOpened} onRestart={signin.start} onCancel={signin.cancel} onDone={signin.close} />
+        <CodexSignInDialog
+          state={signin.state}
+          onOpened={signin.markOpened}
+          onRestart={signin.start}
+          onCancel={signin.cancel}
+          onDone={() => {
+            signin.close();
+            // O botão que abriu o diálogo some com o card Connected: o foco vai para o card.
+            setFocarCard({ id: "codex" });
+          }}
+        />
       )}
       {desconexao && (
         <ConfirmDialog

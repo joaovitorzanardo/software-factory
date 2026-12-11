@@ -122,6 +122,13 @@ describe("Toast", () => {
     expect(screen.queryByText("Saved")).not.toBeInTheDocument();
   });
 
+  it("infinite duration never closes by itself", async () => {
+    montar({ go: { kind: "error", message: "Stays", durationMs: Number.POSITIVE_INFINITY } });
+    await userEvent.click(screen.getByText("go"));
+    avancar(60 * 60_000);
+    expect(screen.getByText("Stays")).toBeInTheDocument();
+  });
+
   it("show is stable across renders", async () => {
     const vistos: unknown[] = [];
     function Espia() {

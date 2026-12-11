@@ -77,6 +77,7 @@ describe("ProviderCard", () => {
     expect(screen.getByText("Usage unavailable")).toBeInTheDocument();
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
   });
+
   describe("sign-in", () => {
     const desconectado = (id: "claude" | "codex") =>
       provider(id, { status: "disconnected", role: null, auth_method: null, account_display: null, window: null, last_test: null });

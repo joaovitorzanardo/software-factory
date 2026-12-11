@@ -336,4 +336,72 @@ describe("useCodexSignIn", () => {
     await avancar(5000);
     expect(hook.result.current.state).toMatchObject({ phase: "expired", opened: true });
   });
+
+  it("start after cancel during starting is not blocked; the stale POST is deleted", async () => {
+    const hook = await montar();
+    const post1 = pendente();
+    desviar("POST", INICIO, post1.promessa);
+    act(() => hook.result.current.start());
+    act(() => hook.result.current.cancel());
+    const c2 = codigo("s2");
+    desviar("POST", INICIO, resposta(200, c2));
+    await iniciar(hook);
+    expect(chamadas("POST", INICIO)).toHaveLength(2);
+    expect(hook.result.current.state).toMatchObject({ phase: "waiting", code: { signin_id: "s2" } });
+    await post1.resolver(resposta(200, codigo("s1")));
+    expect(chamadas("DELETE", S1)).toHaveLength(1);
+    expect(hook.result.current.state).toMatchObject({ phase: "waiting", code: { signin_id: "s2" } });
+  });
+
+  it("the status error toast stays until Retry", async () => {
+    const hook = await montar();
+    await iniciar(hook);
+    desviar("GET", S1, resposta(502));
+    await avancar(5000);
+    await avancar(10 * 60_000 - 5000);
+    expect(screen.getByText("Couldn't check sign-in status")).toBeInTheDocument();
+  });
+
+  it("floors the interval at 1 s", async () => {
+    const hook = await montar();
+    desviar("POST", INICIO, resposta(200, { ...codigo(), interval: 0.2 }));
+    await iniciar(hook);
+    await avancar(999);
+    expect(chamadas("GET", S1)).toHaveLength(0);
+    await avancar(1);
+    expect(chamadas("GET", S1)).toHaveLength(1);
+  });
+
+  it("cancel in a terminal state deletes the sign-in; close does not", async () => {
+    const hook = await montar();
+    await iniciar(hook);
+    desviar("GET", S1, resposta(200, { state: "expired", message: null, error: null }));
+    await avancar(5000);
+    expect(hook.result.current.state.phase).toBe("expired");
+    await avancar(60_000);
+    expect(chamadas("GET", S1)).toHaveLength(1);
+    act(() => hook.result.current.cancel());
+    await assentar();
+    expect(chamadas("DELETE", S1)).toHaveLength(1);
+    expect(hook.result.current.state).toEqual({ phase: "closed" });
+  });
+
+  it("markOpened applies in denied, failed and lost", async () => {
+    for (const estado of ["denied", "failed"] as const) {
+      fetchMock.mockClear();
+      const hook = await montar();
+      await iniciar(hook);
+      desviar("GET", S1, resposta(200, { state: estado, message: null, error: null }));
+      await avancar(5000);
+      act(() => hook.result.current.markOpened());
+      expect(hook.result.current.state).toMatchObject({ phase: estado, opened: true });
+      hook.unmount();
+    }
+    const hook = await montar();
+    await iniciar(hook);
+    desviar("GET", S1, resposta(404));
+    await avancar(5000);
+    act(() => hook.result.current.markOpened());
+    expect(hook.result.current.state).toMatchObject({ phase: "lost", opened: true });
+  });
 });
