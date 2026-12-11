@@ -121,7 +121,7 @@
   width: 150px;
   overflow: hidden;
   font: var(--font-mono-12-regular);
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -146,7 +146,7 @@
   flex: none;
   width: 110px;
   font: var(--font-ui-13-regular);
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
 }
 
 .table {

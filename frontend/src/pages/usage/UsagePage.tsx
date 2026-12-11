@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useSearchParams } from "react-router";
+import { useAuth } from "../../auth/AuthContext";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -26,6 +27,7 @@ export function UsagePage() {
   const { filters, setFilter, setPeriod, query } = useFilterParams({ defaultPeriod: "14d", presets: PRESETS });
   const [params, setParams] = useSearchParams();
   const { data, failed, reload } = useUsageData(query);
+  const { unauthorized } = useAuth();
 
   // Guarda as últimas opções para os selects não perderem os rótulos enquanto a nova query carrega.
   const ultimas = useRef(SEM_OPCOES);
@@ -89,7 +91,7 @@ export function UsagePage() {
           }
         />
       )}
-      {!data && !failed && (
+      {!data && !failed && !unauthorized && (
         <p role="status" className={styles.loading}>
           Loading usage…
         </p>

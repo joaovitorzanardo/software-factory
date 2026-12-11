@@ -57,13 +57,13 @@ export function IssueCostTable({ data, periodLabel }: { data: UsageIssuesRespons
       <div className={styles.scroll}>
         <table className={styles.table}>
           <colgroup>
-            <col style={{ width: 260 }} />
-            <col style={{ width: 140 }} />
-            <col style={{ width: 104 }} />
+            <col style={{ width: 288 }} />
+            <col style={{ width: 156 }} />
+            <col style={{ width: 120 }} />
+            <col style={{ width: 80 }} />
+            <col style={{ width: 76 }} />
             <col style={{ width: 64 }} />
-            <col style={{ width: 60 }} />
-            <col style={{ width: 48 }} />
-            <col style={{ width: 72 }} />
+            <col style={{ width: 88 }} />
             <col />
           </colgroup>
           <thead>

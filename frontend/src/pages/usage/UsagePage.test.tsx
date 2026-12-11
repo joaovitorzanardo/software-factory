@@ -2,6 +2,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { AuthProvider } from "../../auth/AuthContext";
+import { AuthNotice } from "../../auth/AuthNotice";
 import { issuesFixture, usageFixture } from "./fixtures";
 import type { UsageIssuesResponse, UsageResponse } from "./types";
 import { UsagePage } from "./UsagePage";
@@ -29,6 +30,7 @@ function montar(path = "/usage") {
   return render(
     <AuthProvider>
       <MemoryRouter initialEntries={[path]}>
+        <AuthNotice />
         <UsagePage />
         <Url />
       </MemoryRouter>
@@ -171,5 +173,26 @@ describe("UsagePage", () => {
     });
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load usage data.");
     expect(screen.getByRole("region", { name: "Issues by cost" })).toBeInTheDocument();
+  });
+
+  it("401 without data shows only the sign-in notice", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/session") return new Response(null, { status: 204 });
+      return resposta({}, 401);
+    });
+    montar();
+    const user = userEvent.setup();
+    expect(await screen.findByText("Sign in to the factory")).toBeInTheDocument();
+    expect(screen.queryByText("Loading usage…")).not.toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load usage data.")).not.toBeInTheDocument();
+    // Depois de entrar de novo, a carga recomeça e o aviso de carregamento volta.
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/session") return new Response(null, { status: 204 });
+      return new Promise<Response>(() => {});
+    });
+    await user.type(screen.getByLabelText("FACTORY_API_TOKEN"), "segredo");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    expect(await screen.findByText("Loading usage…")).toBeInTheDocument();
+    expect(screen.queryByText("Sign in to the factory")).not.toBeInTheDocument();
   });
 });

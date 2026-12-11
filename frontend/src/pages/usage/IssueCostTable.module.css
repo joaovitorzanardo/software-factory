@@ -1,8 +1,6 @@
 .panel {
   display: flex;
   flex-direction: column;
-  gap: var(--space-16);
-  padding: 18px 0 var(--space-8);
   background: var(--color-bg-surface);
   border: 1px solid var(--color-border-default);
   border-radius: 10px;
@@ -11,27 +9,27 @@
 .header {
   display: flex;
   gap: var(--space-16);
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  padding: 0 var(--space-20);
+  padding: var(--space-16) var(--space-20) 14px;
 }
 
 .heading {
   display: flex;
   gap: 10px;
-  align-items: baseline;
+  align-items: center;
 }
 
 .titleText {
   margin: 0;
-  font: var(--font-ui-14-medium);
+  font: var(--font-ui-16-semi-bold);
   color: var(--color-text-primary);
 }
 
 .subtitle {
   margin: 0;
   font: var(--font-ui-12-regular);
-  color: var(--color-text-secondary);
+  color: var(--color-text-muted);
 }
 
 .viewAll {
@@ -47,6 +45,7 @@
 /* overflow-x corta também na vertical; o th tem altura de sobra para o tooltip. */
 .scroll {
   overflow-x: auto;
+  border-top: 1px solid var(--color-border-default);
 }
 
 .table {
@@ -75,8 +74,8 @@
 }
 
 .th {
-  padding-top: var(--space-12);
-  padding-bottom: var(--space-12);
+  padding-top: 10px;
+  padding-bottom: 10px;
   font: var(--font-ui-12-medium);
   color: var(--color-text-muted);
 }
