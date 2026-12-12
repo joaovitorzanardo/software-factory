@@ -11,13 +11,13 @@ type ButtonProps = ComponentProps<"button"> & {
 };
 
 // Botão base (Figma 120:2222). Os data-* servem aos testes e à página de exemplo.
-export function Button({ variant = "secondary", size = "medium", type = "button", busy = false, disabled, className, children, ...resto }: ButtonProps) {
+export function Button({ variant = "secondary", size = "medium", type = "button", busy = false, disabled, className, children, "aria-busy": ariaBusy, ...resto }: ButtonProps) {
   return (
     <button
       {...resto}
       type={type}
       disabled={busy || disabled}
-      aria-busy={busy ? "true" : undefined}
+      aria-busy={busy ? "true" : ariaBusy}
       className={className ? `${styles.button} ${className}` : styles.button}
       data-variant={variant}
       data-size={size}
