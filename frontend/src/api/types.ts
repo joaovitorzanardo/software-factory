@@ -33,6 +33,22 @@ export type IssueRowData = {
 };
 export type StageUsage = { tokens: { total: number; cost_usd: number | null }; round: number | null };
 export type Stages = Record<"plan" | "implement" | "review", StageUsage>;
+// Formato de question_json (ui/assemble.py).
+export type QuestionData = {
+  text: string | null;
+  reason: string | null;
+  reason_text: string | null;
+  created_at: string | null;
+  expires_at: string | null;
+  expires_soon: boolean;
+  comment_id: string | null;
+  merge_approval: boolean;
+  files: string[];
+  sha: string | null;
+  sha_short: string | null;
+  answerable: boolean;
+};
+
 // Campos de expanded_json: /api/executions, /api/overview (active) e o header do detalhe.
 export type IssueExpandedData = IssueRowData & {
   stages: Stages;
@@ -43,7 +59,7 @@ export type IssueExpandedData = IssueRowData & {
     resume_hint: string | null;
     retry_hint: string | null;
   } | null;
-  question: { text: string | null; reason_text: string | null } | null;
+  question: QuestionData | null;
   failure: { text: string | null; created_at: string | null } | null;
   branch: string | null;
   last_test: { status: string; failing_count: number | null; failure_summary: string | null; finished_at: string | null } | null;

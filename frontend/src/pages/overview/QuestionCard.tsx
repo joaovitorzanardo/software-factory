@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import { Button } from "../../components/Button";
 import { StageLabel } from "../../components/StageLabel";
 import { executionPath } from "../../shell/pages";
-import { waitingText } from "./overview";
+import { waitingText } from "../../components/format";
 import type { NeedsYouItem } from "./types";
 import styles from "./QuestionCard.module.css";
 

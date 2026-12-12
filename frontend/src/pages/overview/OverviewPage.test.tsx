@@ -15,6 +15,7 @@ const item: NeedsYouItem = {
   identifier: "COM-89", issue_id: "u1", comment_id: "c1", title: "Fix checkout timeout", stage: "implement",
   waiting_since: "2026-12-08T12:00:00Z", text: "Mock or fix?", reason_text: "The analysis needs a decision",
   expires_at: "2026-12-15T12:00:00Z", expires_soon: true, merge_approval: false, answerable: true,
+  reason: null, created_at: null, files: [], sha: null, sha_short: null,
 };
 const issue = {
   identifier: "ATL-157", title: "Bulk invite members from CSV", url: null, stage: "implement", state: "running",
