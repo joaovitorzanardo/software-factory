@@ -43,19 +43,24 @@ describe("QuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledWith(item);
     expect(screen.queryByRole("button", { name: "Approve merge" })).toBeNull();
   });
-  it("approve merge comes before answer", async () => {
-    montar({ merge_approval: true });
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Approve merge", "Answer"]);
+  const merge = { merge_approval: true, sha: "a1b2c3d4e5", sha_short: "a1b2c3d" };
+  it("merge approval shows only Approve merge", async () => {
+    montar(merge);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Approve merge"]);
     await userEvent.click(screen.getByRole("button", { name: "Approve merge" }));
     expect(onApproveMerge).toHaveBeenCalledTimes(1);
   });
+  it("merge approval without sha shows no button", () => {
+    montar({ merge_approval: true });
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
   it("disables the actions while Temporal is down", () => {
-    montar({ merge_approval: true, answerable: false }, true);
+    montar({ ...merge, answerable: false }, true);
     for (const b of screen.getAllByRole("button")) expect(b).toBeDisabled();
-    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
   });
   it("hides the actions of an orphan question", () => {
-    montar({ merge_approval: true, answerable: false });
+    montar({ ...merge, answerable: false });
     expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
   it("stays readable without title, reason and stage", () => {

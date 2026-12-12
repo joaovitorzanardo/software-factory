@@ -1,7 +1,8 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import type { IssueExpandedData } from "../../api/types";
+import { ToastProvider } from "../../components/Toast";
 import { AuthProvider, useAuth } from "../../auth/AuthContext";
 import { SHELL_POLL_MS } from "../../shell/useShellData";
 import { OverviewPage } from "./OverviewPage";
@@ -46,22 +47,30 @@ const DOWN_OVERVIEW: OverviewResponse = {
 const DOWN_HEALTH = { ...HEALTH, temporal: "unreachable" };
 
 let overview: () => Response | Promise<Response>;
+let post: () => Response | Promise<Response>;
 let health: () => Response | Promise<Response>;
 
 function Sonda() {
   const l = useLocation();
-  return <div data-testid="sonda">{l.pathname + l.search}</div>;
+  return (
+    <>
+      <div data-testid="sonda">{l.pathname + l.search}</div>
+      <div data-testid="sonda-state">{JSON.stringify(l.state)}</div>
+    </>
+  );
 }
 function montar() {
   return render(
     <AuthProvider>
-      <MemoryRouter initialEntries={["/"]}>
-        <Routes>
-          <Route path="/" element={<OverviewPage />} />
-          <Route path="/executions" element={<Sonda />} />
-          <Route path="/executions/:ref" element={<Sonda />} />
-        </Routes>
-      </MemoryRouter>
+      <ToastProvider>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/executions" element={<Sonda />} />
+            <Route path="/executions/:ref" element={<Sonda />} />
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
     </AuthProvider>,
   );
 }
@@ -72,8 +81,11 @@ beforeEach(() => {
   fetchMock.mockReset();
   overview = () => resposta(200, OVERVIEW);
   health = () => resposta(200, HEALTH);
-  fetchMock.mockImplementation((path: string) =>
-    Promise.resolve(path === "/api/overview" ? overview() : path === "/api/health" ? health() : resposta(404)),
+  post = () => resposta(200, { status: "posted", comment_id: "x", sha: "s" });
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    Promise.resolve(
+      init?.method === "POST" ? post() : path === "/api/overview" ? overview() : path === "/api/health" ? health() : resposta(404),
+    ),
   );
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -124,6 +136,61 @@ describe("OverviewPage", () => {
     montar();
     await userEvent.click(await screen.findByRole("button", { name: "Answer" }));
     expect(screen.getByTestId("sonda")).toHaveTextContent("/executions/COM-89");
+  });
+  it("Answer opens the execution focused on the answer", async () => {
+    montar();
+    await userEvent.click(await screen.findByRole("button", { name: "Answer" }));
+    expect(screen.getByTestId("sonda")).toHaveTextContent("/executions/COM-89");
+    expect(screen.getByTestId("sonda-state")).toHaveTextContent('{"focus":"answer"}');
+  });
+  describe("Approve merge", () => {
+    const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const merge = { ...item, merge_approval: true, files: ["CLAUDE.md", ".factory.toml"], sha: SHA, sha_short: "a1b2c3d" };
+    const posts = () => fetchMock.mock.calls.filter((c) => c[1]?.method === "POST");
+    beforeEach(() => {
+      overview = () => resposta(200, { ...OVERVIEW, needs_you: [merge] });
+    });
+    it("confirms and hides the item", async () => {
+      montar();
+      await userEvent.click(await screen.findByRole("button", { name: "Approve merge" }));
+      expect(screen.getByRole("dialog")).toHaveTextContent("Approve merge of COM-89?");
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(posts()).toHaveLength(0);
+      await userEvent.click(screen.getByRole("button", { name: "Approve merge" }));
+      const antes = chamadas("/api/overview");
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve merge" }));
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      expect(posts()[0][0]).toBe("/api/executions/COM-89/approve-merge");
+      expect(JSON.parse(posts()[0][1].body)).toEqual({ sha: SHA });
+      expect(await screen.findByText("Merge approved")).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByTestId("question-card")).toBeNull());
+      await waitFor(() => expect(chamadas("/api/overview")).toBeGreaterThan(antes));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    it("error keeps the dialog and offers Retry", async () => {
+      post = () => resposta(502);
+      montar();
+      await userEvent.click(await screen.findByRole("button", { name: "Approve merge" }));
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve merge" }));
+      expect(await screen.findByText("Couldn't approve the merge")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(screen.getByTestId("question-card")).toBeInTheDocument();
+    });
+    it("Retry after 409 sends the current sha", async () => {
+      const NOVO_SHA = "ffffffffffffffffffffffffffffffffffffffff";
+      post = () => resposta(409);
+      montar();
+      await userEvent.click(await screen.findByRole("button", { name: "Approve merge" }));
+      overview = () => resposta(200, { ...OVERVIEW, needs_you: [{ ...merge, sha: NOVO_SHA, sha_short: "fffffff" }] });
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve merge" }));
+      await screen.findByText("Couldn't approve the merge");
+      await waitFor(() => expect(within(screen.getByRole("dialog")).getByText("fffffff")).toBeInTheDocument());
+      post = () => resposta(200, { status: "posted", comment_id: "x", sha: NOVO_SHA });
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posts()).toHaveLength(2));
+      expect(JSON.parse(posts()[1][1].body)).toEqual({ sha: NOVO_SHA });
+    });
   });
   it("loading", () => {
     fetchMock.mockImplementation(() => new Promise(() => {}));
@@ -270,10 +337,12 @@ describe("OverviewPage", () => {
     });
     render(
       <AuthProvider>
-        <MemoryRouter>
-          <Login />
-          <OverviewPage />
-        </MemoryRouter>
+        <ToastProvider>
+          <MemoryRouter>
+            <Login />
+            <OverviewPage />
+          </MemoryRouter>
+        </ToastProvider>
       </AuthProvider>,
     );
     await waitFor(() => expect(chamadas("/api/overview")).toBeGreaterThan(0));

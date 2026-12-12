@@ -1,9 +1,13 @@
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { postApproveMerge } from "../../api/actions";
 import { apiGet, UnauthorizedError } from "../../api/client";
 import type { HealthResponse } from "../../api/types";
+import { useActionRunner } from "../../api/useActionRunner";
 import { usePolling } from "../../api/usePolling";
 import { useAuth } from "../../auth/AuthContext";
 import { Alert } from "../../components/Alert";
+import { ApproveMergeDialog } from "../../components/ApproveMergeDialog";
 import { Button, ExternalLinkButton } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { formatCost } from "../../components/format";
@@ -32,7 +36,14 @@ export function OverviewPage() {
   const navigate = useNavigate();
   // /api/overview pode levar 20 s com o Temporal lento e o polling aborta a chamada anterior: 30 s, sempre ligado.
   const overview = usePolling((s) => apiGet<OverviewResponse>("/api/overview", s), SHELL_POLL_MS, [authEpoch]);
+  // Retry roda um spec criado em render antigo: o ref garante o dado mais novo.
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
   const health = usePolling((s) => apiGet<HealthResponse>("/api/health", s), SHELL_POLL_MS, [authEpoch]);
+  const { busy, run } = useActionRunner();
+  // Item cujo diálogo de merge está aberto (identifier) e perguntas já aprovadas (comment_id), escondidas até o servidor alcançar.
+  const [merging, setMerging] = useState<string | null>(null);
+  const [approved, setApproved] = useState<Set<string>>(new Set());
   const retry = () => {
     health.reload();
     overview.reload();
@@ -43,6 +54,27 @@ export function OverviewPage() {
   const saude = health.error ? null : health.data;
   const down = temporalDown(saude, data);
   const aviso = webhookNotice(saude, data);
+  const visiveis = (data?.needs_you ?? []).filter((i) => i.comment_id == null || !approved.has(i.comment_id));
+  const emMerge = merging == null ? null : (data?.needs_you.find((i) => i.identifier === merging && i.merge_approval) ?? null);
+  // O envio lê o item atual na hora (Retry depois de um 409 manda o sha novo, não o velho).
+  function aprovar(identifier: string) {
+    void run({
+      send: () => {
+        const atual = overviewRef.current.data?.needs_you.find((i) => i.identifier === identifier && i.merge_approval);
+        if (atual?.sha == null) throw new Error("sem sha para aprovar");
+        return postApproveMerge(identifier, atual.sha);
+      },
+      saved: "Merge approved",
+      failed: "Couldn't approve the merge",
+      onSuccess: () => {
+        const id = overviewRef.current.data?.needs_you.find((i) => i.identifier === identifier && i.merge_approval)?.comment_id;
+        if (id != null) setApproved((s) => new Set(s).add(id));
+        setMerging(null);
+        overviewRef.current.reload();
+      },
+      onConflict: () => overviewRef.current.reload(),
+    });
+  }
   const falhou = overview.error != null && !(overview.error instanceof UnauthorizedError);
   const retryButton = (
     <Button size="small" onClick={retry}>
@@ -90,29 +122,38 @@ export function OverviewPage() {
             action={<ExternalLinkButton href={`${README}#webhook-do-linear`} size="small" arrow={false}>Check webhook</ExternalLinkButton>}
           />
         )}
-        {data.needs_you.length > 0 && (
+        {visiveis.length > 0 && (
           <Panel
             title="Needs you"
-            badge={data.needs_you.length}
+            badge={visiveis.length}
             note={
               down
                 ? "Questions the factory posted in Linear. Answering and approving need Temporal, so they are off until the connection is back."
                 : "Questions the factory posted in Linear. It waits up to 7 days for a reply."
             }
-            link={{ to: "/executions?state=waiting", label: `View all ${data.needs_you.length} →` }}
+            link={{ to: "/executions?state=waiting", label: `View all ${visiveis.length} →` }}
           >
-            {data.needs_you.map((item) => (
+            {visiveis.map((item) => (
               <QuestionCard
                 key={item.comment_id ?? `${item.issue_id}:${item.waiting_since}`}
                 item={item}
                 now={now}
                 temporalDown={down}
-                onAnswer={(i) => abrir(i.identifier)}
-                onApproveMerge={(i) => abrir(i.identifier)}
+                onAnswer={(i) => navigate(executionPath(i.identifier), { state: { focus: "answer" } })}
+                onApproveMerge={(i) => setMerging(i.identifier)}
               />
             ))}
           </Panel>
         )}
+        <ApproveMergeDialog
+          open={emMerge != null}
+          issueRef={merging ?? ""}
+          files={emMerge?.files ?? []}
+          shaShort={emMerge?.sha_short ?? ""}
+          busy={busy}
+          onConfirm={() => merging != null && aprovar(merging)}
+          onCancel={() => setMerging(null)}
+        />
         <div className={styles.cards}>
           {down ? (
             <KpiCard label="Active issues" value={null} detail="Live state unavailable" />

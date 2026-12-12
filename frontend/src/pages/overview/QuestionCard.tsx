@@ -31,14 +31,17 @@ export function QuestionCard({ item, now, temporalDown, onAnswer, onApproveMerge
       <span className={styles.time}>{waitingText(item.waiting_since, item.expires_at, now)}</span>
       {acoes && (
         <div className={styles.actions}>
-          {item.merge_approval && (
-            <Button variant="secondary" disabled={temporalDown} onClick={() => onApproveMerge(item)}>
-              Approve merge
+          {item.merge_approval ? (
+            item.sha != null && (
+              <Button variant="primary" disabled={temporalDown} onClick={() => onApproveMerge(item)}>
+                Approve merge
+              </Button>
+            )
+          ) : (
+            <Button variant="primary" disabled={temporalDown} onClick={() => onAnswer(item)}>
+              Answer
             </Button>
           )}
-          <Button variant="primary" disabled={temporalDown} onClick={() => onAnswer(item)}>
-            Answer
-          </Button>
         </div>
       )}
     </div>
