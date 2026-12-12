@@ -177,17 +177,37 @@ describe("OverviewPage", () => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
       expect(screen.getByTestId("question-card")).toBeInTheDocument();
     });
-    it("Retry after 409 sends the current sha", async () => {
-      const NOVO_SHA = "ffffffffffffffffffffffffffffffffffffffff";
+    const NOVO_SHA = "ffffffffffffffffffffffffffffffffffffffff";
+    const mudado = { ...merge, sha: NOVO_SHA, sha_short: "fffffff" };
+    async function conflito() {
       post = () => resposta(409);
       montar();
       await userEvent.click(await screen.findByRole("button", { name: "Approve merge" }));
-      overview = () => resposta(200, { ...OVERVIEW, needs_you: [{ ...merge, sha: NOVO_SHA, sha_short: "fffffff" }] });
+      overview = () => resposta(200, { ...OVERVIEW, needs_you: [mudado] });
       await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve merge" }));
       await screen.findByText("Couldn't approve the merge");
-      await waitFor(() => expect(within(screen.getByRole("dialog")).getByText("fffffff")).toBeInTheDocument());
-      post = () => resposta(200, { status: "posted", comment_id: "x", sha: NOVO_SHA });
+    }
+    it("409 closes the dialog and reloads", async () => {
+      const antes = chamadas("/api/overview");
+      await conflito();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(chamadas("/api/overview")).toBeGreaterThan(antes));
+      expect(screen.getByTestId("question-card")).toBeInTheDocument();
+    });
+    it("Retry after 409 resends the confirmed sha", async () => {
+      await conflito();
+      post = () => resposta(200, { status: "posted", comment_id: "x", sha: SHA });
       await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posts()).toHaveLength(2));
+      expect(JSON.parse(posts()[1][1].body)).toEqual({ sha: SHA });
+    });
+    it("reopening after 409 and confirming sends the new sha", async () => {
+      await conflito();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      post = () => resposta(200, { status: "posted", comment_id: "x", sha: NOVO_SHA });
+      await userEvent.click(await screen.findByRole("button", { name: "Approve merge" }));
+      expect(within(screen.getByRole("dialog")).getByText("fffffff")).toBeInTheDocument();
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve merge" }));
       await waitFor(() => expect(posts()).toHaveLength(2));
       expect(JSON.parse(posts()[1][1].body)).toEqual({ sha: NOVO_SHA });
     });

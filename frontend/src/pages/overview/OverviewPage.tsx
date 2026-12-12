@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { postApproveMerge } from "../../api/actions";
 import { apiGet, UnauthorizedError } from "../../api/client";
@@ -20,7 +20,7 @@ import styles from "./OverviewPage.module.css";
 import { OverviewSkeleton } from "./OverviewSkeleton";
 import { Panel } from "./Panel";
 import { QuestionCard } from "./QuestionCard";
-import type { OverviewResponse } from "./types";
+import type { NeedsYouItem, OverviewResponse } from "./types";
 
 const README = "https://github.com/joaovitorzanardo/software-factory/blob/main/README.md";
 const WEBHOOK_TITLE = "No events from Linear";
@@ -36,7 +36,7 @@ export function OverviewPage() {
   const navigate = useNavigate();
   // /api/overview pode levar 20 s com o Temporal lento e o polling aborta a chamada anterior: 30 s, sempre ligado.
   const overview = usePolling((s) => apiGet<OverviewResponse>("/api/overview", s), SHELL_POLL_MS, [authEpoch]);
-  // Retry roda um spec criado em render antigo: o ref garante o dado mais novo.
+  // Os callbacks de run rodam depois do render que os criou: o ref garante o reload mais novo.
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
   const health = usePolling((s) => apiGet<HealthResponse>("/api/health", s), SHELL_POLL_MS, [authEpoch]);
@@ -56,23 +56,28 @@ export function OverviewPage() {
   const aviso = webhookNotice(saude, data);
   const visiveis = (data?.needs_you ?? []).filter((i) => i.comment_id == null || !approved.has(i.comment_id));
   const emMerge = merging == null ? null : (data?.needs_you.find((i) => i.identifier === merging && i.merge_approval) ?? null);
-  // O envio lê o item atual na hora (Retry depois de um 409 manda o sha novo, não o velho).
-  function aprovar(identifier: string) {
+  // Sem o item na fila, o diálogo não fica armado para reaparecer sozinho se o identifier voltar.
+  useEffect(() => {
+    if (merging != null && data != null && emMerge == null) setMerging(null);
+  }, [merging, data, emMerge]);
+  // O envio usa o sha e o comment_id que o usuário viu e confirmou; Retry reenvia esse mesmo sha.
+  function aprovar(alvo: NeedsYouItem) {
+    const { identifier, sha, comment_id } = alvo;
+    if (sha == null) return;
     void run({
-      send: () => {
-        const atual = overviewRef.current.data?.needs_you.find((i) => i.identifier === identifier && i.merge_approval);
-        if (atual?.sha == null) throw new Error("sem sha para aprovar");
-        return postApproveMerge(identifier, atual.sha);
-      },
+      send: () => postApproveMerge(identifier, sha),
       saved: "Merge approved",
       failed: "Couldn't approve the merge",
       onSuccess: () => {
-        const id = overviewRef.current.data?.needs_you.find((i) => i.identifier === identifier && i.merge_approval)?.comment_id;
-        if (id != null) setApproved((s) => new Set(s).add(id));
+        if (comment_id != null) setApproved((s) => new Set(s).add(comment_id));
         setMerging(null);
         overviewRef.current.reload();
       },
-      onConflict: () => overviewRef.current.reload(),
+      // O item mudou no servidor: fecha o diálogo e exige nova confirmação com o que vier do reload.
+      onConflict: () => {
+        setMerging(null);
+        overviewRef.current.reload();
+      },
     });
   }
   const falhou = overview.error != null && !(overview.error instanceof UnauthorizedError);
@@ -151,7 +156,7 @@ export function OverviewPage() {
           files={emMerge?.files ?? []}
           shaShort={emMerge?.sha_short ?? ""}
           busy={busy}
-          onConfirm={() => merging != null && aprovar(merging)}
+          onConfirm={() => emMerge != null && aprovar(emMerge)}
           onCancel={() => setMerging(null)}
         />
         <div className={styles.cards}>

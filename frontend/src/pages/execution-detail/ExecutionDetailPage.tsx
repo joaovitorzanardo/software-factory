@@ -142,7 +142,8 @@ function ExecutionDetail({ ref_: ref }: { ref_: string }) {
         marcar(comment_id);
         concluir();
       },
-      onConflict: reload,
+      // O sha pode ter mudado: fecha o diálogo e exige nova confirmação com o que vier do reload.
+      onConflict: concluir,
     });
   };
   const responder = (text: string) => {

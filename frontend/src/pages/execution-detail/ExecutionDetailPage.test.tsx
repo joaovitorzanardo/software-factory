@@ -403,6 +403,18 @@ describe("ExecutionDetailPage", () => {
       expect(screen.queryByRole("button", { name: "Approve merge" })).toBeNull();
     });
 
+    it("409 no Approve merge fecha o diálogo e recarrega", async () => {
+      envio = () => resposta(409, { detail: "x" });
+      detalhe = () => resposta(200, waiting(pergunta({ merge_approval: true, files: ["infra/prod.tf"], sha: "a".repeat(40), sha_short: "aaaaaaa" })));
+      montar();
+      await userEvent.click(await screen.findByRole("button", { name: "Approve merge" }));
+      const gets = () => fetchMock.mock.calls.filter((c) => c[0] === "/api/executions/COM-89").length;
+      const antes = gets();
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve merge" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(gets()).toBe(antes + 1));
+    });
+
     it("409 recarrega o detalhe", async () => {
       envio = () => resposta(409, { detail: "x" });
       detalhe = () => resposta(200, waiting());
