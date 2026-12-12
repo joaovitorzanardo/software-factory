@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "../../auth/AuthContext";
 import { ToastProvider } from "../../components/Toast";
 import { LOG_LINES_TESTS } from "./fixtures";
@@ -205,5 +206,26 @@ describe("SessionLog", () => {
     log.scrollTop = 100;
     fireEvent.scroll(log);
     expect(screen.getByRole("checkbox", { name: "Auto-scroll" })).not.toBeChecked();
+  });
+
+  it("poll sem linhas novas não rola de novo com o Auto-scroll ligado", async () => {
+    vi.stubGlobal("fetch", sequencia([() => resposta(pagina(LOG_LINES_TESTS, 100))]));
+    await montar();
+    const log = screen.getByRole("log");
+    // Conta as escritas em scrollTop: o efeito do Auto-scroll só deve rolar quando a lista muda.
+    let escritas = 0;
+    let topo = 0;
+    Object.defineProperty(log, "scrollTop", {
+      configurable: true,
+      get: () => topo,
+      set: (v: number) => {
+        escritas += 1;
+        topo = v;
+      },
+    });
+    expect(screen.getByRole("checkbox", { name: "Auto-scroll" })).toBeChecked();
+    await avancar(LOG_POLL_MS);
+    await avancar(LOG_POLL_MS);
+    expect(escritas).toBe(0);
   });
 });

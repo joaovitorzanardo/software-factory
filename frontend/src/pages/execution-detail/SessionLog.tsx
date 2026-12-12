@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { useToast } from "../../components/Toast";
@@ -27,9 +27,11 @@ export function SessionLog({ sessionKey, hasLog, durationS }: Props) {
     if (done && frozen != null) setFrozen(null);
   }, [done, frozen]);
 
-  const shown = frozen == null ? lines : lines.slice(0, frozen);
-  const visible = filterLines(shown, tab, query);
-  const counts = countByTab(shown);
+  // Memoizados: a lista só muda de identidade quando há linha nova, senão o Auto-scroll do
+  // LogLines rolaria até o fim a cada poll.
+  const shown = useMemo(() => (frozen == null ? lines : lines.slice(0, frozen)), [lines, frozen]);
+  const visible = useMemo(() => filterLines(shown, tab, query), [shown, tab, query]);
+  const counts = useMemo(() => countByTab(shown), [shown]);
   const newLines = lines.length - (frozen ?? lines.length);
 
   const live =
