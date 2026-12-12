@@ -405,13 +405,13 @@ describe("SettingsPage", () => {
       await clicar("Sign in with ChatGPT");
     }
 
-    it("only the Codex card gets the sign-in", async () => {
+    it("both cards get the sign-in", async () => {
       rotas[`GET ${LISTA}`] = ok({
         config: { primary: "codex", fallback: null, failover: false },
         providers: [provider("claude", { status: "disconnected", role: null, auth_method: null, account_display: null, window: null, last_test: null }), desconectado],
       });
       await abrir();
-      expect(screen.getByRole("button", { name: "Sign in with Claude" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Sign in with Claude" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeEnabled();
     });
 
@@ -439,6 +439,75 @@ describe("SettingsPage", () => {
       await clicar("Cancel");
       expect(chamadas("DELETE", S1)).toHaveLength(1);
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Claude sign-in", () => {
+    const INICIO = "/api/providers/claude/signin";
+    const S1 = `${INICIO}/s1`;
+    const TESTE = "/api/providers/claude/test";
+    const desconectado = provider("claude", {
+      status: "disconnected",
+      auth_method: null,
+      account_display: null,
+      plan_label: null,
+      window: null,
+      last_test: null,
+    });
+    const conectado = provider("claude", { account_display: null, plan_label: null });
+    const claudeCard = () => screen.getByRole("region", { name: "Claude Code" });
+
+    beforeEach(() => {
+      rotas[`GET ${LISTA}`] = ok({ providers: [desconectado, provider("codex")] });
+      rotas[`POST ${INICIO}`] = () =>
+        resposta(200, { signin_id: "s1", method: "oauth_code", url: "https://claude.com/cai/oauth/authorize?x", expires_at: "2026-12-11T12:10:00Z" });
+      rotas[`POST ${S1}/code`] = () => resposta(200, { state: "connected", message: "ok", error: null, provider: conectado });
+      rotas[`PUT ${CREDENCIAL}`] = () => resposta(200, conectado);
+      rotas[`POST ${TESTE}`] = () => resposta(200, { ok: true, auth_error: false, error_code: null, http_status: 200, tested_at: "2026-12-11T12:00:00Z" });
+      rotas[`DELETE ${S1}`] = () => resposta(204);
+    });
+
+    it("Claude: open, paste the code and connect without reloading the page", async () => {
+      await abrir();
+      await clicar("Sign in with Claude");
+      const dialogo = screen.getByRole("dialog", { name: "Sign in with Claude" });
+      const link = within(dialogo).getByRole("link", { name: /Open Claude sign-in/ });
+      act(() => {
+        link.focus();
+        fireEvent.click(link);
+      });
+      await avancar(0);
+      fireEvent.change(within(dialogo).getByLabelText("Paste authentication code"), { target: { value: "abc#st" } });
+      const antes = chamadas("GET", LISTA).length;
+      rotas[`GET ${LISTA}`] = ok({ providers: [conectado, provider("codex")] });
+      await clicar("Connect", dialogo);
+      expect(chamadas("POST", `${S1}/code`)[0].body).toBe(JSON.stringify({ code: "abc#st" }));
+      expect(screen.getByText("Claude Code connected")).toBeInTheDocument();
+      expect(chamadas("GET", LISTA).length).toBe(antes + 1);
+      await clicar("Done");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(claudeCard());
+    });
+
+    it("Claude: a pasted token connects", async () => {
+      await abrir();
+      await clicar("Sign in with Claude");
+      const dialogo = screen.getByRole("dialog", { name: "Sign in with Claude" });
+      await clicar("I already have a token — paste it", dialogo);
+      fireEvent.change(within(dialogo).getByLabelText("Paste the token from `claude setup-token`"), { target: { value: "tok" } });
+      await clicar("Connect", dialogo);
+      expect(chamadas("PUT", CREDENCIAL)[0].body).toBe(JSON.stringify({ kind: "account", value: "tok" }));
+      expect(chamadas("POST", TESTE)).toHaveLength(1);
+      expect(screen.getByText("Claude Code connected")).toBeInTheDocument();
+    });
+
+    it("Reconnect in Manage opens the Claude dialog", async () => {
+      rotas[`GET ${LISTA}`] = ok({ providers: [provider("claude"), provider("codex")] });
+      await abrir();
+      await clicar("Manage", claudeCard());
+      await clicar("Reconnect", claudeCard());
+      expect(screen.getByRole("dialog", { name: "Sign in with Claude" })).toBeInTheDocument();
+      expect(chamadas("POST", INICIO)).toHaveLength(1);
     });
   });
 });
