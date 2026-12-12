@@ -1,4 +1,4 @@
-import { useId, type ReactNode, type RefObject } from "react";
+import { useId, type ReactNode, type Ref, type RefObject } from "react";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import styles from "./SignInDialog.module.css";
@@ -40,5 +40,33 @@ export function SignInDialog({ logo, title, description, onClose, onEscape, foot
       </p>
       {children}
     </Dialog>
+  );
+}
+
+export function Spinner() {
+  return <span className={styles.spinner} aria-hidden="true" />;
+}
+
+// Corpo do estado conectado (círculo verde com ✓, título e linha da conta).
+export function SignInConnected({ title, line }: { title: string; line: string }) {
+  return (
+    <div className={styles.connected}>
+      <span className={styles.check} aria-hidden="true">
+        ✓
+      </span>
+      <div className={styles.connectedText}>
+        <p className={styles.connectedTitle}>{title}</p>
+        <p className={styles.connectedLine}>{line}</p>
+      </div>
+    </div>
+  );
+}
+
+// "Done" verde do estado conectado.
+export function DoneButton({ onClick, ref }: { onClick: () => void; ref?: Ref<HTMLButtonElement> }) {
+  return (
+    <Button ref={ref} className={styles.done} onClick={onClick}>
+      Done
+    </Button>
   );
 }
