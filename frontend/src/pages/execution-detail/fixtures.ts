@@ -1,4 +1,5 @@
 import type {
+  LogLine,
   DetailCardsData,
   ExecutionDetailResponse,
   SessionDetail,
@@ -200,3 +201,33 @@ export const SESSION_TESTS: SessionDetail = {
   finished_at: null,
   issue: { identifier: "COM-89", title: "Fix checkout timeout" },
 };
+
+function logLine(ts: string, level: string, text: string): LogLine {
+  return { ts: `2026-11-26T${ts}.000+00:00`, level, text };
+}
+
+// Mock 141:4228 (log pausado): testes ao vivo, última linha RUN.
+export const LOG_LINES_TESTS: LogLine[] = [
+  logLine("14:31:09", "INFO", "Running test_command from .factory.toml: npm test"),
+  logLine("14:31:10", "INFO", "> commerce@2.4.0 test  ·  vitest run"),
+  logLine("14:31:13", "INFO", "PASS  cart/cart.test.ts (12 tests) 1.2s"),
+  logLine("14:31:15", "INFO", "PASS  payments/gateway.test.ts (9 tests) 2.1s"),
+  logLine("14:31:16", "INFO", "PASS  payments/refund.test.ts (6 tests) 0.8s"),
+  logLine("14:31:18", "INFO", "PASS  orders/orders.test.ts (15 tests) 1.9s"),
+  logLine("14:31:40", "RUN", "checkout/checkout.test.ts > completes order within SLA …"),
+];
+
+// Mock 117:4519 (sessão de IA concluída): 11 linhas no mock.
+export const LOG_LINES_AI: LogLine[] = [
+  logLine("14:30:09", "INFO", "Sandbox created (template claude)."),
+  logLine("14:30:11", "INFO", "Cloned factory/COM-89 at 9c41e2d (depth 50)."),
+  logLine("14:30:12", "INFO", "Skill systematic-debugging installed."),
+  logLine("14:30:14", "INFO", "Prompt: test output of attempt 2 + last 3 attempts."),
+  logLine("14:30:21", "INFO", "Read  src/payments/gateway-client.ts"),
+  logLine("14:30:26", "INFO", "Read  tests/checkout/checkout.test.ts"),
+  logLine("14:30:31", "INFO", "Bash  npx vitest run checkout --reporter verbose"),
+  logLine("14:30:38", "INFO", "Root cause: gateway client waits on a 35s upstream timeout."),
+  logLine("14:30:47", "INFO", "Wrote /home/user/fix/analysis.md"),
+  logLine("14:30:50", "INFO", "Wrote /home/user/fix/plan.md"),
+  logLine("14:30:50", "INFO", "Session finished · 6.1K in · 2.8K out · $0.06"),
+];
