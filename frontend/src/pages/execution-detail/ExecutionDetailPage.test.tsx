@@ -432,5 +432,28 @@ describe("ExecutionDetailPage", () => {
       await waitFor(() => expect(chamadas("/api/executions/COM-90")).toBeGreaterThan(0));
       expect(await screen.findByRole("textbox", { name: "Answer" })).toHaveValue("");
     });
+
+    it("trocar de issue fecha o diálogo aberto", async () => {
+      montar();
+      await screen.findByText("Fix checkout timeout");
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      expect(screen.getByRole("dialog")).toHaveTextContent("Stop COM-89?");
+      await userEvent.click(screen.getByRole("button", { name: "ir" }));
+      await waitFor(() => expect(screen.getByTestId("sonda")).toHaveTextContent("COM-90"));
+      await screen.findByText("Fix checkout timeout");
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("o foco inicial não volta com uma pergunta nova", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      detalhe = () => resposta(200, waiting());
+      montar({ pathname: "/executions/COM-89", state: { focus: "answer" } });
+      expect(await screen.findByRole("textbox", { name: "Answer" })).toHaveFocus();
+      detalhe = () => resposta(200, waiting(pergunta({ comment_id: "c9" })));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+      });
+      expect(await screen.findByRole("textbox", { name: "Answer" })).not.toHaveFocus();
+    });
   });
 });

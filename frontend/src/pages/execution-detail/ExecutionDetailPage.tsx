@@ -40,8 +40,14 @@ function Skeleton({ issueRef }: { issueRef: string }) {
   );
 }
 
+// A rota reaproveita o componente ao trocar de issue; a key zera o estado por issue
+// (diálogo, respondidas, stopSent) e descarta efeitos de requisições em voo.
 export function ExecutionDetailPage() {
   const { ref = "" } = useParams();
+  return <ExecutionDetail key={ref} ref_={ref} />;
+}
+
+function ExecutionDetail({ ref_: ref }: { ref_: string }) {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const { data, notFound, failed, reload } = useExecutionDetail(ref);
@@ -50,8 +56,14 @@ export function ExecutionDetailPage() {
   // comment_ids já respondidos/aprovados: o bloco continua escondido até o webhook trocar a pergunta.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [stopSent, setStopSent] = useState(false);
+  // Intenção de foco lida uma vez: o state persiste entre polls e não deve refocar uma pergunta nova.
+  const [focarResposta, setFocarResposta] = useState(() => (location.state as { focus?: unknown } | null)?.focus === "answer");
   const campoRef = useRef<HTMLTextAreaElement>(null);
   const estado = data?.header.state ?? null;
+  const painelMontado = data?.header.state === "waiting" && data.header.question?.answerable === true;
+  useEffect(() => {
+    if (painelMontado) setFocarResposta(false);
+  }, [painelMontado]);
   useEffect(() => {
     if (estado !== "running" && estado !== "waiting") setStopSent(false);
   }, [estado]);
@@ -178,7 +190,7 @@ export function ExecutionDetailPage() {
           question={q}
           now={new Date()}
           busy={runner.busy}
-          autoFocus={(location.state as { focus?: unknown } | null)?.focus === "answer"}
+          autoFocus={focarResposta}
           onSubmit={responder}
           textareaRef={campoRef}
         />
