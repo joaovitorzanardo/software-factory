@@ -3,7 +3,7 @@ import { Button, ExternalLinkButton } from "../../components/Button";
 import { CopyButton } from "./CopyButton";
 import styles from "./CodexSignInDialog.module.css";
 import codexIcon from "./icons/codex.svg";
-import { SignInDialog } from "./SignInDialog";
+import { DoneButton, SignInConnected, SignInDialog, Spinner } from "./SignInDialog";
 import { SignInStep } from "./SignInStep";
 import { formatRemaining } from "./signin";
 import { accountLine } from "./providerTexts";
@@ -26,10 +26,6 @@ const ERROS = {
   failed: "Sign-in failed.",
   lost: "This sign-in is no longer valid.",
 } as const;
-
-function Spinner() {
-  return <span className={styles.spinner} aria-hidden="true" />;
-}
 
 // Diálogo do login do Codex por device code; um corpo por fase (Figma, telas de Settings).
 export function CodexSignInDialog({
@@ -68,23 +64,9 @@ export function CodexSignInDialog({
         description={DESCRICAO}
         onEscape={onDone}
         initialFocus={doneRef}
-        footer={
-          <Button ref={doneRef} className={styles.done} onClick={onDone}>
-            Done
-          </Button>
-        }
+        footer={<DoneButton ref={doneRef} onClick={onDone} />}
       >
-        <div className={styles.connected}>
-          <span className={styles.check} aria-hidden="true">
-            ✓
-          </span>
-          <div className={styles.connectedText}>
-            <p className={styles.connectedTitle}>Codex connected</p>
-            <p className={styles.connectedLine}>
-              {conta ?? "Your ChatGPT account is ready to use with Codex."}
-            </p>
-          </div>
-        </div>
+        <SignInConnected title="Codex connected" line={conta ?? "Your ChatGPT account is ready to use with Codex."} />
       </SignInDialog>
     );
   }

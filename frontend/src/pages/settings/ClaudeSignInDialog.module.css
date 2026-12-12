@@ -1,0 +1,103 @@
+/* Medidas dos frames do Figma (seção "Claude — login", 117:2535 a 117:3257). */
+.body {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding-top: var(--space-8);
+}
+
+/* O passo 2 fica no mesmo lugar em todos os frames: o passo 1 ocupa 116 px com o espaço até ele. */
+.step1 {
+  min-height: 116px;
+}
+
+/* Textos dos passos: 12 px abaixo do título (o SignInStep já dá 8). */
+.text {
+  max-width: 440px;
+  margin: var(--space-4) 0 0;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-secondary);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  margin-top: var(--space-8);
+}
+
+/* Campo 464×42, raio 6, texto a 12 px da borda. */
+.input {
+  box-sizing: border-box;
+  width: 464px;
+  max-width: 100%;
+  height: 42px;
+  padding: 0 var(--space-12);
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-primary);
+  background: var(--color-bg-control);
+  border: 1px solid var(--color-border-divider);
+  border-radius: var(--radius-md);
+}
+
+.input::placeholder {
+  color: var(--color-text-secondary);
+}
+
+.input:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--color-status-danger);
+}
+
+.note,
+.error {
+  margin: 0;
+  font: var(--font-ui-12-regular);
+}
+
+.note {
+  color: var(--color-text-secondary);
+}
+
+.error {
+  color: var(--color-status-danger);
+}
+
+.command {
+  font: var(--font-mono-12-regular);
+  color: var(--color-text-primary);
+}
+
+/* Links de texto (Back, Reopen, token): 12 px em text/primary; a margem negativa alinha o texto
+   à coluna, descontando o padding do botão small. Seletor dobrado para vencer o ghost do Button. */
+.links,
+.tokenLink {
+  display: flex;
+  align-items: center;
+  margin-left: calc(-1 * var(--space-12));
+}
+
+.links {
+  margin-top: var(--space-4);
+}
+
+/* O link do token fica alinhado ao círculo dos passos, ~44 px abaixo do passo 2. */
+.tokenLink {
+  margin-top: var(--space-40);
+}
+
+.links > [data-variant][data-variant],
+.tokenLink > [data-variant][data-variant],
+.edit[data-variant][data-variant] {
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-primary);
+}
+
+.connect {
+  gap: var(--space-8);
+}

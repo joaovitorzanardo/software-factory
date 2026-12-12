@@ -3,12 +3,14 @@ import { UnauthorizedError } from "../../api/client";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { ClaudeSignInDialog } from "./ClaudeSignInDialog";
 import { CodexSignInDialog } from "./CodexSignInDialog";
 import { FailoverConnector } from "./FailoverConnector";
 import { ProviderCard } from "./ProviderCard";
 import { resumesLine } from "./providerTexts";
 import styles from "./SettingsPage.module.css";
 import type { Provider, ProviderId, ProvidersResponse } from "./types";
+import { useClaudeSignIn } from "./useClaudeSignIn";
 import { useCodexSignIn } from "./useCodexSignIn";
 import { useProviders, type SaveKeyError } from "./useProviders";
 
@@ -19,6 +21,7 @@ type Desconexao = Pick<Provider, "id" | "label"> & { texto: string };
 export function SettingsPage() {
   const { data, error, reload, saving, swapOrder, setFailover, disconnect, testing, testConnection, saveApiKey } = useProviders();
   const signin = useCodexSignIn(reload);
+  const claude = useClaudeSignIn(reload);
   const [desconexao, setDesconexao] = useState<Desconexao | null>(null);
   const [desconectando, setDesconectando] = useState(false);
   // Card que recebe o foco depois de desconectar: o painel com o botão Disconnect some no reload.
@@ -66,9 +69,7 @@ export function SettingsPage() {
             cardsRef={cardsRef}
             onSwap={swapOrder}
             onToggle={setFailover}
-            onSignIn={(p) => {
-              if (p.id === "codex") signin.start();
-            }}
+            onSignIn={(p) => (p.id === "codex" ? signin.start() : claude.start())}
             onDisconnect={(p) => setDesconexao({ id: p.id, label: p.label, texto: p.disconnect_impact?.text ?? "" })}
           />
         ) : error === null ? (
@@ -92,6 +93,23 @@ export function SettingsPage() {
             signin.close();
             // O botão que abriu o diálogo some com o card Connected: o foco vai para o card.
             setFocarCard({ id: "codex" });
+          }}
+        />
+      )}
+      {claude.state.phase !== "closed" && (
+        <ClaudeSignInDialog
+          state={claude.state}
+          onStart={claude.start}
+          onOpened={claude.markOpened}
+          onBack={claude.back}
+          onUseToken={claude.useToken}
+          onLeaveToken={claude.leaveToken}
+          onSubmitCode={claude.submitCode}
+          onSubmitToken={claude.submitToken}
+          onCancel={claude.cancel}
+          onDone={() => {
+            claude.close();
+            setFocarCard({ id: "claude" });
           }}
         />
       )}
@@ -144,7 +162,7 @@ function Providers({ data, busy, testing, onTest, onSaveKey, cardsRef, onSwap, o
       onTest={onTest}
       onSaveKey={onSaveKey}
       onDisconnect={onDisconnect}
-      onSignIn={p.id === "codex" ? onSignIn : undefined}
+      onSignIn={onSignIn}
     />
   );
 

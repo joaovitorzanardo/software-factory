@@ -20,6 +20,11 @@
   border-radius: 14px;
 }
 
+.circle[data-highlight="true"] {
+  background: var(--color-status-success);
+  border-color: var(--color-status-success);
+}
+
 .body {
   display: flex;
   flex: 1;
@@ -28,9 +33,19 @@
   min-width: 0;
 }
 
+/* Título e ação ("Edit") lado a lado, 44 px entre eles (Figma 117:2678). */
+/* Altura fixa de 20: a ação (botão small, 30) transborda sem empurrar o conteúdo. */
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-40);
+  height: 20px;
+  margin-top: 4px;
+}
+
 /* O título (20 de linha) fica centrado no círculo de 28. */
 .title {
-  margin: 4px 0 0;
+  margin: 0;
   font: var(--font-ui-14-medium);
   color: var(--color-text-primary);
 }

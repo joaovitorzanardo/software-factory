@@ -59,3 +59,29 @@ describe("SignInStep", () => {
     expect(screen.getByText("(done)")).toBeInTheDocument();
   });
 });
+
+describe("SignInStep", () => {
+  it("SignInStep highlight paints the circle", () => {
+    const { container, rerender } = render(
+      <SignInStep number={1} done={false} title="Passo" highlight>
+        <p>x</p>
+      </SignInStep>,
+    );
+    expect(container.querySelector("[data-highlight]")).toHaveAttribute("data-highlight", "true");
+    rerender(
+      <SignInStep number={1} done={false} title="Passo">
+        <p>x</p>
+      </SignInStep>,
+    );
+    expect(container.querySelector("[data-highlight]")).toBeNull();
+  });
+
+  it("mostra a ação ao lado do título", () => {
+    render(
+      <SignInStep number={1} done title="Passo" action={<button>Edit</button>}>
+        <p>x</p>
+      </SignInStep>,
+    );
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+  });
+});
