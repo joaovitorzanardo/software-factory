@@ -122,6 +122,8 @@ class ConnectionTestTests(unittest.IsolatedAsyncioTestCase):
         fallback = self.requests[1]
         self.assertEqual(fallback.headers["authorization"], f"Bearer {token}")
         self.assertEqual(fallback.headers["anthropic-beta"], "oauth-2025-04-20")
+        # /v1/models recusa (400) requisição sem anthropic-version.
+        self.assertEqual(fallback.headers["anthropic-version"], "2023-06-01")
         self.assertNotIn("x-api-key", fallback.headers)
         self.assertEqual((result.error_code, result.http_status), (None, None))
 
