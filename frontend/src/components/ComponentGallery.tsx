@@ -5,7 +5,7 @@ import { PAGES } from "../shell/pages";
 import { Alert } from "./Alert";
 import { Button, ExternalLinkButton } from "./Button";
 import styles from "./ComponentGallery.module.css";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { ApproveMergeDialog } from "./ApproveMergeDialog";
 import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { FilterBar } from "./FilterBar";
@@ -17,6 +17,7 @@ import { Pagination } from "./Pagination";
 import { PeriodPicker } from "./PeriodPicker";
 import { PIPELINE_EXAMPLES, PIPELINE_NOW } from "./pipelineExamples";
 import { Select } from "./Select";
+import { StopDialog } from "./StopDialog";
 import { StageLabel, STAGE_LABELS } from "./StageLabel";
 import { StageProgress } from "./StageProgress";
 import { StateBlock } from "./StateBlock";
@@ -274,29 +275,16 @@ function Dialogos() {
         </Button>
         <Button onClick={() => setAberto("merge")}>Approve merge</Button>
       </div>
-      <ConfirmDialog
-        open={aberto === "stop"}
-        title="Stop COM-89?"
-        description="Pauses the run and moves the issue to Paused. The branch and any open PR stay. Move it back to To Do to resume."
-        confirmLabel="Stop"
-        tone="danger"
+      <StopDialog open={aberto === "stop"} issueRef="COM-89" busy={false} onConfirm={fechar} onCancel={fechar} />
+      <ApproveMergeDialog
+        open={aberto === "merge"}
+        issueRef="COM-89"
+        files={["CLAUDE.md", ".factory.toml"]}
+        shaShort="a1b2c3d"
+        busy={false}
         onConfirm={fechar}
         onCancel={fechar}
       />
-      <ConfirmDialog
-        open={aberto === "merge"}
-        title="Approve merge of COM-89?"
-        description="The review approved this PR, but it changes sensitive files:"
-        confirmLabel="Approve merge"
-        tone="primary"
-        onConfirm={fechar}
-        onCancel={fechar}
-      >
-        <ConfirmDialog.MonoList items={["CLAUDE.md", ".factory.toml"]} />
-        <p className={styles.mergeNote}>
-          Merges commit <code className={styles.sha}>a1b2c3d</code> with squash.
-        </p>
-      </ConfirmDialog>
     </Secao>
   );
 }
