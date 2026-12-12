@@ -223,6 +223,7 @@ class _Tester:
             headers = {
                 "Authorization": f"Bearer {credential.value}",
                 "anthropic-beta": ANTHROPIC_OAUTH_BETA,
+                "anthropic-version": ANTHROPIC_VERSION,
             }
             result = await self.call(ANTHROPIC_PROFILE_URL, headers, profile=True)
             if not result.auth_error:
