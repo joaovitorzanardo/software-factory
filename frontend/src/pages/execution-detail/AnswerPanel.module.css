@@ -1,0 +1,44 @@
+/* Figma 141:3279: superfície com borda padrão, 20px de padding, 12px entre itens. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-12);
+  padding: var(--space-20);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+}
+
+.question {
+  margin: 0;
+  font: var(--font-ui-13-medium);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  margin: 0;
+  font: var(--font-ui-12-regular);
+  color: var(--color-text-secondary);
+}
+
+.field {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  padding: var(--space-12);
+  resize: vertical;
+  font: var(--font-ui-13-regular);
+  color: var(--color-text-primary);
+  background: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+}
+
+.field::placeholder { color: var(--color-text-secondary); }
+
+.field:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
