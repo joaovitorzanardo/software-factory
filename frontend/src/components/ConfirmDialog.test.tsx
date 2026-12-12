@@ -117,6 +117,14 @@ describe("ConfirmDialog", () => {
     expect(screen.getByRole("button", { name: "Stop" })).toHaveFocus();
   });
 
+  it("busy põe o spinner no botão de confirmação", async () => {
+    const { rerender } = render(<Harness />);
+    await abrir();
+    rerender(<Harness busy />);
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+  });
+
   it("busy disables buttons, ignores Escape and keeps focus inside", async () => {
     const onCancel = vi.fn();
     const { rerender } = render(<Harness onCancel={onCancel} />);

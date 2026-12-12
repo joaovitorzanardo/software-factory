@@ -47,7 +47,7 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
           <Button ref={cancelarRef} disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
-          <Button variant={tone} disabled={busy} onClick={onConfirm}>
+          <Button variant={tone} busy={busy} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </>
