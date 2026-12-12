@@ -43,6 +43,29 @@ afterEach(() => {
 });
 
 describe("useSessionLog", () => {
+  it("poll sem novidade não re-renderiza", async () => {
+    const fetchMock = sequencia([() => resposta(pagina(linhas("a", 2), 50)), () => resposta(pagina([], 50))]);
+    vi.stubGlobal("fetch", fetchMock);
+    let renders = 0;
+    const { result } = renderHook(
+      () => {
+        renders++;
+        return useSessionLog("k1", true);
+      },
+      { wrapper },
+    );
+    await act(async () => {});
+    const linhasAntes = result.current.lines;
+    await avancar(LOG_POLL_MS);
+    // O React pode repetir o render do hook uma vez ao descartar o update; depois disso, polls vazios não rendem mais.
+    const antes = renders;
+    await avancar(LOG_POLL_MS);
+    await avancar(LOG_POLL_MS);
+    expect(fetchMock.mock.calls.length).toBe(4);
+    expect(renders).toBe(antes);
+    expect(result.current.lines).toBe(linhasAntes);
+  });
+
   it("busca do cursor 0 e depois do next_cursor, sem repetir linha", async () => {
     const fetchMock = sequencia([
       () => resposta(pagina(linhas("a", 3), 120)),

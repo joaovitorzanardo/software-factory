@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useRef } from "react";
 import { LiveDot } from "../../components/LiveDot";
 import { formatClock } from "./detail";
 import { levelTone } from "./log";
@@ -17,7 +17,7 @@ type Props = {
 };
 
 // Lista de linhas do log (Figma 141:4203, linha RUN 141:4253).
-export function LogLines({ lines, empty, live, autoScroll, onUserScrollUp }: Props) {
+export const LogLines = memo(function LogLines({ lines, empty, live, autoScroll, onUserScrollUp }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -32,6 +32,7 @@ export function LogLines({ lines, empty, live, autoScroll, onUserScrollUp }: Pro
     <div
       ref={ref}
       role="log"
+      tabIndex={0}
       aria-label="Session log"
       className={styles.list}
       onScroll={(e) => {
@@ -53,4 +54,4 @@ export function LogLines({ lines, empty, live, autoScroll, onUserScrollUp }: Pro
       ))}
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { useToast } from "../../components/Toast";
@@ -32,6 +32,7 @@ export function SessionLog({ sessionKey, hasLog, durationS }: Props) {
   const shown = useMemo(() => (frozen == null ? lines : lines.slice(0, frozen)), [lines, frozen]);
   const visible = useMemo(() => filterLines(shown, tab, query), [shown, tab, query]);
   const counts = useMemo(() => countByTab(shown), [shown]);
+  const parouDeSeguir = useCallback(() => setAutoScroll(false), []);
   const newLines = lines.length - (frozen ?? lines.length);
 
   const live =
@@ -101,7 +102,7 @@ export function SessionLog({ sessionKey, hasLog, durationS }: Props) {
         empty={empty}
         live={!done}
         autoScroll={autoScroll}
-        onUserScrollUp={() => setAutoScroll(false)}
+        onUserScrollUp={parouDeSeguir}
       />
     </section>
   );

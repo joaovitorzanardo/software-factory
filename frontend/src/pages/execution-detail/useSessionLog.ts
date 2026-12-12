@@ -47,7 +47,17 @@ export function useSessionLog(key: string | null, enabled: boolean): SessionLog 
 
     const publicar = () => {
       const { cursor: _cursor, ...visivel } = sessaoAtual;
-      setEstado(visivel);
+      // Poll sem novidade (mesmas linhas, mesmos flags): mantém o estado e evita re-render.
+      setEstado((ant) =>
+        ant != null &&
+        ant.key === visivel.key &&
+        ant.lines === visivel.lines &&
+        ant.done === visivel.done &&
+        ant.loaded === visivel.loaded &&
+        ant.failed === visivel.failed
+          ? ant
+          : visivel,
+      );
     };
 
     const buscar = async () => {

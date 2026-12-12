@@ -21,6 +21,11 @@ function setMedidas(el: HTMLElement, m: { scrollHeight?: number; clientHeight?: 
 }
 
 describe("LogLines", () => {
+  it("lista rolável é alcançável pelo teclado", () => {
+    render(<LogLines {...props()} />);
+    expect(screen.getByRole("log")).toHaveAttribute("tabindex", "0");
+  });
+
   it("mostra hora, nível e mensagem de cada linha", () => {
     render(<LogLines {...props()} />);
     expect(screen.getByText("14:31:09")).toBeInTheDocument();
