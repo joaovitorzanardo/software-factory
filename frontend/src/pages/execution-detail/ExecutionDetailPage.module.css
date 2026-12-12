@@ -12,7 +12,10 @@
   align-items: stretch;
 }
 
+/* Cabeçalho da sessão em cima e o log embaixo. */
 .sessionPanel {
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   min-width: 0;
   background: var(--color-bg-surface);

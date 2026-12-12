@@ -12,11 +12,12 @@
   color: var(--color-text-primary);
 }
 
-/* Abas de nível: caixa com borda, raio 6, padding 2, gap 2; aba 4/10 com raio 4. */
+/* Abas de nível: caixa surface com borda, raio 6, padding 2, gap 2; aba 4/10 com raio 4. */
 .tabs {
   display: inline-flex;
   gap: var(--space-2);
   padding: var(--space-2);
+  background: var(--color-bg-surface);
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-md);
 }
@@ -53,7 +54,7 @@
   flex: 1;
 }
 
-/* Busca: padding 6/10, raio 6. */
+/* Busca: fundo surface, padding 6/10, raio 6 (200 px ao vivo, 140 px no Figma pausado/concluído). */
 .search {
   flex: 0 1 200px;
   min-width: 140px;
@@ -61,7 +62,7 @@
   padding: var(--space-6) var(--space-10);
   font: var(--font-ui-12-regular);
   color: var(--color-text-primary);
-  background: transparent;
+  background: var(--color-bg-surface);
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-md);
 }
@@ -76,14 +77,14 @@
   gap: var(--space-10);
 }
 
-/* Chip "Paused · N new lines" (Figma 141:4354). */
+/* Chip "Paused · N new lines" (Figma 141:4354): padding 4/7, raio 6. */
 .paused {
   padding: var(--space-4) 7px;
   font: var(--font-ui-12-regular);
   color: var(--color-status-attention);
   white-space: nowrap;
   background: var(--color-bg-raised);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
 }
 
 .auto {
@@ -91,12 +92,13 @@
   align-items: center;
   gap: var(--space-6);
   font: var(--font-ui-13-regular);
-  color: var(--color-text-primary);
+  color: var(--color-text-secondary);
   white-space: nowrap;
   cursor: pointer;
 }
 
-/* Checkbox real com o visual do Figma: caixa de 14 px; marcada, fundo text-primary e ✓ em bg-surface. */
+/* Checkbox real com o visual do Figma (136:2924 on, 141:4222 off): caixa cheia de 14 px em
+   text-primary, raio 3, sem borda; marcada, ganha o ✓ em bg-surface. */
 .check {
   appearance: none;
   display: inline-grid;
@@ -106,12 +108,9 @@
   height: 14px;
   margin: 0;
   cursor: pointer;
-  border: 1px solid var(--color-text-primary);
-  border-radius: var(--radius-xs);
-}
-
-.check:checked {
   background: var(--color-text-primary);
+  border: 0;
+  border-radius: 3px;
 }
 
 .check:checked::after {

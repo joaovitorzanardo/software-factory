@@ -10,6 +10,7 @@ import { ExecutionHeader } from "./ExecutionHeader";
 import styles from "./ExecutionDetailPage.module.css";
 import { RunsTree } from "./RunsTree";
 import { SessionHeader } from "./SessionHeader";
+import { SessionLog } from "./SessionLog";
 import { IDLE_POLL_MS, LIVE_POLL_MS, useExecutionDetail, useSessionDetail } from "./useExecutionDetail";
 
 // Esqueleto com a forma da tela: cabeçalho, cinco cards, stepper e a grade.
@@ -102,6 +103,12 @@ export function ExecutionDetailPage() {
         {entry && (
           <section className={styles.sessionPanel} aria-label="Session">
             <SessionHeader entry={entry} detail={sessionDetail} />
+            <SessionLog
+              key={entry.session.key}
+              sessionKey={entry.session.key}
+              hasLog={entry.session.has_log}
+              durationS={(sessionDetail?.key === entry.session.key ? sessionDetail.duration_s : null) ?? entry.session.duration_s}
+            />
           </section>
         )}
       </div>
