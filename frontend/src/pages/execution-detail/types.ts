@@ -88,3 +88,9 @@ export type SessionDetail = TreeSession & {
   finished_at: string | null;
   issue: { identifier: string; title: string | null };
 };
+
+export type LogLine = { ts: string; level: string; text: string };
+
+export type LogPage = { lines: LogLine[]; next_cursor: number; done: boolean };
+
+export type LogTab = "all" | "info" | "error";

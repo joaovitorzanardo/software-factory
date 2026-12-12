@@ -1,11 +1,14 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { AuthProvider } from "../../auth/AuthContext";
+import { ToastProvider } from "../../components/Toast";
 import { ExecutionDetailPage } from "./ExecutionDetailPage";
-import { DETAIL, SESSION_AI, SESSION_TESTS } from "./fixtures";
-import type { ExecutionDetailResponse, SessionDetail } from "./types";
+import { DETAIL, LOG_LINES_TESTS, SESSION_AI, SESSION_TESTS } from "./fixtures";
+import type { ExecutionDetailResponse, LogPage, SessionDetail } from "./types";
 import { LIVE_POLL_MS } from "./useExecutionDetail";
+import { LOG_POLL_MS } from "./useSessionLog";
 
 const fetchMock = vi.fn();
 const resposta = (status: number, corpo?: unknown) =>
@@ -16,6 +19,7 @@ const KEY_CODEX = "s-impl-2";
 
 let detalhe: (ref: string) => Response | Promise<Response>;
 let sessao: (key: string) => Response | Promise<Response>;
+let logDe: (key: string, cursor: number) => Response | Promise<Response>;
 
 function Sonda() {
   const l = useLocation();
@@ -28,12 +32,14 @@ function Navegar() {
 function montar(entrada: string | { pathname: string; state?: unknown } = "/executions/COM-89") {
   return render(
     <AuthProvider>
-      <MemoryRouter initialEntries={[entrada]}>
-        <Navegar />
-        <Routes>
-          <Route path="/executions/:ref" element={<><ExecutionDetailPage /><Sonda /></>} />
-        </Routes>
-      </MemoryRouter>
+      <ToastProvider>
+        <MemoryRouter initialEntries={[entrada]}>
+          <Navegar />
+          <Routes>
+            <Route path="/executions/:ref" element={<><ExecutionDetailPage /><Sonda /></>} />
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
     </AuthProvider>,
   );
 }
@@ -43,7 +49,13 @@ beforeEach(() => {
   detalhe = () => resposta(200, DETAIL);
   sessao = (key) =>
     resposta(200, key === "s-impl-3c" ? SESSION_TESTS : ({ ...SESSION_AI, key } satisfies SessionDetail));
+  logDe = () => resposta(200, { lines: [], next_cursor: 0, done: true } satisfies LogPage);
   fetchMock.mockImplementation((path: string) => {
+    if (path.includes("/log?")) {
+      const [base, query] = path.split("?");
+      const key = decodeURIComponent(base!.split("/")[3]!);
+      return Promise.resolve(logDe(key, Number(new URLSearchParams(query).get("cursor"))));
+    }
     if (path.startsWith("/api/executions/")) return Promise.resolve(detalhe(decodeURIComponent(path.split("/").pop()!)));
     if (path.startsWith("/api/sessions/")) return Promise.resolve(sessao(decodeURIComponent(path.split("/").pop()!)));
     return Promise.resolve(resposta(404));
@@ -190,5 +202,59 @@ describe("ExecutionDetailPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "ir" }));
     expect(await screen.findByRole("status", { name: "Loading execution" })).toHaveAttribute("aria-busy", "true");
     expect(screen.queryByText("Fix checkout timeout")).toBeNull();
+  });
+
+  describe("log da sessão", () => {
+    const pagina = (lines: LogPage["lines"], next_cursor: number, done: boolean) =>
+      resposta(200, { lines, next_cursor, done } satisfies LogPage);
+    const chamadasLog = () => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/log?"));
+
+    it("mostra o log da sessão selecionada", async () => {
+      logDe = () => pagina(LOG_LINES_TESTS, 100, false);
+      montar();
+      expect(await screen.findByText("Running test_command from .factory.toml: npm test")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "❚❚ Pause" })).toBeInTheDocument();
+      expect(chamadasLog()[0]).toBe("/api/sessions/s-impl-3c/log?cursor=0");
+    });
+
+    it("ao terminar, some o Pause e a lista continua", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const extra = { ts: "2026-12-12T14:31:40.000Z", level: "INFO", text: "Tests passed" };
+      logDe = (_key, cursor) =>
+        cursor === 0 ? pagina(LOG_LINES_TESTS, 100, false) : pagina([extra], 120, true);
+      montar();
+      await screen.findByText("Running test_command from .factory.toml: npm test");
+      expect(screen.getByRole("button", { name: "❚❚ Pause" })).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LOG_POLL_MS);
+      });
+      expect(await screen.findByText("Tests passed")).toBeInTheDocument();
+      expect(screen.getByRole("log").children).toHaveLength(8);
+      expect(screen.queryByRole("button", { name: "❚❚ Pause" })).toBeNull();
+    });
+
+    it("trocar de sessão troca o log", async () => {
+      logDe = (key) =>
+        key === KEY_ANALYZE
+          ? pagina([{ ts: "2026-12-12T14:20:00.000Z", level: "INFO", text: "analisando a falha" }], 10, true)
+          : pagina(LOG_LINES_TESTS, 100, false);
+      montar();
+      await screen.findByText("Running test_command from .factory.toml: npm test");
+      await userEvent.click(screen.getByRole("button", { name: /analyze_failure/ }));
+      expect(await screen.findByText("analisando a falha")).toBeInTheDocument();
+      expect(chamadasLog().at(-1)).toBe(`/api/sessions/${KEY_ANALYZE}/log?cursor=0`);
+      expect(screen.queryByText("Running test_command from .factory.toml: npm test")).toBeNull();
+      expect(screen.getByRole("log").children).toHaveLength(1);
+    });
+
+    it("sessão sem log", async () => {
+      const semLog: ExecutionDetailResponse = structuredClone(DETAIL);
+      const no = semLog.runs.flatMap((r) => r.attempts.flatMap((a) => a.sessions)).find((x) => x.key === "s-impl-3c")!;
+      no.has_log = false;
+      detalhe = () => resposta(200, semLog);
+      montar();
+      expect(await screen.findByText("No log recorded for this session.")).toBeInTheDocument();
+      expect(chamadasLog()).toHaveLength(0);
+    });
   });
 });

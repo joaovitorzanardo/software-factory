@@ -1,0 +1,15 @@
+/* Painel do log (Figma 141:4203): fundo canvas, linha de 1 px sob a barra; ocupa o resto do
+   painel da sessão quando a árvore ao lado é mais alta (Figma 117:4519). */
+.panel {
+  flex: 1;
+  background: var(--color-bg-canvas);
+}
+
+.divider {
+  height: 1px;
+  background: var(--color-border-divider);
+}
+
+.alert {
+  padding: var(--space-12) 18px 0;
+}
