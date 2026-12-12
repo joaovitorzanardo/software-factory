@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
@@ -19,6 +19,7 @@ const KEY_CODEX = "s-impl-2";
 
 let detalhe: (ref: string) => Response | Promise<Response>;
 let sessao: (key: string) => Response | Promise<Response>;
+let envio: (path: string, init: RequestInit) => Response | Promise<Response>;
 let logDe: (key: string, cursor: number) => Response | Promise<Response>;
 
 function Sonda() {
@@ -49,13 +50,15 @@ beforeEach(() => {
   detalhe = () => resposta(200, DETAIL);
   sessao = (key) =>
     resposta(200, key === "s-impl-3c" ? SESSION_TESTS : ({ ...SESSION_AI, key } satisfies SessionDetail));
+  envio = () => resposta(200, { status: "posted", comment_id: "x", sha: "x" });
   logDe = () => resposta(200, { lines: [], next_cursor: 0, done: true } satisfies LogPage);
-  fetchMock.mockImplementation((path: string) => {
+  fetchMock.mockImplementation((path: string, init?: RequestInit) => {
     if (path.includes("/log?")) {
       const [base, query] = path.split("?");
       const key = decodeURIComponent(base!.split("/")[3]!);
       return Promise.resolve(logDe(key, Number(new URLSearchParams(query).get("cursor"))));
     }
+    if (init?.method === "POST") return Promise.resolve(envio(path, init));
     if (path.startsWith("/api/executions/")) return Promise.resolve(detalhe(decodeURIComponent(path.split("/").pop()!)));
     if (path.startsWith("/api/sessions/")) return Promise.resolve(sessao(decodeURIComponent(path.split("/").pop()!)));
     return Promise.resolve(resposta(404));
@@ -255,6 +258,179 @@ describe("ExecutionDetailPage", () => {
       montar();
       expect(await screen.findByText("No log recorded for this session.")).toBeInTheDocument();
       expect(chamadasLog()).toHaveLength(0);
+    });
+  });
+
+  describe("ações", () => {
+    const pergunta = (over: Partial<NonNullable<ExecutionDetailResponse["header"]["question"]>> = {}) => ({
+      text: "Which timeout?", reason: null, reason_text: null, created_at: "2026-11-26T14:30:00Z", expires_at: null,
+      expires_soon: false, comment_id: "c1", merge_approval: false, files: [], sha: null, sha_short: null, answerable: true,
+      ...over,
+    });
+    const waiting = (q = pergunta()): ExecutionDetailResponse => ({
+      ...DETAIL,
+      header: { ...DETAIL.header, state: "waiting", question: q },
+    });
+    const posts = () => fetchMock.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === "POST");
+    const bloco = () => screen.queryByRole("region", { name: "Answer" });
+
+    it("Answer posta a resposta e esconde o bloco", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      detalhe = () => resposta(200, waiting());
+      montar();
+      const campo = await screen.findByRole("textbox", { name: "Answer" });
+      await user.type(campo, "30s");
+      await user.click(within(bloco()!).getByRole("button", { name: "Answer" }));
+      expect(await screen.findByText("Answer posted")).toBeInTheDocument();
+      expect(posts()).toHaveLength(1);
+      expect(posts()[0]![0]).toBe("/api/executions/COM-89/answer");
+      expect(JSON.parse((posts()[0]![1] as RequestInit).body as string)).toEqual({ text: "30s" });
+      expect(bloco()).toBeNull();
+      // o próximo poll ainda traz a pergunta c1 (webhook não chegou): o bloco não volta
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+      });
+      expect(bloco()).toBeNull();
+      expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+    });
+
+    it("clique duplo no Answer envia uma vez só", async () => {
+      let solta!: () => void;
+      envio = () => new Promise((r) => (solta = () => r(resposta(200, { status: "posted", comment_id: "x" }))));
+      detalhe = () => resposta(200, waiting());
+      montar();
+      await userEvent.type(await screen.findByRole("textbox", { name: "Answer" }), "ok");
+      const botao = within(bloco()!).getByRole("button", { name: "Answer" });
+      await userEvent.dblClick(botao);
+      expect(posts()).toHaveLength(1);
+      await act(async () => solta());
+    });
+
+    it("poll durante o envio não apaga o texto", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      envio = () => resposta(502, { detail: "x" });
+      detalhe = () => resposta(200, waiting());
+      montar();
+      const campo = await screen.findByRole("textbox", { name: "Answer" });
+      await user.type(campo, "30s");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+      });
+      expect(screen.getByRole("textbox", { name: "Answer" })).toHaveValue("30s");
+    });
+
+    it("erro na resposta mostra Retry e mantém o texto", async () => {
+      envio = () => resposta(502, { detail: "x" });
+      detalhe = () => resposta(200, waiting());
+      montar();
+      await userEvent.type(await screen.findByRole("textbox", { name: "Answer" }), "30s");
+      await userEvent.click(within(bloco()!).getByRole("button", { name: "Answer" }));
+      const alerta = await screen.findByRole("alert");
+      expect(alerta).toHaveTextContent("Couldn't post the answer");
+      expect(screen.getByRole("textbox", { name: "Answer" })).toHaveValue("30s");
+      envio = () => resposta(200, { status: "posted", comment_id: "x" });
+      await userEvent.click(within(alerta).getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("Answer posted")).toBeInTheDocument();
+      expect(posts()).toHaveLength(2);
+    });
+
+    it("Answer da barra foca o campo", async () => {
+      detalhe = () => resposta(200, waiting());
+      montar();
+      await screen.findByRole("textbox", { name: "Answer" });
+      const barra = screen.getAllByRole("button", { name: "Answer" }).find((b) => !bloco()!.contains(b))!;
+      await userEvent.click(barra);
+      expect(screen.getByRole("textbox", { name: "Answer" })).toHaveFocus();
+    });
+
+    it("chegar com state focus answer foca o campo", async () => {
+      detalhe = () => resposta(200, waiting());
+      montar({ pathname: "/executions/COM-89", state: { focus: "answer" } });
+      expect(await screen.findByRole("textbox", { name: "Answer" })).toHaveFocus();
+    });
+
+    it("Stop confirma e pausa", async () => {
+      detalhe = () => resposta(200, DETAIL);
+      envio = () => resposta(200, { status: "paused" });
+      montar();
+      await screen.findByText("Fix checkout timeout");
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      let dialogo = screen.getByRole("dialog");
+      expect(dialogo).toHaveTextContent("Stop COM-89?");
+      await userEvent.click(within(dialogo).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(posts()).toHaveLength(0);
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      dialogo = screen.getByRole("dialog");
+      await userEvent.click(within(dialogo).getByRole("button", { name: "Stop" }));
+      expect(await screen.findByText("Stopped · resumes from To Do")).toBeInTheDocument();
+      expect(posts()[0]![0]).toBe("/api/executions/COM-89/stop");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    });
+
+    it("Esc e Cancel durante o envio não fecham o diálogo", async () => {
+      let solta!: () => void;
+      envio = () => new Promise((r) => (solta = () => r(resposta(200, { status: "paused" }))));
+      montar();
+      await screen.findByText("Fix checkout timeout");
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop" }));
+      await userEvent.keyboard("{Escape}");
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(posts()).toHaveLength(1);
+      await act(async () => solta());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("Approve merge envia o sha completo", async () => {
+      const sha = "a".repeat(40);
+      detalhe = () => resposta(200, waiting(pergunta({ merge_approval: true, files: ["infra/prod.tf", ".github/workflows/ci.yml"], sha, sha_short: "aaaaaaa" })));
+      montar();
+      expect(await screen.findByRole("button", { name: "Approve merge" })).toBeInTheDocument();
+      expect(bloco()).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Approve merge" }));
+      const dialogo = screen.getByRole("dialog");
+      expect(dialogo).toHaveTextContent("infra/prod.tf");
+      expect(dialogo).toHaveTextContent("aaaaaaa");
+      await userEvent.click(within(dialogo).getByRole("button", { name: "Approve merge" }));
+      expect(await screen.findByText("Merge approved")).toBeInTheDocument();
+      expect(posts()[0]![0]).toBe("/api/executions/COM-89/approve-merge");
+      expect(JSON.parse((posts()[0]![1] as RequestInit).body as string)).toEqual({ sha });
+      expect(screen.queryByRole("button", { name: "Approve merge" })).toBeNull();
+    });
+
+    it("409 recarrega o detalhe", async () => {
+      envio = () => resposta(409, { detail: "x" });
+      detalhe = () => resposta(200, waiting());
+      montar();
+      await userEvent.type(await screen.findByRole("textbox", { name: "Answer" }), "x");
+      const gets = () => fetchMock.mock.calls.filter((c) => c[0] === "/api/executions/COM-89").length;
+      const antes = gets();
+      await userEvent.click(within(bloco()!).getByRole("button", { name: "Answer" }));
+      await screen.findByRole("alert");
+      await waitFor(() => expect(gets()).toBe(antes + 1));
+    });
+
+    it("Temporal fora desabilita Stop", async () => {
+      detalhe = () => resposta(200, { ...DETAIL, temporal_available: false });
+      montar();
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeDisabled();
+    });
+
+    it("trocar de issue não leva o texto digitado", async () => {
+      detalhe = (ref) => resposta(200, ref === "COM-90"
+        ? { ...waiting(pergunta({ comment_id: "c2" })), header: { ...waiting(pergunta({ comment_id: "c2" })).header, identifier: "COM-90" } }
+        : waiting());
+      montar();
+      await userEvent.type(await screen.findByRole("textbox", { name: "Answer" }), "texto da 89");
+      await userEvent.click(screen.getByRole("button", { name: "ir" }));
+      await waitFor(() => expect(screen.getByTestId("sonda")).toHaveTextContent("COM-90"));
+      await waitFor(() => expect(chamadas("/api/executions/COM-90")).toBeGreaterThan(0));
+      expect(await screen.findByRole("textbox", { name: "Answer" })).toHaveValue("");
     });
   });
 });

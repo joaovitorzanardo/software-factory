@@ -9,7 +9,11 @@ const running: ExecutionHeaderData = {
   state: "running",
   links: { ...DETAIL.header.links, pr: null, compare: "https://github.com/o/r/compare/main...b" },
 };
-const pergunta = { text: "Which one?", asked_at: null, merge_approval: false } as unknown as NonNullable<ExecutionHeaderData["question"]>;
+const pergunta: NonNullable<ExecutionHeaderData["question"]> = {
+  text: "Which one?", reason: null, reason_text: null, created_at: null, expires_at: null, expires_soon: false,
+  comment_id: "c1", merge_approval: false, files: [], sha: null, sha_short: null, answerable: true,
+};
+const nomes = () => screen.getAllByRole("button").map((b) => b.textContent);
 
 describe("ActionBar", () => {
   it("running sem handlers mostra só View diff apontando para o compare", () => {
@@ -42,22 +46,46 @@ describe("ActionBar", () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
-  it("waiting mostra Answer e Stop", () => {
+  it("waiting mostra Stop e depois Answer", () => {
     const onAnswer = vi.fn();
     render(<ActionBar header={{ ...running, state: "waiting", question: pergunta }} onAnswer={onAnswer} onStop={() => {}} />);
+    expect(nomes()).toEqual(["Stop", "Answer"]);
     fireEvent.click(screen.getByRole("button", { name: "Answer" }));
     expect(onAnswer).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "View diff" })).not.toBeInTheDocument();
+  });
+
+  it("pergunta não answerable não mostra Answer", () => {
+    render(<ActionBar header={{ ...running, state: "waiting", question: { ...pergunta, answerable: false } }} onAnswer={() => {}} onStop={() => {}} />);
+    expect(nomes()).toEqual(["Stop"]);
   });
 
   it("waiting de aprovação de merge mostra Approve merge no lugar de Answer", () => {
     const onApproveMerge = vi.fn();
-    const header = { ...running, state: "waiting", question: { ...pergunta, merge_approval: true } };
-    render(<ActionBar header={header} onAnswer={() => {}} onApproveMerge={onApproveMerge} />);
-    expect(screen.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+    const header = { ...running, state: "waiting", question: { ...pergunta, merge_approval: true, sha: "abc123", sha_short: "abc" } };
+    render(<ActionBar header={header} onAnswer={() => {}} onApproveMerge={onApproveMerge} onStop={() => {}} />);
+    expect(nomes()).toEqual(["Stop", "Approve merge"]);
     fireEvent.click(screen.getByRole("button", { name: "Approve merge" }));
     expect(onApproveMerge).toHaveBeenCalledTimes(1);
+  });
+
+  it("merge sem sha não mostra Approve merge", () => {
+    const header = { ...running, state: "waiting", question: { ...pergunta, merge_approval: true, sha: null } };
+    render(<ActionBar header={header} onAnswer={() => {}} onApproveMerge={() => {}} onStop={() => {}} />);
+    expect(nomes()).toEqual(["Stop"]);
+  });
+
+  it("hideQuestion esconde Answer e Approve merge, mantém Stop", () => {
+    const { rerender } = render(<ActionBar hideQuestion header={{ ...running, state: "waiting", question: pergunta }} onAnswer={() => {}} onStop={() => {}} />);
+    expect(nomes()).toEqual(["Stop"]);
+    const merge = { ...pergunta, merge_approval: true, sha: "abc" };
+    rerender(<ActionBar hideQuestion header={{ ...running, state: "waiting", question: merge }} onApproveMerge={() => {}} onStop={() => {}} />);
+    expect(nomes()).toEqual(["Stop"]);
+  });
+
+  it("stopDisabled desabilita Stop", () => {
+    render(<ActionBar stopDisabled header={running} onStop={() => {}} />);
+    expect(screen.getByRole("button", { name: "Stop" })).toBeDisabled();
   });
 
   it("merged com PR mostra só View PR", () => {
