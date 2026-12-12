@@ -1,0 +1,13 @@
+/* Painel do log (Figma 141:4203): fundo canvas, linha de 1 px sob a barra. */
+.panel {
+  background: var(--color-bg-canvas);
+}
+
+.divider {
+  height: 1px;
+  background: var(--color-border-divider);
+}
+
+.alert {
+  padding: var(--space-12) 18px 0;
+}

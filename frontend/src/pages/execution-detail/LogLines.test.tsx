@@ -54,6 +54,15 @@ describe("LogLines", () => {
     expect(log.scrollTop).toBe(0);
   });
 
+  it("troca de linhas com o mesmo tamanho também rola até o fim", () => {
+    const { rerender } = render(<LogLines {...props({ lines: LOG_LINES_TESTS.slice(0, 3) })} />);
+    const log = screen.getByRole("log");
+    setMedidas(log, { scrollHeight: 1000 });
+    log.scrollTop = 0;
+    rerender(<LogLines {...props({ lines: LOG_LINES_TESTS.slice(1, 4) })} />);
+    expect(log.scrollTop).toBe(1000);
+  });
+
   it("rolar para cima avisa", () => {
     const onUserScrollUp = vi.fn();
     render(<LogLines {...props({ autoScroll: false, onUserScrollUp })} />);

@@ -23,7 +23,7 @@ export function LogLines({ lines, empty, live, autoScroll, onUserScrollUp }: Pro
   useLayoutEffect(() => {
     const el = ref.current;
     if (autoScroll && el) el.scrollTop = el.scrollHeight;
-  }, [lines.length, autoScroll]);
+  }, [lines, empty, autoScroll]);
 
   if (empty !== null) return <p className={styles.empty}>{empty}</p>;
 
