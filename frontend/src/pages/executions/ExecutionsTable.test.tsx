@@ -125,6 +125,25 @@ describe("ExecutionsTable", () => {
     }
   });
 
+  it("waiting de merge sensível não mostra Answer", () => {
+    const base = PIPELINE_EXAMPLES.waiting;
+    const it_ = item("waiting", {
+      question: { ...base.question!, comment_id: "c1", answerable: true, merge_approval: true },
+      links: { ...base.links, compare: "https://github.com/o/r/compare/main...b" },
+    });
+    render(<ExecutionsTable rows={[it_]} now={PIPELINE_NOW} openId={it_.identifier} onToggle={vi.fn()} onOpenExecution={vi.fn()} onAnswer={vi.fn()} />);
+    const barra = screen.getByRole("group", { name: "Actions" });
+    const visiveis = [...within(barra).queryAllByRole("button"), ...within(barra).queryAllByRole("link")].map((e) => e.textContent?.replace(/\s+/g, " "));
+    expect(visiveis.sort()).toEqual(["Open execution →", "View diff"].sort());
+  });
+
+  it("pergunta não answerable não mostra Answer", () => {
+    const base = PIPELINE_EXAMPLES.waiting;
+    const it_ = item("waiting", { question: { ...base.question!, comment_id: null, answerable: false } });
+    render(<ExecutionsTable rows={[it_]} now={PIPELINE_NOW} openId={it_.identifier} onToggle={vi.fn()} onOpenExecution={vi.fn()} onAnswer={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+  });
+
   it("View diff some sem PR e sem compare", () => {
     montar({ openId: "ATL-157" });
     expect(screen.queryByRole("link", { name: "View diff" })).not.toBeInTheDocument();

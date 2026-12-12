@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { apiGet, UnauthorizedError } from "../../api/client";
 import { usePolling } from "../../api/usePolling";
 import { useAuth } from "../../auth/AuthContext";
@@ -45,6 +45,7 @@ export function ExecutionsPage() {
   const { filters, setFilter, setPeriod, setPage, clampPage, sort, toggleSort, apiQuery } = useExecutionFilters();
   const { authEpoch } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [openId, setOpenId] = useState<string | null>(null);
   const key = apiQuery;
 
@@ -173,7 +174,7 @@ export function ExecutionsPage() {
               openId={openId}
               onToggle={(id) => setOpenId((atual) => (atual === id ? null : id))}
               onOpenExecution={(id) => navigate(executionPath(id))}
-              onAnswer={(id) => navigate(executionPath(id))}
+              onAnswer={(id) => navigate(executionPath(id), { state: { from: location.pathname + location.search, focus: "answer" } })}
             />
           )}
           <Pagination page={filters.page} pageSize={PAGE_SIZE} total={body.total} noun="issues" onPageChange={setPage} />
