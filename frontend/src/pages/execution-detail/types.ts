@@ -62,9 +62,7 @@ export type DetailCardsData = {
   fix_attempts: number;
 };
 
-// A API manda `merge_approval` em `question` (assemble.py), que api/types ainda não declara.
-export type ExecutionHeaderData = Omit<IssueExpandedData, "question"> & {
-  question: (NonNullable<IssueExpandedData["question"]> & { merge_approval?: boolean }) | null;
+export type ExecutionHeaderData = IssueExpandedData & {
   issue_id: string;
   project: { id: string; name: string } | null;
   type: string | null;

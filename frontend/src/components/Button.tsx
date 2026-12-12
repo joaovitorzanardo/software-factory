@@ -7,18 +7,24 @@ export type ButtonSize = "medium" | "small";
 type ButtonProps = ComponentProps<"button"> & {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  busy?: boolean;
 };
 
 // Botão base (Figma 120:2222). Os data-* servem aos testes e à página de exemplo.
-export function Button({ variant = "secondary", size = "medium", type = "button", className, ...resto }: ButtonProps) {
+export function Button({ variant = "secondary", size = "medium", type = "button", busy = false, disabled, className, children, "aria-busy": ariaBusy, ...resto }: ButtonProps) {
   return (
     <button
       {...resto}
       type={type}
+      disabled={busy || disabled}
+      aria-busy={busy ? "true" : ariaBusy}
       className={className ? `${styles.button} ${className}` : styles.button}
       data-variant={variant}
       data-size={size}
-    />
+    >
+      {busy && <span className={styles.spinner} data-testid="button-spinner" aria-hidden="true" />}
+      {children}
+    </button>
   );
 }
 

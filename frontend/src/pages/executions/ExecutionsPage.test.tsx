@@ -42,7 +42,13 @@ function Url() {
 }
 
 function Detalhe() {
-  return <p>Detalhe {useParams().ref}</p>;
+  const state = useLocation().state as { focus?: string; from?: string } | null;
+  return (
+    <>
+      <p>Detalhe {useParams().ref}</p>
+      <output data-testid="nav-state">{JSON.stringify(state)}</output>
+    </>
+  );
 }
 
 function Voltar() {
@@ -263,6 +269,18 @@ describe("ExecutionsPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Expand PER-7" }));
     await userEvent.click(screen.getByRole("button", { name: "Answer" }));
     expect(await screen.findByText("Detalhe PER-7")).toBeInTheDocument();
+  });
+
+  it("Answer navega para o detalhe com foco", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, corpo({ items: [item("PER-7", "waiting")], total: 1 }))));
+    renderPage();
+    await screen.findByText("PER-7");
+    await userEvent.click(screen.getByRole("button", { name: "Expand PER-7" }));
+    await userEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(await screen.findByText("Detalhe PER-7")).toBeInTheDocument();
+    const state = JSON.parse(screen.getByTestId("nav-state").textContent!);
+    expect(state.focus).toBe("answer");
+    expect(state.from).toMatch(/^\/executions/);
   });
 
   it("não mostra Illustrative data", async () => {

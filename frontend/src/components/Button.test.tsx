@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Button, ExternalLinkButton, type ButtonVariant } from "./Button";
 
@@ -30,6 +30,17 @@ describe("Button", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("busy desabilita, marca aria-busy e mostra o spinner", () => {
+    const { rerender } = render(<Button busy>Stop</Button>);
+    const botao = screen.getByRole("button", { name: "Stop" });
+    expect(botao).toBeDisabled();
+    expect(botao).toHaveAttribute("aria-busy", "true");
+    expect(within(botao).getByTestId("button-spinner")).toBeInTheDocument();
+    rerender(<Button>Stop</Button>);
+    expect(screen.getByRole("button", { name: "Stop" })).not.toHaveAttribute("aria-busy");
+    expect(screen.queryByTestId("button-spinner")).not.toBeInTheDocument();
   });
 
   it("external link", () => {

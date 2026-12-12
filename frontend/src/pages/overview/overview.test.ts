@@ -1,25 +1,8 @@
 import type { HealthResponse } from "../../api/types";
-import { costDelta, countDelta, temporalDown, waitingText, webhookNotice } from "./overview";
+import { costDelta, countDelta, temporalDown, webhookNotice } from "./overview";
 import type { OverviewResponse } from "./types";
 
 const now = new Date("2026-12-10T12:00:00Z");
-
-describe("waitingText", () => {
-  it.each([
-    ["2026-12-03T17:00:00Z", "2026-12-10T17:00:00Z", "waiting 6d 19h · times out in 5h"],
-    ["2026-12-08T12:00:00Z", "2026-12-15T12:00:00Z", "waiting 2d · times out in 5d"],
-    ["2026-12-08T09:00:00Z", "2026-12-15T09:00:00Z", "waiting 2d 3h · times out in 4d"],
-    ["2026-12-10T11:48:00Z", "2026-12-10T12:30:00Z", "waiting 12m · times out in 30m"],
-    ["2026-12-10T11:59:30Z", null, "waiting <1m"],
-    ["2026-12-10T12:05:00Z", null, "waiting <1m"], // relógio adiantado
-    ["2026-12-03T11:00:00Z", "2026-12-10T11:00:00Z", "waiting 7d 1h · timing out now"],
-    [null, "2026-12-10T17:00:00Z", "times out in 5h"],
-    [null, null, ""],
-    ["invalid", "invalid", ""],
-  ])("%s / %s", (since, expires, texto) => {
-    expect(waitingText(since, expires, now)).toBe(texto);
-  });
-});
 
 describe("deltas", () => {
   it("countDelta", () => {

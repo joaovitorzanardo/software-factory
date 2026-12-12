@@ -31,7 +31,7 @@ export function ExpandedRow({ item, now, onOpenExecution, onAnswer }: ExpandedRo
       <MetaLine issue={item} />
       {/* Cliques na barra não sobem até a linha da tabela (não recolhem a linha). */}
       <div className={styles.actions} role="group" aria-label="Actions" onClick={(e) => e.stopPropagation()}>
-        {estado === "waiting" && (
+        {estado === "waiting" && item.question?.answerable && !item.question.merge_approval && (
           <Button variant="primary" size="small" onClick={() => onAnswer(item.identifier)}>
             Answer
           </Button>

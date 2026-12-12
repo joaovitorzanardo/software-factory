@@ -7,6 +7,8 @@ type Props = {
   onStop?: () => void;
   onAnswer?: () => void;
   onApproveMerge?: () => void;
+  stopDisabled?: boolean;
+  hideQuestion?: boolean; // pergunta já respondida/aprovada, à espera do webhook
 };
 
 function LinkExterno({ href, children }: { href: string; children: string }) {
@@ -17,26 +19,28 @@ function LinkExterno({ href, children }: { href: string; children: string }) {
   );
 }
 
-// Ações por estado (Figma 122:2334). Botão sem handler não aparece; View diff e View PR são links.
-export function ActionBar({ header, onStop, onAnswer, onApproveMerge }: Props) {
+// Ações por estado (Figma 122:2334, 141:2946: Stop antes de Answer/Approve merge). Botão sem handler não aparece; View diff e View PR são links.
+export function ActionBar({ header, onStop, onAnswer, onApproveMerge, stopDisabled, hideQuestion }: Props) {
   const { state, links } = header;
   const running = state === "running";
   const waiting = state === "waiting";
   const diff = running ? (links.pr ? `${links.pr}/files` : links.compare) : null;
+  const q = header.question;
+  const pergunta = waiting && !hideQuestion && q?.answerable === true;
   const itens = [
-    waiting && header.question?.merge_approval && onApproveMerge && (
+    (running || waiting) && onStop && (
+      <Button key="stop" variant="danger" disabled={stopDisabled} onClick={onStop}>
+        Stop
+      </Button>
+    ),
+    pergunta && q.merge_approval && q.sha && onApproveMerge && (
       <Button key="merge" variant="primary" onClick={onApproveMerge}>
         Approve merge
       </Button>
     ),
-    waiting && !header.question?.merge_approval && onAnswer && (
+    pergunta && !q.merge_approval && onAnswer && (
       <Button key="answer" variant="primary" onClick={onAnswer}>
         Answer
-      </Button>
-    ),
-    (running || waiting) && onStop && (
-      <Button key="stop" variant="danger" onClick={onStop}>
-        Stop
       </Button>
     ),
     diff && (

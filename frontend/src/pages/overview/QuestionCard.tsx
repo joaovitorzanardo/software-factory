@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import { Button } from "../../components/Button";
 import { StageLabel } from "../../components/StageLabel";
 import { executionPath } from "../../shell/pages";
-import { waitingText } from "./overview";
+import { waitingText } from "../../components/format";
 import type { NeedsYouItem } from "./types";
 import styles from "./QuestionCard.module.css";
 
@@ -31,14 +31,17 @@ export function QuestionCard({ item, now, temporalDown, onAnswer, onApproveMerge
       <span className={styles.time}>{waitingText(item.waiting_since, item.expires_at, now)}</span>
       {acoes && (
         <div className={styles.actions}>
-          {item.merge_approval && (
-            <Button variant="secondary" disabled={temporalDown} onClick={() => onApproveMerge(item)}>
-              Approve merge
+          {item.merge_approval ? (
+            item.sha != null && (
+              <Button variant="primary" disabled={temporalDown} onClick={() => onApproveMerge(item)}>
+                Approve merge
+              </Button>
+            )
+          ) : (
+            <Button variant="primary" disabled={temporalDown} onClick={() => onAnswer(item)}>
+              Answer
             </Button>
           )}
-          <Button variant="primary" disabled={temporalDown} onClick={() => onAnswer(item)}>
-            Answer
-          </Button>
         </div>
       )}
     </div>

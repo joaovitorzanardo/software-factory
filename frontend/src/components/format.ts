@@ -43,3 +43,42 @@ export function formatDuration(seconds: number): string {
   if (total < 3600) return `${Math.floor(total / 60)}m ${dois(total % 60)}s`;
   return `${Math.floor(total / 3600)}h ${dois(Math.floor((total % 3600) / 60))}m`;
 }
+
+const MIN = 60_000;
+const HORA = 60 * MIN;
+const DIA = 24 * HORA;
+
+// Tempo decorrido: dias com horas (a hora zerada some), depois só horas, depois só minutos.
+function decorrido(ms: number): string {
+  if (ms >= DIA) {
+    const d = Math.floor(ms / DIA);
+    const h = Math.floor((ms % DIA) / HORA);
+    return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  }
+  return restante(ms);
+}
+
+// Tempo restante: uma unidade só, arredondada para baixo.
+function restante(ms: number): string {
+  if (ms < MIN) return "<1m";
+  if (ms >= DIA) return `${Math.floor(ms / DIA)}d`;
+  if (ms >= HORA) return `${Math.floor(ms / HORA)}h`;
+  return `${Math.floor(ms / MIN)}m`;
+}
+
+function parse(iso: string | null): number | null {
+  if (iso == null) return null;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? null : t;
+}
+
+export function waitingText(since: string | null, expiresAt: string | null, now: Date): string {
+  const agora = now.getTime();
+  const inicio = parse(since);
+  const fim = parse(expiresAt);
+  const partes: string[] = [];
+  // Relógio adiantado (início no futuro) não gera tempo negativo.
+  if (inicio != null) partes.push(`waiting ${decorrido(Math.max(0, agora - inicio))}`);
+  if (fim != null) partes.push(fim <= agora ? "timing out now" : `times out in ${restante(fim - agora)}`);
+  return partes.join(" · ");
+}

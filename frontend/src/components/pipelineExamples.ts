@@ -53,7 +53,7 @@ export const PIPELINE_EXAMPLES: Record<PillState, IssueExpandedData> = {
     ...base("COM-89", "Fix checkout timeout", "implement", "waiting", passos(["done", 108], ["waiting", null], ["not_started", null], ["not_started", null])),
     stages: { ...SEM_USO, plan: uso(46200) },
     status_block: SEM_STATUS,
-    question: { text: "Retry with a mocked payment gateway, or fix the real 30s timeout?", reason_text: "The analysis needs a decision" },
+    question: { text: "Retry with a mocked payment gateway, or fix the real 30s timeout?", reason: null, reason_text: "The analysis needs a decision", created_at: null, expires_at: null, expires_soon: false, comment_id: null, merge_approval: false, files: [], sha: null, sha_short: null, answerable: false },
     branch: "factory/COM-89",
     last_test: { status: "failed", failing_count: null, failure_summary: "checkout.test.ts exceeded 30s", finished_at: null },
   },
