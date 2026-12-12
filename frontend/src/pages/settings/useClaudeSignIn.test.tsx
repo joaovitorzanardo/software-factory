@@ -280,6 +280,43 @@ describe("useClaudeSignIn", () => {
     expect(aberto(hook).flow?.signin_id).toBe("s2");
   });
 
+  it("back or leaving the token after the flow ended starts a new flow", async () => {
+    const hook = await montar();
+    await iniciar(hook);
+    await rodar(hook, (h) => h.markOpened());
+    desviar("POST", `${S1}/code`, resposta(200, { state: "expired", message: "m", error: "expired" }));
+    await rodar(hook, (h) => h.submitCode("a#b"));
+    desviar("POST", INICIO, resposta(200, fluxo("s2")));
+    await rodar(hook, (h) => h.back());
+    expect(chamadas("POST", INICIO)).toHaveLength(2);
+    expect(aberto(hook)).toMatchObject({ opened: false, flowEnded: false, error: null });
+    expect(aberto(hook).flow?.signin_id).toBe("s2");
+
+    await rodar(hook, (h) => h.markOpened());
+    desviar("POST", `${INICIO}/s2/code`, resposta(404, { detail: "not found" }));
+    await rodar(hook, (h) => h.submitCode("a#b"));
+    await rodar(hook, (h) => h.useToken());
+    desviar("POST", INICIO, resposta(200, fluxo("s3")));
+    await rodar(hook, (h) => h.leaveToken());
+    expect(chamadas("POST", INICIO)).toHaveLength(3);
+    expect(aberto(hook)).toMatchObject({ mode: "oauth", flowEnded: false, error: null });
+    expect(aberto(hook).flow?.signin_id).toBe("s3");
+  });
+
+  it("a new submit clears the previous error", async () => {
+    const hook = await montar();
+    await iniciar(hook);
+    await rodar(hook, (h) => h.markOpened());
+    desviar("POST", `${S1}/code`, resposta(400, INVALIDO));
+    await rodar(hook, (h) => h.submitCode("a#b"));
+    expect(aberto(hook).error).toBe("invalid_code");
+    const res = pendente();
+    desviar("POST", `${S1}/code`, res.promessa);
+    await rodar(hook, (h) => h.submitCode("c#d"));
+    expect(aberto(hook)).toMatchObject({ submitting: true, error: null });
+    await res.resolver(resposta(200, CONECTADO));
+  });
+
   it("submitToken puts the token, tests and connects", async () => {
     const hook = await montar();
     await iniciar(hook);

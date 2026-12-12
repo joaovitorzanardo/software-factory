@@ -149,7 +149,7 @@ export function useClaudeSignIn(onConnected: () => void): {
       const g = envio.current;
       const sess = sessao.current;
       enviando.current = true;
-      setState((a) => (a.phase === "open" ? { ...a, submitting: true } : a));
+      setState((a) => (a.phase === "open" ? { ...a, submitting: true, error: null } : a));
       void (async () => {
         let res: CodeResult;
         try {
@@ -196,7 +196,7 @@ export function useClaudeSignIn(onConnected: () => void): {
       const g = envio.current;
       const sess = sessao.current;
       enviando.current = true;
-      setState((a) => (a.phase === "open" ? { ...a, submitting: true } : a));
+      setState((a) => (a.phase === "open" ? { ...a, submitting: true, error: null } : a));
       void (async () => {
         let provider: Provider | null;
         try {
@@ -241,12 +241,17 @@ export function useClaudeSignIn(onConnected: () => void): {
   );
 
   const markOpened = useCallback(() => mudar((s) => ({ ...s, opened: true })), [mudar]);
-  const back = useCallback(() => mudar((s) => ({ ...s, opened: false, error: null, submitting: false })), [mudar]);
+  // Com o fluxo encerrado, voltar ao passo 1 pede uma URL nova: a antiga não serve mais.
+  const fluxoEncerrado = () => estado.current.phase === "open" && estado.current.flowEnded;
+  const back = useCallback(() => {
+    if (fluxoEncerrado()) return start();
+    mudar((s) => ({ ...s, opened: false, error: null, submitting: false }));
+  }, [mudar, start]);
   const useToken = useCallback(() => mudar((s) => ({ ...s, mode: "token", error: null, submitting: false })), [mudar]);
-  const leaveToken = useCallback(
-    () => mudar((s) => ({ ...s, mode: "oauth", error: null, submitting: false })),
-    [mudar],
-  );
+  const leaveToken = useCallback(() => {
+    if (fluxoEncerrado()) return start();
+    mudar((s) => ({ ...s, mode: "oauth", error: null, submitting: false }));
+  }, [mudar, start]);
 
   const cancel = useCallback(() => {
     const id = ativo.current;
